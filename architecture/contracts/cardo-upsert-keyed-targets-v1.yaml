@@ -13,7 +13,7 @@ approved_source:
   task_body: T-12184
   task_etag: 5
   draft: r1
-  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-12184/spec.md
+  artifact: T-12184/spec.md
   submission: EN-39544
   normative_sections: K1-K4 and Explicitly unsupported
 

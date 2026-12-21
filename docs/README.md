@@ -1,12 +1,12 @@
 # cardo docs catalog
 
-cardo is a kernel and kernel modules, the base every other Praesidium project builds on (`decisions.md`, first entry); these documents describe it and the openings programs grow into.
+cardo is a general-purpose, agent-native kernel and kernel modules (`decisions.md`, first entry); these documents describe it and the openings programs grow into.
 
 Every document cardo keeps, with its kind, the code it describes and what grades it. The tables with the header `Document | Kind | Code | Grader` are read by Foundry's fitkit (`doc-set`, `doc-currency`): a tracked document with no row, a spec with no grader, or a spec left behind by its code is a finding.
 
 Each fact has one owner. A doc that needs another doc's fact points at it by section and does not restate it. Section numbers are cited from code and from other repos, so a surviving section is never renumbered. Code is cited by file and symbol, never by line number. Plans, findings and review history live in a task's artifact directory, not here.
 
-`../README.md` says what cardo is and how to run its proof and conformance suites; `../AGENTS.md` holds the working rules for agents.
+`../README.md` says what cardo is and how to run its proof and conformance suites; `../CONTRIBUTING.md` says how to build, test and contribute.
 
 ## Specs
 
@@ -20,7 +20,7 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 | [cardo-projections-v1.md](cardo-projections-v1.md) | spec | `crates/cardo-runtime/src/ingest/**`, `crates/cardo-runtime/src/core_adapter.rs`, `crates/cardo-runtime/src/core_adapter/ingest.rs`, `crates/cardo-runtime/src/core_adapter/ingest/**`, `crates/cardo-store/src/foreign.rs` | `conformance/wire_suite.py`, `crates/cardo-proof/tests/ledger_ingest.rs`, `crates/cardo-store/tests/foreign.rs` |
 | [cardo-programs-v1.md](cardo-programs-v1.md) | spec | `crates/cardo-execution/src/program.rs`, `crates/cardo-execution/src/supervisor.rs`, `crates/cardo-execution/src/interpreter.rs`, `crates/cardo-execution/python/cardo/**` | `conformance/program_suite.py` |
 | [cardo-agent-v1.md](cardo-agent-v1.md) | spec | `crates/cardo-agent/**`, `crates/cardo-agent-contracts/**` | `conformance/agent_effect_suite.py` |
-| [cardo-ecosystem-contract-v1.md](cardo-ecosystem-contract-v1.md) | spec | `crates/cardo-runtime/src/wire3/**`, `crates/ui-domain/**` | `conformance/wire_suite.py`, `conformance/praesidium_live.py` |
+| [cardo-ecosystem-contract-v1.md](cardo-ecosystem-contract-v1.md) | spec | `crates/cardo-runtime/src/wire3/**`, `crates/ui-domain/**` | `conformance/wire_suite.py`, `conformance/live.py` |
 | [cardo-lattice-v1.md](cardo-lattice-v1.md) | spec | `crates/cardo-runtime/src/wire3/**`, `crates/cardo-app/**`, `crates/cardo-cli/src/**` | `conformance/wire_suite.py`, `conformance/long_suite.py`, `conformance/code_mode_suite.py` |
 
 ## Guide and decisions

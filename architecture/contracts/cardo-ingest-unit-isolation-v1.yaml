@@ -153,7 +153,7 @@ as_built_review:
       draft: r2
       task_specification: T-12769
       task_specification_etag: 6
-      artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-12769/spec.md
+      artifact: T-12769/spec.md
       submission: EN-48397
       normative_sections: "1-7 and Explicitly unsupported"
     verification:

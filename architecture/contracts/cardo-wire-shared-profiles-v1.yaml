@@ -12,11 +12,11 @@ task_slug: shared-held-idempotency-product-profiles
 approved_source:
   base_revision: d5b92dc96bad52fa173931c3f47280c0d71770e3
   draft: normative revision 1, including H4 clarification EN-56805
-  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13681/spec.md
+  artifact: T-13681/spec.md
   normative_sections: "1-7"
   submission: EN-56800
   clarification: EN-56805
-  supporting_evidence: /Users/lherron/praesidium/var/wrkq-artifacts/T-13681/design-readback.md
+  supporting_evidence: T-13681/design-readback.md
   precedence: The normative specification takes precedence over the worker readback.
 
 scope: >-

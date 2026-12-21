@@ -52,7 +52,7 @@ The wire only adds within protocol 3, but the Rust API has changed in a few plac
 - **`persist::lock_graph_file` and `lock_destination` take the lock directory** (c8edb89, lattice-v1.38). Pass `None` for the user's shared directory.
 - **A fenced Python write handler that queries a type refuses `stale_read` when that type changes before its commit** (152ceca, lattice-v1.40). Creating, removing or changing any node of the type counts, even one the query's filter left out; an untyped query covers every type. A handler that reads every node now refuses on a concurrent create it used to commit past.
 - **Descriptions are not stable across minors.** Operation, type, error and guide descriptions may be reworded at any tag (lattice-v1.12 swept "extension" to "provider" and "module"). Names, codes and schemas only add. A product that generates code from live discovery either leaves descriptions out of what it compares, or regenerates on each pin move.
-- **Run cardo's suites at your pin, not from the shared checkout.** `~/praesidium/cardo` moves past every tag. Import the suites from Cargo's own git checkout of the pinned commit (`~/.cargo/git/checkouts/cardo-*/<short rev>/conformance/`, §3.11), which a build of the product creates. `~/.cargo/lib/cardo/conformance/` is the installed CLI's copy, at the CLI's version, not your pin. A product with no write operation of its own can still grade query, replay and perf: its profile sets `write_op = "graph.batch"`, answers `node.set` and `node.remove` calls from `put_edit` and `remove_edit`, sends them as the batch's `calls` in `write`, and enables scratch `edits: generic` types in `setup` to write to.
+- **Run cardo's suites at your pin, not from the shared checkout.** A cardo checkout on `main` moves past every tag. Import the suites from Cargo's own git checkout of the pinned commit (`~/.cargo/git/checkouts/cardo-*/<short rev>/conformance/`, §3.11), which a build of the product creates. `~/.cargo/lib/cardo/conformance/` is the installed CLI's copy, at the CLI's version, not your pin. A product with no write operation of its own can still grade query, replay and perf: its profile sets `write_op = "graph.batch"`, answers `node.set` and `node.remove` calls from `put_edit` and `remove_edit`, sends them as the batch's `calls` in `write`, and enables scratch `edits: generic` types in `setup` to write to.
 
 Not a break, but asked on every move: module hosting is opt-in. `cardo-app` has no file watcher of its own, and `parts::Kernel::start` without a `ModulesConfig` (or an App without `.modules_dir()`) hosts no modules, so a kernel that loads none needs no change for them.
 
@@ -208,7 +208,7 @@ impl cardo_app::Service for Watcher {
 
 ### 3.6 Standard arguments and paths
 
-`--socket PATH`, `--root DIR`, `--instance NAME`, `--started-by start|foreground` and `--stop-on-stdin-eof` are the standard arguments. The product launcher starts its kernel process. For a standalone module, use `cardo serve DIR`. The default root is `~/praesidium/var` (`cardo_app::Paths`).
+`--socket PATH`, `--root DIR`, `--instance NAME`, `--started-by start|foreground` and `--stop-on-stdin-eof` are the standard arguments. The product launcher starts its kernel process. For a standalone module, use `cardo serve DIR`. The root resolves `--root`, then `CARDO_ROOT`, then the product's `App::default_root(dir)`, then the platform default (`$XDG_DATA_HOME/cardo`, else `~/.local/share/cardo`; `%LOCALAPPDATA%\cardo` on Windows), as `docs/cardo-lattice-v1.md` §9.1 states (`cardo_app::Paths`).
 
 | Path | What |
 |---|---|
@@ -560,7 +560,7 @@ For a read-only source (§9.8), the `Mutator` writes through its own writable co
 
 ## 10. Projections: `ingest_only`, live sets, resync and `bootstrapping`
 
-A projection of another store is a rebuildable graph that only ingest writes. The rules are `docs/cardo-projections-v1.md` §2.1, §4 and §5, and the wire grading contract is `docs/cardo-wire-v3.md` §19–§22. The praesidium kernel's `praesidium` graph is one (`~/praesidium/praesidium-kernel`). A product turns it on with:
+A projection of another store is a rebuildable graph that only ingest writes. The rules are `docs/cardo-projections-v1.md` §2.1, §4 and §5, and the wire grading contract is `docs/cardo-wire-v3.md` §19–§22. The praesidium kernel's `praesidium` graph is one. A product turns it on with:
 
 - **`document.open` with `"rebuildable": true, "ingest_only": true`** and `"durability": {"mode": "none"}`. Every write but an ingest run is then refused `projection_read_only`. A mirrored fact changes through the owner's own API, and comes back through ingest.
 - **`reports_catch_up: true` on the ingest operation's declaration.** The graph then carries `bootstrapping` until every feed has caught up. `LedgerIngest` answers `caught_up` for the product.

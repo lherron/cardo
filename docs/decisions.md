@@ -2,6 +2,8 @@
 
 Rulings that the code cannot express. Each entry says who ruled and when.
 
+**cardo is general-purpose.** Ruled by Lance, 2026-12-21. cardo is a reusable kernel, not specific to Praesidium; Praesidium is one ecosystem built on it.
+
 **Cardo is a kernel and kernel modules.** Ruled by Lance, 2026-11-20. A product builds a kernel on cardo (the arris kernel, the signal kernel, the praesidium kernel), and kernel modules load into a kernel to give it types, operations, handlers, checks, rules, guides and programs. A directory is an implementation detail: it is where a module's files live, never a term of the taxonomy. "Directory as the unit of growth" (lattice r9, 2026-11-15) diverged from the original design and is withdrawn. The module is the unit of growth.
 
 The words, as approved with proposal r3 on 2026-11-20 (T-14130's proposal, under “Vocabulary,” chosen with a blind test of three fresh seats):

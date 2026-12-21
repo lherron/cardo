@@ -23,7 +23,7 @@ amendments:
     decided_at: 2026-11-10
     task: T-13194
     submission: EN-50386
-    artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/amendment-a1.md
+    artifact: T-13194/amendment-a1.md
     normative_sections: "A1.1, A1.2, Gate and Unsupported"
     scope: >-
       Adds wire.over for caller-opened descriptors and fixes the Refused
@@ -36,7 +36,7 @@ amendments:
     decided_at: 2026-11-10
     task: T-13194
     submission: EN-50527
-    artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/amendment-a2.md
+    artifact: T-13194/amendment-a2.md
     normative_sections: "A2.1, Gate and Unsupported"
     scope: >-
       Adds open_watch and wait over several watches belonging to one
@@ -87,7 +87,7 @@ amendments:
     task: T-14134
     task_slug: module-host-as-a-part
     submission: EN-59246
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-14134/spec.md
+    source: T-14134/spec.md
     draft: r4
     normative_sections: "§2 stop order, §4, §5 program contributions, §6 and §11"
     scope: >-
@@ -451,7 +451,7 @@ as_built_review:
       draft: r3
       task_specification: T-13194
       task_specification_etag: 7
-      artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/spec-r3.md
+      artifact: T-13194/spec-r3.md
       submission: EN-50359
       normative_sections: "1-7"
     verification:
@@ -536,8 +536,8 @@ as_built_review:
         implementation_grade: Not assessed; no gate was run.
       prior_revision_probe:
         purpose: Verify r2's stack output can block its subsequent hard exit.
-        script: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe.py
-        result: /Users/lherron/praesidium/var/wrkq-artifacts/T-13194/r2-stderr-probe-result.json
+        script: T-13194/r2-stderr-probe.py
+        result: T-13194/r2-stderr-probe-result.json
         observation: One of one focused probes blocked until stderr was drained.
         limit: Primitive evidence for the r2 rejection, not an r3 implementation run.
     law_disposition: >-

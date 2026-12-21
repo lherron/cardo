@@ -103,7 +103,7 @@ verification:
     - ../hrc-runtime/crates/hrc-native/src/server/projection/surfaces.rs:115-131
     - ../loggia/Sources/MountKit/MountTable.swift:315-361
     - ../loggia/Sources/Terminal/ResourceDescriptor.swift:103-125
-    - /Users/lherron/praesidium/var/wrkq-artifacts/T-13426/t13426-result.json
+    - T-13426/t13426-result.json
 
 law_disposition: >-
   Creates cardo.wire-v2-as-built-amendments for the listed clarifications

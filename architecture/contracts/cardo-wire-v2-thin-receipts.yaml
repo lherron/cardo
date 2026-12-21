@@ -130,7 +130,7 @@ as_built_review:
       draft: r2
       task_specification: T-12539
       task_specification_etag: 5
-      artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-12539/spec.md
+      artifact: T-12539/spec.md
       submission: EN-45826
       documentation_targets:
         - docs/cardo-wire-v2.md section 16 and section 2.4 correction

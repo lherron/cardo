@@ -16,7 +16,7 @@ A projection is a rebuildable graph that mirrors state a product keeps in its ow
 
 It builds on ingest (`cardo-ingest-v1.md`), whose feed machinery is unchanged: coalescing, the scheduler, `ingest.status`, `ingest.settled`, the cursor-fenced commit, reset and `ingest_reset_loop`. The cursor rule, `LedgerSource`, the fence and must-see are `cardo-subscriptions-v1.md`. The wire grading contract is `docs/cardo-wire-v3.md` §20–§22. The how-to is `cardo-app-guide.md` §9.8 and §10.
 
-The praesidium kernel (`~/praesidium/praesidium-kernel`) is a product that serves a projection: its `praesidium` graph is `ingest_only`, fed by in-process workers.
+The praesidium kernel, one product built on cardo, is a product that serves a projection: its `praesidium` graph is `ingest_only`, fed by in-process workers.
 
 ## 1. B1: in-process ingest workers
 

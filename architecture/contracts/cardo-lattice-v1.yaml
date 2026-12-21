@@ -18,7 +18,7 @@ approved_source:
 
 previous_approval:
   draft: r2
-  artifact: /Users/lherron/praesidium/var/wrkq-artifacts/T-13535/cardo-lattice-v1.md
+  artifact: T-13535/cardo-lattice-v1.md
   destination: docs/cardo-lattice-v1.md
   normative_sections: "0-15"
   submission: EN-54047
@@ -383,7 +383,7 @@ amendments:
     task_slug: module-host-as-a-part
     submission: EN-59246
     authority: EN-59225 for the wire credential
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-14134/spec.md
+    source: T-14134/spec.md
     task_specification_etag: 12
     draft: r4
     repository_revision_reviewed: 46bd340a76d5faa8cbd243717395d13144b1159f
@@ -448,7 +448,7 @@ amendments:
     task_slug: history-readback
     submission: EN-57402
     authority: EN-57398, mable for Lance
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13700/spec.md
+    source: T-13700/spec.md
     draft: revision 1
     repository_revision_reviewed: 0e4644ff6f482303f7eda28684d8ec9da6593015
     normative_sections: Entire revision 1
@@ -513,7 +513,7 @@ amendments:
     task_slug: fenced-save
     submission: EN-57255
     authority: EN-57242, mable for Lance
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13698/spec.md
+    source: T-13698/spec.md
     draft: revision 2
     repository_revision_reviewed: 09f2400da675de9683a85f7cbdebc5c272e7ccec
     normative_sections: Entire revision 2
@@ -584,7 +584,7 @@ amendments:
     task_slug: explicit-save-lifecycle
     submission: EN-57182
     authority: EN-57176, mable for Lance
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13695/spec.md
+    source: T-13695/spec.md
     draft: revision 2, copy amendment only
     repository_revision_reviewed: 5d0b4ff
     normative_sections: Section 2 Copy amendment and acceptance row 7
@@ -661,8 +661,8 @@ amendments:
     task_slug: explicit-save-lifecycle
     submission: EN-57151
     authority: EN-57143, mable for Lance
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13695/spec-r1-approved.md
-    submitted_source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13695/spec.md
+    source: T-13695/spec-r1-approved.md
+    submitted_source: T-13695/spec.md
     draft: revision 1
     repository_revision_reviewed: 8d85fe582ace22df4a34dbf50e6066f895443c19
     normative_sections: Entire revision 1
@@ -814,7 +814,7 @@ amendments:
     task_slug: nullable-map-values
     submission: EN-56715
     authority: EN-56714, mable for Lance
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13680/spec.md
+    source: T-13680/spec.md
     draft: revision 1
     repository_revision_reviewed: e5f3c597de77b17f8b80813fb8c20a0f63f22ba9
     normative_sections: Entire revision 1
@@ -925,7 +925,7 @@ amendments:
     task_slug: inline-native-initialization
     submission: EN-56572
     authority: EN-56557 and EN-56571, mable for Lance
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13679/spec.md
+    source: T-13679/spec.md
     draft: revision 2
     repository_revision_reviewed: 261d638efe38a57943536ed340b5d2d97098ac6c
     normative_sections: Entire revision 2
@@ -1039,7 +1039,7 @@ amendments:
     task_slug: derived-consumer-boundaries
     submission: EN-56477
     authority: EN-56469, mable for Lance, clarifying EN-56238
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/spec.md
+    source: T-13667/spec.md
     repository_revision_reviewed: b3c72a6987b7ae2c1ab6c24da97119310229f783
     normative_sections: "Shared activation and immutable process context, invariant/candidate preflight distinction"
     scope: >-
@@ -1100,7 +1100,7 @@ amendments:
     task_slug: derived-consumer-boundaries
     submission: EN-56415
     draft: discovery-default-compat r1, narrow amendment to integrated revision 4
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/discovery-default-compat-r1.md
+    source: T-13667/discovery-default-compat-r1.md
     repository_revision_reviewed: f92857f3760b302185a32e8f7755adf5cae72e69
     normative_sections: Entire narrow clarification
     scope: >-
@@ -1150,7 +1150,7 @@ amendments:
         - "crates/cardo-runtime/src/wire3/mod.rs:169-205, 592-635, 976-1065 (working tree, pre-delta)"
         - "crates/cardo-app/src/kernel.rs:1548-1552 (working tree)"
         - "conformance/discovery_suite.py:281-303"
-        - /Users/lherron/praesidium/var/scratch/cardo/T-13667/gates/conformance-1.log
+        - "T-13667 conformance gate run (scratch log, not retained)"
         - >-
           FREQUENCY (observed): two card-owner assertion failures, v3-disc-ui
           and v3-disc, in the one retained conformance-1 run searched; log
@@ -1166,7 +1166,7 @@ amendments:
     submission: EN-56407
     authority: EN-56405, mable for Lance
     draft: selector-neutral r1, narrow amendment to integrated revision 4
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/selector-neutral-r1.md
+    source: T-13667/selector-neutral-r1.md
     repository_revision_reviewed: 94aea79e4fbfc6387fb2134200e701d10d0a9afe
     normative_sections: Entire narrow amendment
     scope: >-
@@ -1231,7 +1231,7 @@ amendments:
     submission: EN-56351
     authority: EN-56350, mable for Lance
     draft: write-failure-effects r1, narrow amendment to integrated revision 4
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/write-failure-effects-r1.md
+    source: T-13667/write-failure-effects-r1.md
     repository_revision_reviewed: 42a9208dbb2427eaec94f94823309e2b510aa4c1
     normative_sections: "Normative behavior; Exactly scoped acceptance"
     scope: >-
@@ -1316,7 +1316,7 @@ amendments:
     task_slug: derived-consumer-boundaries
     submission: EN-56319
     draft: revision 4, superseding the unruled revision 3 submission EN-56299
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/spec.md
+    source: T-13667/spec.md
     repository_revision_reviewed: 3eb94f6b82043205cf0e8256ca533cf84c3f6b69
     prior_approval_record: c7669fc
     normative_sections: "Integrated routed-owner composition, including Named calls and unchanged base wire semantics, Explicitly unsupported on routed Apps and Additional real-process acceptance"
@@ -1502,7 +1502,7 @@ amendments:
     task_slug: derived-consumer-boundaries
     submission: EN-56206
     draft: revision 2
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13667/spec-r2.md
+    source: T-13667/spec-r2.md
     repository_revision_reviewed: 3eb94f6b82043205cf0e8256ca533cf84c3f6b69
     normative_sections: "Additive public openings; Existing process read bridge; One preparation, scheduling and submit path; Same-table observation and public publication; Concrete owner, reducer and event ordering; Current result selection; Acceptance and delivery"
     scope: >-
@@ -1679,7 +1679,7 @@ amendments:
     task_slug: unfenced-registry-snapshot
     submission: EN-56051
     draft: revision 1
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13665/spec.md
+    source: T-13665/spec.md
     repository_revision_reviewed: 1ad39430f987741432f709cc00c30fb019030b52
     normative_sections: "Public contract; Minimal implementation and bounds; Acceptance, implementation order and delivery"
     scope: >-
@@ -1772,7 +1772,7 @@ amendments:
     task_slug: provider-directory-origin
     submission: EN-55990
     draft: revision 1
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13663/spec.md
+    source: T-13663/spec.md
     repository_revision_reviewed: 99d64b3f2c0d3e7bfcea40098d66a79e52415f87
     normative_sections: "Public contract; Transport and implementation bounds; Acceptance and sequence"
     scope: >-
@@ -1860,7 +1860,7 @@ amendments:
     task_slug: no-edit-batch
     submission: EN-55922
     draft: revision 1
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13662/spec.md
+    source: T-13662/spec.md
     repository_revision_reviewed: 3f8c1657937811355347600aa212783d3401eeb6
     normative_sections: "Required behavior; Evidence and delivery"
     scope: >-
@@ -1940,7 +1940,7 @@ amendments:
     task_slug: python-operation-schemas
     submission: EN-55898
     draft: revision 1
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13661/spec.md
+    source: T-13661/spec.md
     repository_revision_reviewed: e596865ae534eb15822c8ff1123a639460af83de
     normative_sections: "Public API; Acceptance and delivery"
     scope: >-
@@ -2612,7 +2612,7 @@ amendments:
         - EN-54189
         - EN-54190
         - "docs/cardo-lattice-v1.md at 830dc6d, ecf8dd1 and 18929b8"
-        - "/Users/lherron/praesidium/var/wrkq-artifacts/T-13564/bypass-reasons.md"
+        - "T-13564/bypass-reasons.md"
         - "crates/cardo-runtime/src/operation.rs:11-14"
         - "crates/cardo-runtime/src/core_adapter.rs:95, 1295-1318"
         - "crates/cardo-core/src/graph.rs:708-732, 866-875"
@@ -2853,7 +2853,7 @@ amendments:
     task: T-13535
     submission: EN-54065
     draft: r5, revised after EN-54061
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13535/cardo-lattice-v1.md
+    source: T-13535/cardo-lattice-v1.md
     normative_sections: "5.5 and the corresponding section 5.3 revision"
     repository_revision_reviewed: f76a347
     scope: >-
@@ -2922,7 +2922,7 @@ amendments:
     task: T-13535
     submission: EN-54057
     draft: r4
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13535/cardo-lattice-v1.md
+    source: T-13535/cardo-lattice-v1.md
     normative_sections: "9, 9.1-9.4 and the submitted terminology/call-site changes"
     repository_revision_reviewed: 9bcb6f9
     scope: >-
@@ -3002,7 +3002,7 @@ amendments:
     task: T-13535
     submission: EN-54055
     draft: r3, revised after EN-54054
-    source: /Users/lherron/praesidium/var/wrkq-artifacts/T-13535/cardo-lattice-v1.md
+    source: T-13535/cardo-lattice-v1.md
     normative_sections: "3.6; section 4 state/failure fields and offline status exception"
     repository_revision_reviewed: d7a05774f68d746f7e68ca21500fafd3d130a019
     scope: >-
@@ -3481,7 +3481,7 @@ verification:
     - EN-54189
     - EN-54190
     - "docs/cardo-lattice-v1.md at 18929b8"
-    - "/Users/lherron/praesidium/var/wrkq-artifacts/T-13564/bypass-reasons.md"
+    - "T-13564/bypass-reasons.md"
     - "crates/cardo-runtime/src/keys.rs:66-75, 92-107"
     - "crates/cardo-store/src/idempotency.rs:109-142, 192-212"
     - EN-54110
