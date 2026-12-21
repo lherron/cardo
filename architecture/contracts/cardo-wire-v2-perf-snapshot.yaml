@@ -91,7 +91,7 @@ verification:
     - EN-54001
     - docs/cardo-wire-v2.md
     - "conformance/wire_suite.py:4580-4652"
-    - "conformance/praesidium_live.py"
+    - "conformance/praesidium_live.py (since moved to praesidium-kernel)"
 
 law_disposition: >-
   Amends cardo.wire-v2-perf-snapshot only for the as-built deltas listed in as_built_review.

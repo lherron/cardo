@@ -7,7 +7,7 @@ Status: accepted by Lance's ruling of 2026-09-30 and built. There is no record u
 cardo is a kernel and kernel modules (`decisions.md`, first entry). This spec describes one part of it: the authority every agent tool call's effect passes through.
 
 **In scope:**
-- Two companion crates in the cardo workspace: `cardo-agent-contracts` (the neutral types and traits) and `cardo-agent` (the host executor, the journal, delegated execution, the event bus and the effect wire). Both were extracted from arris with their history (arris `b5763bd`), and the runtime-visible strings from that origin are unchanged: `service_boundary: "arris-agent-host"` and the `arris-host-*` thread names.
+- Two companion crates in the cardo workspace: `cardo-agent-contracts` (the neutral types and traits) and `cardo-agent` (the host executor, the journal, delegated execution, the event bus and the effect wire). Both were extracted from arris with their history (arris `b5763bd`), The runtime-visible `service_boundary: "arris-agent-host"` from that origin is unchanged, because arris reports it; the threads are named `cardo-agent-worker-N` and `cardo-agent-supervisor`.
 - A JSON-Lines effect wire for direct callers, with a conformance suite (§3).
 - Arris links the crates and calls them in-process. The reference host serves the effect wire (§3.6).
 

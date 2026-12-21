@@ -97,7 +97,7 @@ verification:
     - crates/cardo-runtime/src/core_adapter/resources.rs:18-25
     - crates/cardo-runtime/src/core_adapter/resources.rs:88-90
     - conformance/wire_suite.py:2629-2631
-    - conformance/praesidium_live.py:174-240
+    - "conformance/praesidium_live.py:174-240 (since moved to praesidium-kernel)"
     - ../praesidium-kernel/crates/praesidium-kernel/src/adapter.rs:118-136
     - ../praesidium-kernel/crates/praesidium-kernel/src/bindings/hrc.rs:472-483
     - ../hrc-runtime/crates/hrc-native/src/server/projection/surfaces.rs:115-131

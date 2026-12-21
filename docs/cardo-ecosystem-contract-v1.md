@@ -114,7 +114,7 @@ applicable reload checks. The effect wire has its own
 [contract](cardo-agent-v1.md).
 
 `python3 conformance/wire_suite.py --target live --socket PATH --workdir DIR`
-(`just conformance-live socket=PATH`) grades an installed kernel
+(`just conformance-live PATH`) grades an installed kernel
 read-only through `conformance/live.py`. The socket is required; there
 is no default. It carries only the checks that hold for any kernel, and
 writes its report under `DIR`. Checks that hold for one product's
