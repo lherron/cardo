@@ -9,7 +9,7 @@ and guides/<name>-start.md. Its first graph and mount use DIR's final name.
 Name it with lowercase letters, digits, '-' or '_', starting with a letter.
 The directory must not exist. No kernel or Python process is started.
 
-Commands use the default root DEFAULT_ROOT (~/praesidium/var) unless --root DIR is given; pass one to keep a practice kernel apart.
+Commands use the root DEFAULT_ROOT: --root DIR if given, else $CARDO_ROOT, else the platform default ($XDG_DATA_HOME/cardo or ~/.local/share/cardo; %LOCALAPPDATA%\\cardo on Windows). Pass --root to keep a practice kernel apart.
 
 Next: cardo check DIR
       cardo serve DIR
@@ -132,7 +132,7 @@ Authoring: `cardo help types`, `cardo help operations`, `cardo help rules`, `car
 
 Check this module with `cardo check DIR`, then run `cardo serve DIR`.
 Keep that process running.
-Commands use the default root DEFAULT_ROOT (~/praesidium/var) unless --root DIR is given; pass one to keep a practice kernel apart.
+Commands use the root DEFAULT_ROOT: --root DIR if given, else $CARDO_ROOT, else the platform default ($XDG_DATA_HOME/cardo or ~/.local/share/cardo; %LOCALAPPDATA%\\cardo on Windows). Pass --root to keep a practice kernel apart.
 `cardo APP card` lists the live types and operations.
 
 Every read prints a `fence` token. Replace TOKEN with that exact token, and

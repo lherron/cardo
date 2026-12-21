@@ -212,7 +212,7 @@ fn a_reader_does_not_wait_on_a_wal_writer() {
 #[test]
 fn a_live_root_is_refused_under_test_isolation() {
     // The target directory stands in for a live root such as
-    // ~/praesidium/var/state: a real store, outside the temp directory.
+    // ~/.local/share/cardo/state: a real store, outside the temp directory.
     let live = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     std::fs::create_dir_all(&live).unwrap();
     let root = root_in(&live, "live");

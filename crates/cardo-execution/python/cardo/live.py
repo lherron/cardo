@@ -25,8 +25,16 @@ def use_errors(table):
     _default_errors = _error_classes(table)
 
 
+def _platform_root():
+    if os.name == 'nt':
+        return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'cardo'
+    data = os.environ.get('XDG_DATA_HOME')
+    return Path(data) / 'cardo' if data else Path.home() / '.local/share/cardo'
+
+
 def _root(root):
-    return Path(root or os.environ.get('CARDO_RUN_ROOT') or Path.home() / 'praesidium/var')
+    return Path(root or os.environ.get('CARDO_RUN_ROOT') or os.environ.get('CARDO_ROOT')
+                or _platform_root())
 
 
 def mounts(*, root=None):
@@ -327,7 +335,8 @@ def mount(name=None, *, root=None, socket=None, owner=None, program=None, table=
     """Find a live mount and discover it. socket bypasses only registry lookup.
 
     name may be mount@owner; several owners without a default require owner.
-    root selects a scratch registry, default ~/praesidium/var.
+    root selects a scratch registry, default $CARDO_ROOT, else the platform
+    default ($XDG_DATA_HOME/cardo or ~/.local/share/cardo; %LOCALAPPDATA%\\cardo).
     table.ERRORS supplies Refused subclasses by code. Omit table for the
     process default, or pass None to use the generated classes.
     """

@@ -51,6 +51,7 @@ where
                 }
             }
         };
+        let args = self.resolve_root(args);
         if self.argv.is_empty() {
             self.argv = std::env::args().collect();
         }

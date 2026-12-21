@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 pub struct Args {
     /// Where the wire listens; `<root>/run/<app>/kernel.sock` by default.
     pub socket: Option<PathBuf>,
-    /// `~/praesidium/var` by default.
+    /// The root every path hangs from; [`default_root`] when absent.
     pub root: Option<PathBuf>,
     /// The instance name, for an app that runs several (`<app>:<instance>`).
     pub instance: Option<String>,
@@ -289,10 +289,36 @@ pub(crate) fn prepare_short_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// `~/praesidium/var`.
+/// The root a start uses when it is given no `--root`: the `CARDO_ROOT`
+/// environment variable, else [`platform_root`]. A product that declares
+/// its own default with [`App::default_root`](crate::App::default_root)
+/// puts it between the two.
 pub fn default_root() -> PathBuf {
-    let home = platform::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-    home.join("praesidium").join("var")
+    env_root().unwrap_or_else(platform_root)
+}
+
+/// `CARDO_ROOT`, when it is set and not empty.
+pub(crate) fn env_root() -> Option<PathBuf> {
+    std::env::var_os("CARDO_ROOT")
+        .filter(|root| !root.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The platform's per-user data directory for cardo: `$XDG_DATA_HOME/cardo`,
+/// else `~/.local/share/cardo` on unix, and `%LOCALAPPDATA%\cardo` on Windows.
+pub fn platform_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        platform::user_dir().unwrap_or_else(|_| PathBuf::from("cardo"))
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(data) = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
+            return PathBuf::from(data).join("cardo");
+        }
+        let home = platform::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        home.join(".local").join("share").join("cardo")
+    }
 }
 
 /// The mount name: `<app>` for the unnamed instance, else `<app>:<instance>`.

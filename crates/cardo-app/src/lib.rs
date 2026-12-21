@@ -171,6 +171,7 @@ where
     services: Vec<Entry>,
     main_thread: Option<MainThread>,
     args: Option<Args>,
+    default_root: Option<PathBuf>,
     argv: Vec<String>,
     watchdog: Duration,
     private_graph_locks: bool,
@@ -190,6 +191,7 @@ impl App<CoreRules> {
             services: Vec::new(),
             main_thread: None,
             args: None,
+            default_root: None,
             argv: Vec::new(),
             watchdog: WATCHDOG,
             private_graph_locks: false,
@@ -248,6 +250,24 @@ where
         self
     }
 
+    /// The product's default root, used when a start is given no `--root`
+    /// and `CARDO_ROOT` is unset; otherwise the platform's
+    /// ([`args::platform_root`]).
+    pub fn default_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.default_root = Some(root.into());
+        self
+    }
+
+    /// The standard arguments with the root resolved: `--root`, then
+    /// `CARDO_ROOT`, then this app's [`default_root`](Self::default_root);
+    /// [`Paths`] falls back to the platform's.
+    fn resolve_root(&self, mut args: Args) -> Args {
+        if args.root.is_none() {
+            args.root = args::env_root().or_else(|| self.default_root.clone());
+        }
+        args
+    }
+
     /// Keeps graph file locks under this app's root, in `run/cardo/locks`,
     /// for an app that must create nothing outside its root. By default they
     /// live in the user's shared directory (`~/.cache/cardo/locks`), where
@@ -283,6 +303,7 @@ where
             services: self.services,
             main_thread: self.main_thread,
             args: self.args,
+            default_root: self.default_root,
             argv: self.argv,
             watchdog: self.watchdog,
             private_graph_locks: self.private_graph_locks,
@@ -548,7 +569,10 @@ where
 
     /// The paths this app will use, from its standard arguments.
     pub fn paths(&self) -> Paths {
-        Paths::new(&self.name, &self.args.clone().unwrap_or_default())
+        Paths::new(
+            &self.name,
+            &self.resolve_root(self.args.clone().unwrap_or_default()),
+        )
     }
 
     /// The single owner's name on the wire; the app's name by default.
