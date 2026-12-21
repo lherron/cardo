@@ -1,3 +1,5 @@
+# wrkp: run.settled
+
 # Builds run on this machine for its own target. `rbuild`, when it is on PATH,
 # is an optional accelerator that runs a build on a remote build host and pulls
 # the binaries back; it cross-builds the binaries that run here (`--mac`) into
@@ -170,8 +172,10 @@ conformance red_logs="var/agent-effect-red" wire_red_logs="var/wire-red":
     python3 conformance/gate.py --bin-dir target/debug --work "$work" --wire-red-logs "{{wire_red_logs}}" \
         --red-logs "{{red_logs}}" --program-red-logs var/program-red
 
-# Grade a running kernel read-only with the checks that hold for any kernel
-# (conformance/live.py): `just conformance-live PATH/kernel.sock`.
+# The checks that hold for any kernel (conformance/live.py), read-only:
+# `just conformance-live PATH/kernel.sock`.
+
+# Grade a running kernel at a socket read-only.
 conformance-live socket:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -216,8 +220,9 @@ redproof-store red_logs="var/cardo-store-red":
     ROWS
     exit $status
 
-# Check the Windows target from unix with cargo-xwin, when it is installed;
-# skipped otherwise (the Windows gate runs natively on Windows).
+# Skipped without cargo-xwin; the Windows gate also runs natively on Windows.
+
+# Cross-check the Windows target with cargo-xwin when it is installed.
 check-windows:
     #!/usr/bin/env bash
     set -euo pipefail
