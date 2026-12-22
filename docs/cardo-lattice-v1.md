@@ -1,94 +1,91 @@
 # cardo lattice v1: kernel composition, runtime discovery and developer tools
 
-Status: canonical design, complete. Every gate of §12 passed and every product in §11 is on protocol 3; protocol 2 was retired at `7f18ad8` (2026-11-19). See §10 for protocol versioning and product pins. The wire contract is `cardo-wire-v3.md`; the Rust and module authoring paths are in `cardo-app-guide.md`.
-
-Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
+This is the reference for kernels, modules, discovery and the developer tools. "Lattice" is only the name of this file and of the release tags (`lattice-v1.*`); [`decisions.md`](decisions.md) says why. The wire contract is [`cardo-wire-v3.md`](cardo-wire-v3.md). [`cardo-app-guide.md`](cardo-app-guide.md) teaches how to write a module or a Rust kernel.
 
 ## 0. What this is for
 
-**RULED (2026-11-15, `docs/decisions.md`):** cardo is what every other Praesidium project is built on. A change to cardo is judged against three goals:
+A change to cardo is judged against three goals:
 
-1. **Agent-native.** An agent learns and operates any cardo kernel from the kernel's own runtime discovery, without reading product source.
+1. **Agent-native.** An agent learns and operates any cardo kernel from the kernel's own discovery, without reading the product's source.
 2. **Easily mounted.** Standing up a new kernel does not require a Rust crate.
-3. **Shared base.** Kernels share base declarations at the wire. Each mount adds its own types and operations.
+3. **Shared base.** Kernels share the same base operations and declarations at the wire. Each mount adds its own types and operations.
 
-**RULED (Lance, 2026-11-26, `docs/decisions.md`):** each product owns its command line. The `cardo` binary is a developer tool for live kernels, module authoring and conformance. Product operators use the product’s CLI.
+Each product owns its command line. The `cardo` binary is a developer tool for live kernels, module authoring and conformance. A product's operators use the product's CLI (§5.3).
 
-**RULED (Lance, 2026-11-17, after the 3.0 to 3.4 audit, T-13682):** a spec that adds an opening, an API or a wire member states, before review, two things:
+A kernel is not designed whole and then mounted. It starts as one type or one handler in a module and is operable at once. It gains operations, rules, programs and, if it needs them, Rust, without being remounted or relearned. The module is the unit of that growth (§3.8), and kernels are joined by declarations (§7.1).
 
-- **What a module author gets.** It names the Python handler, module declaration or CLI path that reaches the same capability. If none is in the change, it says why and names the follow-up. A capability only Rust can reach is the exception, and the spec argues for it.
-- **Who else uses it.** It names a second product or use case. If none exists, the spec marks the change product-sized, and the smallest shape that serves the one product wins over a general mechanism built for it alone.
+A proposal that adds an opening, an API or a wire member states two things before review:
 
-A change that can't state both doesn't go to review. The 3.1 to 3.4 minors were each sized to one product's need, and the module path fell behind the Rust path. This rule exists so the next product's conversion can't repeat that.
-
-Programs grow on cardo organically. A kernel is not designed whole and then mounted: it starts as one type or one handler in a module, is operable at once, and gains operations, rules, programs and, if it needs them, Rust, without being remounted or relearned (§3.2, §3.5, §9). Every section below is judged by whether it keeps that growth cheap.
-
-Two things follow that the earlier revisions did not carry. Growth needs a unit smaller than a kernel, and that unit is the module: a new idea starts as a module loaded into a kernel that already runs, grows there, and can later be served on its own, unchanged (§3.8). And kernels are joined, not only alike: a reference from one kernel to another and a feed from one kernel to another are declared, so cardo can show and follow them (§7.1).
-
-Baseline before this campaign, measured on 2026-11-15 (historical):
-
-- Ten products link cardo on eight different git revs, against the one-collective-rev ruling.
-- Mounting costs a Rust crate and between about 110 lines (agent-spaces' `raspd`) and about 18,000 lines (Arris) of glue.
-- Four of the ten products write their own `DispatchAdapter` instead of composing `CoreAdapter`.
-- Each product ships its own CLI. cardo ships none.
-- An operator using Arris never calls a cardo operation. Arris sends its own operations, keeps a hand-written operation table for its help, carries its refusals as JSON inside cardo's message string, and shifts revisions by one. cardo's conformance suite holds an alias table so that Arris passes.
-
-This spec changes core semantics in one place, named in §15: a registry reload may carry rewrites of stored nodes, applied in the same step (§3.9). Fences, stage and commit, the write lane, history, receipts and persistence otherwise stay as `cardo-core-semantics-v1.md` states them, under the new names of §1.
+- **What a module author gets.** It names the Python handler, module declaration or CLI path that reaches the same capability. If the change has none, it says why and names the follow-up. A capability that only Rust can reach is the exception, and the proposal argues for it.
+- **Who else uses it.** It names a second product or use case. If there is none, the proposal marks the change product-sized, and the smallest shape that serves the one product wins over a general mechanism.
 
 ### 0.1 The product claims
 
-Each is a gate in §12. Nothing else in this spec is gated.
+Each claim has a gate in §12. Claim 5 was withdrawn, and the other numbers stay because they are cited.
 
-1. A `cardo` CLI and a kernel one minor protocol version apart work together; a major version apart refuse with one line that says which side to move.
-2. **Growth.** Something starts as one handler in a module loaded into a running kernel, gains a type, changes that type, gains a program, and moves to another kernel, with its graphs intact and its operations' names unchanged throughout.
-3. An agent makes a change of several operations to a kernel in one script and one step: one commit, and only what the script prints comes back.
-4. **Joining.** One kernel follows another through declarations alone: a feed from the other's ledger and a reference to the other's nodes, both visible from the CLI and neither needing product code.
-6. An agent that has never seen cardo stands up a new kernel from a module, with no Rust and no build, and then operates a second, unfamiliar kernel over the wire using that kernel’s card and declarations.
+| Claim | What it says |
+|---|---|
+| 1 | **Version skew.** A `cardo` CLI and a kernel one minor protocol version apart work together. A major version apart, they refuse with one line that says which side to move. |
+| 2 | **Growth.** Something starts as one handler in a module loaded into a running kernel, gains a type, changes that type, gains a program, and moves to another kernel. Its graphs stay intact and its operations keep their names throughout. |
+| 3 | **One script, one step.** An agent makes a change of several operations to a kernel in one script and one step: one commit, and only what the script prints comes back. |
+| 4 | **Joining.** One kernel follows another through declarations alone: a feed from the other's ledger and a reference to the other's nodes. Both are visible from the CLI and neither needs product code. |
+| 6 | **A fresh agent.** An agent that has never seen cardo stands up a new kernel from a module, with no Rust and no build. It then operates a second, unfamiliar kernel over the wire from that kernel's card and declarations. |
 
 ## 1. Vocabulary
 
-**RULED (2026-11-15):** "document" is renamed **graph**. The name cardo stays.
+cardo is a kernel and kernel modules. These words mean the same thing in every cardo document.
 
-**RULED (Lance, 2026-11-20):** cardo is a kernel and kernel modules. "Directory" was never meant to be a term: it is where a module's files live. Terms below follow that ruling and the vocabulary approved with it (`docs/decisions.md`), and the prose of this spec uses them. Identifiers keep their names until protocol 4 (`app.json`, `.dir()`, `.own_dir()`, `kernel.status` `dirs` and `dirs_failed`, `cardo serve DIR`, refusal codes such as `app_json_invalid`). The new names stand beside them: the manifest `module.json`, which `cardo new` writes; `.module()` and `.own_module()`; and `modules` and `modules_failed` in `kernel.status` (wire 3.10).
+| Term | Meaning |
+|---|---|
+| **kernel** | What a product builds on cardo and an operator addresses: one named composition of declarations and handlers from modules, Rust or both. It runs as one or more instances. |
+| **instance** | One running copy of a kernel: one process, with its own socket, lock and saved state. A kernel that runs once has one unnamed instance. One that runs several names each, as in `editor:draft`. |
+| **mount** | The name an operator addresses: `<kernel>` for a kernel's only instance, `<kernel>:<instance>` otherwise. A CLI or a viewer binds it to a live kernel socket. |
+| **module** | The unit that loads, reloads and unloads live: types, interfaces, handlers, checks, rules, guides and programs under one name (§3.1, §3.8). It is loaded into a running kernel, or served alone as a kernel of the same name; its operations and types keep their names either way. Its files live in a directory, and its manifest is `module.json`. |
+| **own module** | A module that ships with one product's kernel, listed by that kernel's Rust or found in its modules directory (§9.6). It may declare names under the kernel's name, its provider is `<kernel>.<module>`, and it is not portable (§3.13). |
+| **extend** | What a product's kernel does to cardo: cardo runs the lifecycle and the kernel fills openings (§9). |
+| **opening** | A named place where a kernel or a module puts its own code or declarations (§9.2). |
+| **service** | The opening for a product's own threads. |
+| **graph** | A set of typed nodes joined by declared references, under one fence. |
+| **node**, **type**, **hierarchy**, **fence**, **receipt**, **revision**, **generation** | Defined in [`cardo-core-semantics-v1.md`](cardo-core-semantics-v1.md). |
+| **interface** | A file of operation definitions in a module: names, schemas, descriptions, examples and errors. It is data, with no code. The first part of an operation's name (`notes` in `notes.archive`) is its interface. |
+| **operation** | One callable thing that an interface or a provider declares. "Verb" names only a position in a command line. |
+| **handler** | The function behind one operation in a provider. |
+| **provider** | A named implementer of operations. A module's handlers and command bindings are one provider, named after the module. Each program that declares operations is another, named `<module>.<program>` (§7). |
+| **built-in** | A provider compiled into the kernel binary: cardo's base operations, the lifecycle operations, a product's Rust. Changing its code needs a restart. |
+| **program** | A module's long-running process, supervised by its kernel. It may serve handlers, ingest, or run its own loop. |
+| **rules** | A kernel's whole-graph validation, in Rust (`Rules`) or in a module's Python (§3.4). |
+| **check** | A module's named predicate over one JSON value (§3.15). |
+| **feed** | A declared link from a source to a graph through an ingest operation. The source may be another kernel (§7.1). |
+| **ledger** | Append-only rows with a durable cursor (§3.11). |
+| **address** | `{mount, owner?, graph, id}`, held in a field declared with the `address` schema kind. It names a node in another kernel (§7.1). |
+| **owner** | One thread inside a kernel that owns a set of graphs. A kernel has one or several ([wire v3 §2](cardo-wire-v3.md)). Graph names are unique within an owner, not within a kernel. |
+| **viewer** | A process that mounts kernels and draws them for a person. |
+| **card** | The compact description of one kernel that an operator loads (§6.3). |
+| **stdio protocol** | The JSON Lines exchange between a kernel and a provider's process. "Protocol" means this or the wire protocol (3.x), nothing else. |
 
-| Term | Meaning | Replaces |
-|---|---|---|
-| **extend** | What a product's kernel does to cardo: cardo runs the lifecycle and the kernel fills openings. | "embed" |
-| **cardo** | A kernel and kernel modules (RULED 2026-11-20). "Lattice" survives only as this spec's name and its tags. | "lattice" as a description of cardo |
-| **kernel** | What a product builds on cardo and an operator mounts: one named composition of declarations and handlers from modules, Rust or both (the arris kernel, the signal kernel). It runs as one or more instances. The Rust type is still `cardo_app::App`. | "app", "product", "domain" as a noun for the whole |
-| **module** | The unit that loads, reloads and unloads live, defined by its lifecycle and not by a role: types, interfaces, handlers, checks, rules, guides and programs under one name of its own (§3.1, §3.8). A module is loaded into a kernel that already runs, or served alone as a kernel of the same name. Its operations and types keep their names either way. Its files live in a directory, which is an implementation detail and not a term of this vocabulary (RULED 2026-11-20). Manifest: `module.json`; `app.json`, its earlier name, is still read. | "directory" |
-| **own module** | A module a product's kernel ships with, listed by its Rust `App` with `.own_module(path)` (earlier `.own_dir(path)`). It may use the kernel's namespace and persists provider identity `<kernel>.<module>`. It is not portable; claim 2 does not apply. Check its declarations offline with `cardo check DIR --app NAME` (§3.13). | "own directory" |
-| **instance** | One running copy of a kernel: one process, with its own socket, lock and saved state. A kernel that runs once has one unnamed instance; one that runs several names each (`arris:roadmap`, `foundry:cardo`). | "kernel" for the process |
-| **graph** | A set of typed nodes joined by declared references, under one fence. | "document", `doms` |
-| **node**, **type**, **hierarchy**, **fence**, **receipt**, **revision**, **generation** | Unchanged. | — |
-| **interface** | A file of operation definitions in a module: names, schemas, descriptions, examples, errors. Data, no code. The first part of an operation's name (`sp` in `sp.queue_episode`) is its interface. | — |
-| **operation** | One callable thing an interface defines. The only word for it. "Verb" names only a position in a command line. | "verb" |
-| **provider** | A named implementer of operations. A module carries at most one, named after the module (`<kernel>.<module>` for an own module). One operation may have several providers. | "domain" (as contributor), "extension" |
-| **built-in** | A provider compiled into the kernel binary: cardo's base operations, the lifecycle operations, a product's Rust. Changing its code needs a restart. | "a kernel's own Rust" as a provider |
-| **stdio protocol** | The JSON-lines exchange between a kernel and a provider's process. "Protocol" means this or the wire protocol (3.x), nothing else. | "line protocol" |
-| **rules** | A kernel's whole-graph validation, in Rust (`Rules`) or a module's Python (§3.4). | `Domain` |
-| **handler** | The function behind one operation in a provider. | "operation binding" |
-| **program** | A module's long-running process that its kernel supervises. It may serve handlers, validate, ingest, or run its own loop. A program that implements operations is that module's provider, running as a process. | "worker", "extension", "source" as separate ideas |
-| **feed** | A declared link from a source to a graph through an ingest operation. The source may be another kernel (§7.1). | "ingest binding" |
-| **address** | `{mount, owner?, graph, id}` held in a field another graph declares with the `address` schema kind (§7.1). | "binding" in the ecosystem contract |
-| **owner** | One thread inside a kernel that owns a set of graphs. A kernel has one or several (`docs/cardo-wire-v3.md` §2). Graph names are unique within an owner, not within a kernel. | unchanged |
-| **mount** | The name an operator addresses: `<kernel>` for a kernel's only instance, `<kernel>:<instance>` otherwise. It is bound to a live kernel socket, in a CLI or in a viewer. | unchanged |
-| **viewer** | A process that mounts kernels and draws them for a person. Loggia is one. | "host" |
-| **opening**, **service** | An opening is a named place a kernel or module puts its own code or declarations (§9.2). A service is the opening for a product's own threads. | "embedding" |
-| **card** | The compact description of one kernel that an operator loads (§6.3). | — |
-| **owner frame** | A capability active during one owner turn, tied to that owner's scope and thread; live job reads reject another thread, an expired frame or recursion. | — |
-| **read barrier** | The owner step that observes a job's external resource witness before answering a currentness-sensitive read or publishing success. Unverifiable work becomes obsolete before the answer. | — |
-| **job authority** | The owner-controlled job table and its reducer: the sole path admitting job state, retained results and public events. Executor completion alone is not public success. | — |
-| **neutral binding** | An App/Derived job binding with empty provider identity and provider epoch zero. `Jobs::current` supports this scope; manual non-neutral bindings retain by-ID reads (§9.5). | — |
-| **binding**, **question** | A job's whole graph fence (including session), registry generation and opaque context, plus provider identity/epoch where present. Equality of the full binding decides whether work joins. | — |
-| **resource witness** | An opaque immutable value captured by preparation and later checked by observation; cardo does not interpret the product's resources. | — |
-| **reducer**, **outbox** | The owner's job-state transition path and its pending public events. Reads and completions flush those events before settling. | — |
-| **captured job** | An immutable full binding and shared result captured while current; retaining it does not confer authority to read live job state later. | — |
-| **activation bundle** | One pinned App registry generation and its module processes, preflighted by every active owner before publication. | — |
+"Host" is not a word for a kernel or a viewer. The **module host** is the part of cardo that loads modules (§9.6).
 
-"Host" is retired as a noun because it meant both the `cardo-host` crate and Loggia. The crate becomes `cardo-app` (§9).
+Some identifiers keep older words until protocol 4. Read them as follows:
 
-On the wire, every `document.*` operation becomes `graph.*`, `document_id` becomes `graph`, the fence kind `whole_document` becomes `whole_graph`, and `fences_on: "document"` becomes `"graph"`. This is the protocol's major version 3 (§10). There are no aliases: a kernel speaks 3 or it speaks 2.
+| Identifier | Means |
+|---|---|
+| `cardo_app::App`, "app" in a name | kernel |
+| `dir`, `dirs`, `directory` in a name | module. `.module()` and `.own_module()` are the current names of `.dir()` and `.own_dir()`. `modules` and `modules_failed` in `kernel.status` repeat `dirs` and `dirs_failed`. |
+| `app.json` | the manifest's earlier name. It is read when a module has no `module.json`. |
+
+These terms belong to derived work (§9.5):
+
+| Term | Meaning |
+|---|---|
+| **binding** | What one job answers: the graph's whole fence (its session included), the registry generation, the opaque context, and the provider's identity and epoch where there is one. Two starts join only when their whole bindings are equal. Such a binding is also called a job's **question**. |
+| **neutral binding** | A binding with an empty provider identity and provider epoch zero, as `App` derived work uses. |
+| **job authority** | The job table and its reducer, controlled by the owner. It is the only path that admits job state, retained results and public events. An executor finishing a job is not yet a public success. |
+| **reducer**, **outbox** | The owner's path for job-state transitions, and its pending public events. Reads and completions flush those events before they settle. |
+| **owner frame** | A capability that is active during one owner turn and tied to that owner's scope and thread. Reading live job state from another thread, from an expired frame or recursively is refused. |
+| **resource witness** | An opaque, immutable value that preparation captures and observation later checks. cardo does not interpret the product's resources. |
+| **read barrier** | The owner step that observes a job's resource witness before it answers a read that must be current, or publishes a success. A job that can't be verified becomes obsolete before the answer. |
+| **captured job** | A job's full binding and shared result, captured while they were current. Holding one gives no right to read live job state later. |
+| **activation bundle** | One pinned registry generation and its module processes, checked by every active owner before it is published. |
 
 ## 2. Process model
 
