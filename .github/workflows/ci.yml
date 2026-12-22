@@ -32,8 +32,5 @@ jobs:
       - name: install tmux
         run: |
           if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get install -y tmux; fi
-      # Reported, not yet gating: several legs are red on these runners (Linux
-      # portability and timing bounds under the runners' load); see T-17120.
       - name: just conformance
-        continue-on-error: true
         run: just conformance
