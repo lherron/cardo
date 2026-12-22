@@ -2,6 +2,8 @@
 
 This example is a small kernel that books meeting rooms. It is two directories of JSON and Python, with no Rust. You will serve it, break its one important rule, race two writers, and add a second module while it runs.
 
+[TRANSCRIPT.md](TRANSCRIPT.md) shows AI agents doing the same, given only the `cardo` command and a goal.
+
 ## Start it
 
 From a checkout, install the CLI. This compiles cardo, which takes most of the time you will spend here.
