@@ -215,3 +215,43 @@ fn dropped_subscription_registry_removal_allows_later_work() {
     let (changes, _) = drain_subscription(&mut again);
     assert!(!changes.is_empty(), "re-subscription must receive changes");
 }
+
+/// A stream says why it ended, however full its queue is when the owner
+/// stops: `Lagged` when a change did not fit, and `Closed` otherwise. The
+/// sizes run past the number of changes, so one of them is exactly full.
+#[test]
+fn a_subscriber_reads_why_its_stream_ended_at_any_queue_size() {
+    let mut closed = 0;
+    for size in 1..=12 {
+        let owner = scripted_with_bytes(2, size, DEFAULT_SUBSCRIPTION_BYTES);
+        let client = owner.client(ClientRole::External);
+        let mut stalled = client.subscribe().unwrap();
+        client
+            .request(operation("change"))
+            .unwrap()
+            .reply
+            .recv()
+            .unwrap();
+        owner
+            .request_shutdown(ShutdownRequest {
+                policy: ShutdownPolicy::Discard,
+            })
+            .unwrap()
+            .reply
+            .recv()
+            .unwrap();
+        let mut last = None;
+        while let Some(observation) = stalled.recv() {
+            last = Some(observation);
+        }
+        match last {
+            Some(Observation::Closed { .. }) => closed += 1,
+            Some(Observation::Lagged { .. }) => {}
+            other => panic!("queue size {size}: the stream ended with no reason: {other:?}"),
+        }
+    }
+    assert!(
+        closed > 0 && closed < 12,
+        "{closed} of 12 sizes held every change"
+    );
+}

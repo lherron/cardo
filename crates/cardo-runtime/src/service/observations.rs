@@ -51,13 +51,13 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             crossbeam_channel::unbounded()
         };
         let id = Uuid::new_v4();
-        let lag = LagSlot::default();
+        let end = EndSlot::default();
         self.subscribers.insert(
             id,
             Subscriber {
                 sender,
                 bytes: Arc::new(Capacity::new(self.config.subscription_bytes)),
-                lag: lag.clone(),
+                end: end.clone(),
                 query_graph,
             },
         );
@@ -66,7 +66,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             id,
             closed: self.subscriber_closed.0.clone(),
         };
-        Ok((snapshot, self.seq, receiver, lag, registration))
+        Ok((snapshot, self.seq, receiver, end, registration))
     }
     /// The ring read and the subscription happen in this one owner turn,
     /// so the first live change is the first seq after the newest. It
@@ -294,9 +294,10 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 .then(|| subscriber.bytes.acquire_weight(weight))
                 .flatten();
             let Some(permit) = permit else {
-                let _ = subscriber
-                    .lag
-                    .set((captured.seq.saturating_sub(1), captured.seq));
+                let _ = subscriber.end.set(Observation::Lagged {
+                    after: captured.seq.saturating_sub(1),
+                    newest: captured.seq,
+                });
                 return false;
             };
             subscriber
@@ -304,7 +305,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 .send(QueuedObservation {
                     observation: Observation::Change(Arc::clone(&captured)),
                     previous: if query { previous.clone() } else { None },
-                    _permit: Some(permit),
+                    _permit: permit,
                 })
                 .is_ok()
         });
@@ -342,13 +343,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
 
     pub(super) fn broadcast_closed(&mut self, reason: CloseReason) {
         for sub in self.subscribers.values() {
-            if sub.sender.len() < self.config.subscription_capacity.max(1) {
-                let _ = sub.sender.send(QueuedObservation {
-                    observation: Observation::Closed { reason },
-                    previous: None,
-                    _permit: None,
-                });
-            }
+            let _ = sub.end.set(Observation::Closed { reason });
         }
         self.subscribers.clear();
         self.query_nodes.clear();

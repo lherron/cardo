@@ -46,9 +46,10 @@ fn addressed_graph(command: &KernelCommand) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Set by the owner when a subscriber's queue overflows: the last seq
-/// it was sent and the seq that did not fit.
-type LagSlot = Arc<OnceLock<(ServiceSeq, ServiceSeq)>>;
+/// Why the owner ended a subscription: `Lagged` when a change did not fit
+/// its queue, `Closed` when the owner stopped. It is kept beside the queue,
+/// so a full queue cannot lose it; the subscriber reads it last.
+type EndSlot = Arc<OnceLock<Observation>>;
 
 /// Runs `body`, ending the process if it panics. The owner thread runs
 /// under this, and so does every thread whose death would leave a
@@ -116,7 +117,7 @@ type SubscribeParts = (
     Option<ServiceSnapshot>,
     ServiceSeq,
     Receiver<QueuedObservation>,
-    LagSlot,
+    EndSlot,
     SubscriptionRegistration,
 );
 enum SubscribeSnapshot {
@@ -228,7 +229,7 @@ struct Tombstone {
 struct Subscriber {
     sender: Sender<QueuedObservation>,
     bytes: Arc<Capacity>,
-    lag: LagSlot,
+    end: EndSlot,
     query_graph: Option<String>,
 }
 /// Opaque subscription envelope returned by [`Subscription::receiver`].
@@ -237,7 +238,7 @@ struct Subscriber {
 pub struct QueuedObservation {
     observation: Observation,
     previous: Option<Arc<BTreeMap<String, Value>>>,
-    _permit: Option<Permit>,
+    _permit: Permit,
 }
 struct PendingLifecycle {
     command_id: CommandId,

@@ -82,8 +82,8 @@ impl Subscription {
         self.live.receiver()
     }
     /// Completes a receive from [`Self::receiver`]. Queued changes arrive
-    /// before exactly one `Lagged`; subsequent disconnections return `None`.
-    /// Normal owner closure preserves the queued `Closed` observation.
+    /// before exactly one `Lagged`, or one `Closed` when the owner stopped;
+    /// subsequent disconnections return `None`.
     pub fn complete_recv(
         &mut self,
         received: Result<QueuedObservation, crossbeam_channel::RecvError>,
@@ -127,8 +127,8 @@ impl Subscription {
 pub(crate) struct LiveSubscription {
     cursor: ServiceSeq,
     receiver: Receiver<QueuedObservation>,
-    lag: LagSlot,
-    lag_reported: bool,
+    end: EndSlot,
+    end_reported: bool,
     client: KernelClient,
     _registration: SubscriptionRegistration,
 }
@@ -145,18 +145,18 @@ impl LiveSubscription {
         received: Result<QueuedObservation, crossbeam_channel::RecvError>,
     ) -> Option<(Observation, Option<Arc<BTreeMap<String, Value>>>)> {
         let Ok(queued) = received else {
-            return self.lagged().map(|observation| (observation, None));
+            return self.ended().map(|observation| (observation, None));
         };
         self.note(&queued.observation);
         Some((queued.observation, queued.previous))
     }
-    /// The one `Lagged` a drained, overflowed subscription reports.
-    fn lagged(&mut self) -> Option<Observation> {
-        let &(after, newest) = self.lag.get()?;
-        if std::mem::replace(&mut self.lag_reported, true) {
+    /// The one `Lagged` or `Closed` a drained, ended subscription reports.
+    fn ended(&mut self) -> Option<Observation> {
+        let end = self.end.get()?;
+        if std::mem::replace(&mut self.end_reported, true) {
             return None;
         }
-        Some(Observation::Lagged { after, newest })
+        Some(end.clone())
     }
     fn note(&mut self, observation: &Observation) {
         if let Observation::Change(change) = observation {
@@ -357,15 +357,15 @@ impl KernelClient {
     }
     fn live_subscription(
         &self,
-        (initial, cursor, receiver, lag, registration): SubscribeParts,
+        (initial, cursor, receiver, end, registration): SubscribeParts,
     ) -> (Option<ServiceSnapshot>, LiveSubscription) {
         (
             initial,
             LiveSubscription {
                 cursor,
                 receiver,
-                lag,
-                lag_reported: false,
+                end,
+                end_reported: false,
                 client: self.clone(),
                 _registration: registration,
             },
