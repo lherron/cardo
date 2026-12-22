@@ -1,4 +1,4 @@
-//! Interface files and command bindings (design `cardo-lattice-v1.md`
+//! Interface files and command bindings (`docs/cardo-lattice-v1.md`
 //! §3.5.1): operations a module defines as data in `interfaces/*.json`,
 //! and the `implements` object of its `app.json` that binds one to a
 //! command.
@@ -454,7 +454,7 @@ fn declaration(full: &str, definition: &Value) -> Result<Value, (String, String,
     }
     let mut with_name = fields.clone();
     with_name.insert("name".into(), json!(full));
-    // The owner's spelling of a graph fence (wire v3 §1).
+    // The owner's spelling of a graph fence.
     if with_name.get("fences") == Some(&json!("graph")) {
         with_name.insert("fences".into(), json!("document"));
     }

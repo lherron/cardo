@@ -1,4 +1,5 @@
-//! The directory host shared by App and kernels that own their adapter.
+//! The module host shared by App and kernels that build their own adapter
+//! (`docs/cardo-lattice-v1.md` §9.6).
 use super::{CoreAdapter, Openings, Rules, Setup, Value, composition::AppShared};
 use crate::dir::{Dirs, LoadGate, ModuleOptions, ModuleRoots, Python};
 use crate::parts::{DirectoryCommands, Failure, Limits};
@@ -12,19 +13,29 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-/// A checked module presented to the kernel's pre-start policy.
+/// A checked module, as [`ModulesConfig::gate`] sees it before it starts.
 #[derive(Debug)]
 pub struct Candidate {
+    /// The module's name.
     pub name: String,
+    /// The module's directory.
     pub path: PathBuf,
+    /// Its manifest, as parsed.
     pub manifest: Value,
+    /// Whether the directory has a `manifest.json`, which a derived-work worker
+    /// reads.
     pub derived: bool,
 }
 
+/// What a kernel's policy says about a [`Candidate`].
 #[derive(Debug)]
 pub enum Gate {
+    /// Load it.
     Start,
+    /// Do not load it yet. The watcher asks again for a module it watches; a
+    /// `load` by path is refused `waiting`.
     Wait,
+    /// Refuse it, with this message.
     Refuse(String),
 }
 
@@ -41,6 +52,7 @@ pub struct ModulesConfig {
 }
 
 impl ModulesConfig {
+    /// A host for the kernel `setup` describes, with no module to load yet.
     pub fn new(setup: Setup, python: Python, limits: Limits) -> Self {
         let options = ModuleOptions {
             worker_call: limits.worker_call,
@@ -58,6 +70,8 @@ impl ModulesConfig {
         }
     }
 
+    /// Loads each subdirectory of `path` that has a manifest as an own module,
+    /// and watches `path` for modules added, changed or removed.
     pub fn modules_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.options.roots = ModuleRoots::Single(directory_path(path.into()));
         self
@@ -112,6 +126,8 @@ impl ModulesConfig {
         self
     }
 
+    /// A kernel variable command bindings may name as `{name}`. `module` is the
+    /// module's own directory, and setting it is ignored.
     pub fn command_var(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         let name = name.into();
         if name != "module" {
@@ -120,11 +136,13 @@ impl ModulesConfig {
         self
     }
 
+    /// A policy asked about each checked module before it loads.
     pub fn gate(mut self, gate: impl Fn(&Candidate) -> Gate + Send + Sync + 'static) -> Self {
         self.options.gate = Some(Arc::new(gate) as LoadGate);
         self
     }
 
+    /// More interface names no module may define, beside cardo's own.
     pub fn reserved_interfaces<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -136,11 +154,15 @@ impl ModulesConfig {
         self
     }
 
+    /// How long a module's program may stay silent before it is killed and
+    /// restarted; unlimited by default.
     pub fn alive_within(mut self, duration: Duration) -> Self {
         self.options.alive_within = Some(duration);
         self
     }
 
+    /// How long a program has to exit once its stdin closes, before it is
+    /// killed; 2 s by default.
     pub fn stop_grace(mut self, duration: Duration) -> Self {
         self.options.stop_grace = duration;
         self
@@ -165,8 +187,9 @@ pub(super) fn directory_path(path: PathBuf) -> PathBuf {
     path
 }
 
-/// A module host. Attach before starting the owner and stop from the
-/// kernel's main thread while its owner can still answer commands.
+/// A module host for a kernel that builds its own adapter. Attach it before
+/// starting the owner, and stop it from the kernel's main thread while the
+/// owner can still answer commands.
 pub struct Modules {
     shared: Arc<AppShared>,
     announce: OnceLock<Announcer>,
@@ -175,6 +198,9 @@ pub struct Modules {
 }
 
 impl Modules {
+    /// A host for `config`. It refuses a zero watch interval, and graphs
+    /// outside App's layout with no [`ModulesConfig::state_root`]. It loads
+    /// nothing.
     pub fn new(config: ModulesConfig) -> Result<Self, Failure> {
         crate::dir::validate_module_watch_interval(config.options.watch_interval)?;
         let state = config
@@ -250,6 +276,7 @@ impl Modules {
         }
     }
 
+    /// Connects this host to the kernel's adapter, before the owner starts.
     pub fn attach<R: Rules + Send + 'static>(
         &self,
         adapter: &mut CoreAdapter<R>,
@@ -262,6 +289,8 @@ impl Modules {
         Ok(())
     }
 
+    /// Passes a registry phase to the adapter a wrapper holds. A wrapping
+    /// adapter calls it so that declarations and workers change together.
     pub fn forward_phase(
         inner: &mut impl DispatchAdapter,
         phase: RegistryPhase,
@@ -300,15 +329,20 @@ impl Modules {
         self.shared.dirs.watch(client, announce);
     }
 
+    /// Stops the watcher, the calls in flight, and the modules' programs and
+    /// handler processes.
     pub fn stop(&self) {
         self.shared.dirs.stop_all();
     }
 
+    /// Resolves a module process's credential to its identity, for
+    /// `wire3::bind_with_credentials`.
     pub fn resolver(&self) -> CredentialResolver {
         self.shared.dirs.credentials.resolver()
     }
 
-    /// A fatal registry commit/publication failure requires the host to stop.
+    /// Receives a reason when a registry change failed after it began to
+    /// commit. The kernel must then stop. `None` for a host an `App` made.
     pub fn stop_requests(&self) -> Option<&crossbeam_channel::Receiver<String>> {
         self.fatal.as_ref()
     }
@@ -320,11 +354,14 @@ impl Modules {
         rows
     }
 
-    /// Watched subdirectories without a manifest or excluded by shipped-only policy.
+    /// Watched subdirectories that are not loaded, for want of a manifest or
+    /// because [`ModulesConfig::shipped_only_modules`] excludes them.
     pub fn ignored(&self) -> Vec<Value> {
         self.shared.dirs.ignored()
     }
 
+    /// `kernel.load`: loads the module at `path` and remembers it for later
+    /// starts.
     pub fn load(&self, owner: &KernelClient, path: &Path) -> Result<Value, DispatchFailure> {
         self.shared
             .dirs
@@ -332,6 +369,8 @@ impl Modules {
             .map_err(crate::dir::Refused::into_wire)
     }
 
+    /// `kernel.unload`: stops the named module, closes its graphs and forgets
+    /// it.
     pub fn unload(&self, owner: &KernelClient, name: &str) -> Result<Value, DispatchFailure> {
         self.shared
             .dirs
@@ -339,6 +378,8 @@ impl Modules {
             .map_err(crate::dir::Refused::into_wire)
     }
 
+    /// `kernel.reload`: applies what changed in the named module, or in all of
+    /// them.
     pub fn reload(
         &self,
         owner: &KernelClient,

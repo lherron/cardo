@@ -234,7 +234,7 @@ impl AppRouter {
     /// One unfenced call, under its declared idempotency key when it has
     /// one: a done key answers its stored result, a refusal releases the
     /// key, and a panic keeps it uncertain, since an unfenced handler's
-    /// effect is unknown (design §9.1, r18).
+    /// effect is unknown (`docs/cardo-lattice-v1.md` §9.1).
     fn call_unfenced(
         &self,
         unfenced: &Unfenced,
@@ -351,7 +351,7 @@ impl AppRouter {
         answer
     }
 
-    /// `kernel.load` and `kernel.unload` (design §3.8).
+    /// `kernel.load` and `kernel.unload` (§3.8).
     fn directory(&self, name: &str, args: &Value) -> Result<Value, wire3::Refusal> {
         let Some(dirs) = &self.dirs else {
             return Err(failure_refusal(

@@ -1,4 +1,4 @@
-//! Rust ingest composition shared by App and embedders.
+//! Rust feeds: ingest bindings declared at start.
 use cardo_runtime::core_adapter::WorkerFactory;
 use cardo_store::ledger::Wake;
 use serde_json::Value;
@@ -16,9 +16,11 @@ pub struct Feed {
 }
 
 impl Feed {
-    /// The declared graph and ingest operation, stable binding name, source
-    /// config, safety poll interval and provider worker factory. Factories
-    /// are shared with Arc::clone when one provider has several feeds.
+    /// A feed into `graph`, which the same openings must open. `binding` names
+    /// it within the graph and `operation` is a declared ingest operation.
+    /// `config` goes to that operation, `interval` is how often it runs
+    /// without a hint and `worker` makes the provider's worker. Feeds of one
+    /// provider must share one factory, cloned with `Arc::clone`.
     pub fn new(
         graph: impl Into<String>,
         binding: impl Into<String>,
@@ -38,7 +40,8 @@ impl Feed {
         }
     }
 
-    /// A coalescing hint; the interval remains the safety poll.
+    /// Also runs the feed when `source` hints that there is something new.
+    /// Hints may merge, and the interval still applies.
     pub fn wake(mut self, source: Wake) -> Self {
         self.wake = Some(source);
         self

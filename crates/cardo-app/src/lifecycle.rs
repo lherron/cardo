@@ -18,7 +18,8 @@ impl<R: Rules + Send + 'static> App<R>
 where
     R::Edit: Send,
 {
-    /// Runs the app in the foreground until it stops (§9.1).
+    /// Runs the app in the foreground until it stops
+    /// (`docs/cardo-lattice-v1.md` §9.1).
     pub fn run(self) -> Exit {
         self.run_with(RunOptions::default())
     }
@@ -28,8 +29,9 @@ where
         self.run_reporting_start(options, None)
     }
 
-    /// As [`run_with`](Self::run_with), with a structured report for a
-    /// failure before the kernel's wire starts serving.
+    /// As [`run_with`](Self::run_with), calling `report` with the exit code and
+    /// the error, `{code, message, details}`, of a start that fails before it
+    /// serves. A usage error is printed and not reported.
     pub fn run_reporting_start(
         mut self,
         options: RunOptions,

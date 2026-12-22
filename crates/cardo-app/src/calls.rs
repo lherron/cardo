@@ -28,10 +28,11 @@ struct Signal {
     started: bool,
     done: bool,
 }
-/// Cooperative cancellation for Rust handlers. A timeout signals the same token.
+/// Tells a [`Long`](crate::Long) handler to stop, on a cancel or a timeout.
 #[derive(Clone)]
 pub struct Cancel(Arc<Ticket>);
 impl Cancel {
+    /// Whether the call was cancelled or timed out.
     pub fn is_cancelled(&self) -> bool {
         self.0.signal.lock().expect("call signal").reason.is_some()
     }
@@ -45,7 +46,8 @@ impl Cancel {
                 .expect("call signal"),
         );
     }
-    /// A Rust handler can state that it has taken no effect, before returning.
+    /// States what the call has done so far. If the call is interrupted, its
+    /// refusal reports this effect.
     pub fn effect(&self, effect: Effect) {
         self.0.signal.lock().expect("call signal").effect = Some(effect);
     }

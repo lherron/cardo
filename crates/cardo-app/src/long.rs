@@ -1,4 +1,5 @@
-//! Rust long handlers use the same independent call path as directory handlers.
+//! Rust long handlers, on the same independent call path as modules' long
+//! operations.
 use crate::calls::{Calls, Ticket};
 use crate::{Cancel, Failure};
 use cardo_core::{OperationDeclaration, OperationFences};
@@ -9,28 +10,38 @@ use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-/// An independent Rust handler. The function must honour `cancel`; Rust
-/// threads cannot be killed. Graph handlers are reads and receive a snapshot.
+/// A Rust handler that runs as an independent call with its own deadline. It
+/// must honour [`LongCall::cancel`], since a Rust thread cannot be killed. One
+/// that takes a graph must be a read, and is given a snapshot of it.
 #[derive(Clone)]
 pub struct Long {
     pub(crate) declaration: OperationDeclaration,
     handler: Arc<dyn Fn(&LongCall) -> Result<Value, Failure> + Send + Sync>,
 }
-/// A long call's checked input, captured graph snapshot and own-app client.
+/// One call of a [`Long`] handler.
 pub struct LongCall {
+    /// Who is calling, as the kernel admitted it.
     pub caller: Option<Value>,
+    /// The arguments, checked against the input schema.
     pub args: Value,
+    /// The graph as it was when the call started; `None` with no graph.
     pub snapshot: Option<Value>,
+    /// The in-process client of the owner that runs this handler.
     pub app: KernelClient,
+    /// Set when the call is cancelled or passes its deadline.
     pub cancel: Cancel,
     ticket: Arc<Ticket>,
 }
 impl LongCall {
+    /// Announces `value` as a `call.progress` event.
     pub fn progress(&self, value: Value) {
         self.ticket.progress(value);
     }
 }
 impl Long {
+    /// A handler for `declaration`, which is marked `long` and `holds` with
+    /// `timeout` as its deadline. The start refuses a zero timeout and a write
+    /// that takes a graph.
     pub fn new(
         mut declaration: OperationDeclaration,
         timeout: Duration,
@@ -58,7 +69,7 @@ impl Long {
             return Err(Failure::new(
                 "long_write",
                 "a long handler may not hold a graph write lane",
-                "declare a read or an unfenced operation and call a short write through ctx.app",
+                "declare a read or an unfenced operation and call a short write through LongCall::app",
             ));
         }
         if !self

@@ -1,7 +1,6 @@
 //! The kernel log: JSON lines `{ts, level, component, event, data}` at
-//! `<root>/logs/<app>/kernel.log` (or `<instance>.log`), the shape of
-//! `var/agents/references/logging.md`. The runtime's own lines
-//! (`rpc.request`, slow runs) are routed to the same file.
+//! `<root>/logs/<app>/kernel.log` (or `<instance>.log`). The runtime's own
+//! lines (`rpc.request`, slow runs) are routed to the same file.
 
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
@@ -41,6 +40,7 @@ impl Logger {
         }
     }
 
+    /// The log file's path; empty for a discarding logger.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -53,18 +53,23 @@ impl Logger {
         }
     }
 
+    /// Writes a line at level `info`.
     pub fn info(&self, event: &str, data: Value) {
         self.line("info", event, data);
     }
 
+    /// Writes a line at level `warn`.
     pub fn warn(&self, event: &str, data: Value) {
         self.line("warn", event, data);
     }
 
+    /// Writes a line at level `error`.
     pub fn error(&self, event: &str, data: Value) {
         self.line("error", event, data);
     }
 
+    /// Writes one line with the time and this logger's component. A write that
+    /// fails is dropped.
     pub fn line(&self, level: &str, event: &str, data: Value) {
         self.raw(
             json!({"ts": now(), "level": level, "component": self.component,
@@ -101,6 +106,7 @@ pub fn now() -> String {
     rfc3339(SystemTime::now())
 }
 
+/// `at` as RFC 3339 UTC with milliseconds.
 pub fn rfc3339(at: SystemTime) -> String {
     let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = since.as_secs() as i64;

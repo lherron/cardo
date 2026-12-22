@@ -141,7 +141,7 @@ impl Dirs {
 
     /// Starts a handler process for `dir` and loads its handlers into it,
     /// without enabling anything: the load below enables what it declares,
-    /// and a reload (T-13566) can enable a fresh one beside the old.
+    /// and a reload can enable a fresh one beside the old.
     pub(super) fn start_process(
         &self,
         name: &str,

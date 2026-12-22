@@ -1,5 +1,5 @@
-//! Services: the opening for a product's own threads (design
-//! `cardo-lattice-v1.md` §9.2), and the health every app reports.
+//! Services: the opening for a product's own threads
+//! (`docs/cardo-lattice-v1.md` §9.2), and the health every app reports.
 
 use crate::args::Paths;
 use crate::log::{Logger, now};
@@ -16,8 +16,11 @@ use std::time::Duration;
 /// to do about it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
+    /// The code a caller matches on.
     pub code: String,
+    /// What went wrong, in a sentence.
     pub message: String,
+    /// What to do about it.
     pub fix: String,
     #[serde(
         default,
@@ -31,6 +34,7 @@ pub struct Failure {
 const _: () = assert!(std::mem::size_of::<Failure>() <= 80);
 
 impl Failure {
+    /// A failure with no details.
     pub fn new(code: &str, message: impl Into<String>, fix: impl Into<String>) -> Failure {
         Failure {
             code: code.into(),
@@ -68,6 +72,7 @@ impl Failure {
         }
     }
 
+    /// `{code, message, fix}`, with `details` when there are any.
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).expect("Failure serializes")
     }
@@ -107,7 +112,10 @@ impl std::error::Error for Failure {}
 pub trait Service: Send + 'static {
     /// The name `kernel.health` reports.
     fn name(&self) -> String;
+    /// Starts the service. An error refuses the kernel's start if the service
+    /// is essential.
     fn start(&mut self, ctx: &Context) -> Result<(), Failure>;
+    /// Stops what [`Context::spawn`] does not watch; nothing by default.
     fn stop(&mut self) {}
 }
 
@@ -116,6 +124,7 @@ pub trait Service: Send + 'static {
 pub struct StopSignal(Arc<(Mutex<bool>, Condvar)>);
 
 impl StopSignal {
+    /// Whether the service has been asked to stop.
     pub fn is_set(&self) -> bool {
         *self.0.0.lock().unwrap_or_else(|poison| poison.into_inner())
     }
@@ -149,20 +158,32 @@ pub(crate) enum Trigger {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceState {
+    /// Registered, and not yet started.
     Starting,
+    /// Started.
     Running,
+    /// Failed; it stays so until the kernel ends.
     Failed,
+    /// Asked to stop.
     Stopping,
+    /// Stopped.
     Stopped,
 }
 
+/// One service's row in `kernel.health`.
 #[derive(Clone, Debug, Serialize)]
 pub struct ServiceHealth {
+    /// The service's name.
     pub name: String,
+    /// Whether its failure stops the kernel.
     pub essential: bool,
+    /// Whether it runs on the process's main thread.
     pub main_thread: bool,
+    /// Its state now.
     pub state: ServiceState,
+    /// When it entered that state, as RFC 3339 UTC.
     pub since: String,
+    /// The failure last reported for it.
     pub failure: Option<Failure>,
 }
 
@@ -172,6 +193,7 @@ pub struct ServiceHealth {
 pub struct Health(Arc<Mutex<Vec<ServiceHealth>>>);
 
 impl Health {
+    /// Adds a service in state `starting`.
     pub fn register(&self, name: &str, essential: bool, main_thread: bool) {
         self.lock().push(ServiceHealth {
             name: name.into(),
@@ -183,6 +205,8 @@ impl Health {
         });
     }
 
+    /// Moves a service to `state`. A failed service stays failed, and an
+    /// unknown name is ignored.
     pub fn set(&self, name: &str, state: ServiceState, failure: Option<Failure>) {
         if let Some(service) = self.lock().iter_mut().find(|s| s.name == name) {
             // A failed service stays failed through its stop.
@@ -197,6 +221,8 @@ impl Health {
         }
     }
 
+    /// Whether the named service is essential; an unknown one counts as
+    /// essential.
     pub fn essential(&self, name: &str) -> bool {
         self.lock()
             .iter()
@@ -204,6 +230,7 @@ impl Health {
             .is_none_or(|s| s.essential)
     }
 
+    /// Every service's row, in the order registered.
     pub fn services(&self) -> Vec<ServiceHealth> {
         self.lock().clone()
     }
@@ -235,10 +262,12 @@ pub(crate) struct Inner {
 }
 
 impl Context {
+    /// The kernel's name.
     pub fn app(&self) -> &str {
         &self.inner.app
     }
 
+    /// The mount: `<kernel>` or `<kernel>:<instance>`.
     pub fn mount(&self) -> &str {
         &self.inner.mount
     }
@@ -248,6 +277,7 @@ impl Context {
         &self.inner.service
     }
 
+    /// The paths this instance uses.
     pub fn paths(&self) -> &Paths {
         &self.inner.paths
     }
@@ -258,6 +288,7 @@ impl Context {
         self.inner.client.as_ref()
     }
 
+    /// The managed store; `None` unless the kernel has one at start.
     pub fn store(&self) -> Option<&cardo_store::Store> {
         self.inner.store.as_ref()
     }
@@ -267,6 +298,7 @@ impl Context {
         &self.inner.log
     }
 
+    /// This service's stop signal.
     pub fn stopping(&self) -> &StopSignal {
         &self.inner.stop
     }

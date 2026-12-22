@@ -1,5 +1,5 @@
-//! The standard arguments and the paths they give (design
-//! `cardo-lattice-v1.md` §9.1): `--socket`, `--root`, `--instance`, and
+//! The standard arguments and the paths they give
+//! (`docs/cardo-lattice-v1.md` §9.1): `--socket`, `--root`, `--instance`, and
 //! `--started-by` and `--stop-on-stdin-eof`.
 
 use crate::Failure;
@@ -19,6 +19,7 @@ pub struct Args {
     pub root: Option<PathBuf>,
     /// The instance name, for an app that runs several (`<app>:<instance>`).
     pub instance: Option<String>,
+    /// What `--started-by` said; `foreground` by default.
     pub started_by: StartedBy,
     /// Stop the process in order when its launcher closes stdin.
     pub stop_on_stdin_eof: bool,
@@ -88,13 +89,13 @@ fn check_instance(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The instance name a path's file stem gives (`instance_from:
-/// first_arg_stem`, docs/cardo-lattice-v1.md §5.5): lowercase ASCII, each run of
+/// The instance name a path's file stem gives: lowercase ASCII, each run of
 /// characters outside `[a-z0-9-_.]` one `-`, leading characters that are
 /// not a letter or digit dropped and trailing `-` trimmed, so
-/// `My Board.arris` is `my-board`. A product launcher that derives its own
-/// mount calls this so it names the instance `cardo <app> start` would. A
-/// stem that leaves nothing refuses with the `--instance` remedy.
+/// `My Board.json` is `my-board`. A product that runs one instance per file
+/// can name the instance with it; `--instance` accepts what it returns,
+/// except `default`. A stem that leaves nothing is an error that says to
+/// pass `--instance`.
 pub fn instance_from_path(path: &Path) -> Result<String, String> {
     let stem = path
         .file_stem()
@@ -123,10 +124,11 @@ pub fn instance_from_path(path: &Path) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
-/// Every path an instance uses, from one root (design §9.1). An app names
-/// no path of its own for these.
+/// Every path an instance uses, from one root (`docs/cardo-lattice-v1.md`
+/// §9.1).
 #[derive(Clone, Debug)]
 pub struct Paths {
+    /// The absolute directory every other default path is under.
     pub root: PathBuf,
     /// The root-relative socket, a short fallback, or an explicit `--socket`.
     pub socket: PathBuf,

@@ -1,6 +1,6 @@
 [package]
 name = "cardo-app"
-description = "Apps extend cardo: the lifecycle, the openings and the registry record (docs/cardo-app-guide.md)"
+description = "Build a cardo kernel into your own binary: it runs the kernel's lifecycle and takes your types, handlers, modules and threads"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
-//! `parts::send` is the in-process route to an operation (app guide §3.12):
-//! a provider graph read answers its value, as a write does. Reported by
-//! Foundry stage B (T-13727).
+//! `parts::send` is the in-process route to an operation
+//! (`docs/cardo-app-guide.md` §3.12): a provider graph read answers its value,
+//! as a write does.
 use cardo_app::parts::{Openings, OwnerInstance, decode_core_edits, send};
 use cardo_app::{App, Durability, GraphHandler, GraphSpec, OperationResult};
 use cardo_core::{CoreRules, Format};

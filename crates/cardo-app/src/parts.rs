@@ -1,5 +1,5 @@
 //! The pieces `run` is made of, public for a product that keeps its own
-//! lifecycle (design `cardo-lattice-v1.md` §9.4): the lock, the record, the
+//! lifecycle (`docs/cardo-lattice-v1.md` §9.4): the lock, the record, the
 //! kernel with its openings, the wire handle and the owner.
 //!
 //! `App::run` uses exactly these. They install no signal handler, never
@@ -18,8 +18,8 @@
 //! std::fs::remove_file(&paths.record)?; drop(lock);
 //! ```
 //!
-//! Inheriting nothing, an embedder is graded by conformance on every policy
-//! an `App` would have given it.
+//! An embedder inherits none of the policies `App` gives. The conformance
+//! suite (`conformance/embed_suite.py`) grades it on each.
 
 pub use crate::args::{Args, Paths, default_root, mount};
 pub use crate::dir::Python;
@@ -50,7 +50,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The exit code for "another instance holds the lock" (foundry's).
+/// The exit code for "another instance holds the lock".
 pub const EXIT_LOCKED: i32 = 75;
 
 /// A `WorkExecutor` that refuses every job `unexpected_work`: what a product
@@ -102,35 +102,38 @@ impl LifecycleParticipant for Idle {
     }
 }
 
-/// The owner's sizes and the extension-call bound (design §9.1 `limits`,
-/// r16 G5). The defaults are the values every host used before.
+/// The kernel's sizes and time bounds (`docs/cardo-lattice-v1.md` §9.2).
+/// Start from [`Limits::default`] and change what you need.
 #[derive(Clone, Debug)]
 pub struct Limits {
     /// Commands queued at the owner.
     pub command_capacity: usize,
-    /// Events queued per subscriber, and their serialized bytes.
+    /// Events queued per subscriber.
     pub subscription_capacity: usize,
+    /// Serialized event bytes queued per subscriber.
     pub subscription_bytes: usize,
     /// Terminal command outcomes remembered for late cancels.
     pub terminal_tombstones: usize,
-    /// The owner's idle safety poll.
+    /// The owner's idle safety poll, in milliseconds.
     pub poll_millis: u64,
-    /// The event ring (`docs/cardo-wire-v3.md` §11): lines kept and their bytes.
+    /// The event ring (`docs/cardo-wire-v3.md` §11): lines kept.
     pub ring_events: usize,
+    /// The event ring's serialized bytes.
     pub ring_bytes: usize,
-    /// The bound on one blocking extension-worker call.
+    /// The bound on one blocking worker call, such as a module's short handler.
     pub worker_call: Duration,
-    /// Simultaneous independent Rust calls.
+    /// How many [`Long`] calls the kernel runs at once. Modules set their own.
     pub long_calls: usize,
     /// The deadline of one `graph.batch`, from its first call to its
-    /// commit, in whole seconds (design §5.7; discovery's
-    /// `batch_seconds_max`).
+    /// commit, in whole seconds (discovery's `batch_seconds_max`,
+    /// `docs/cardo-wire-v3.md` §7.1).
     pub batch_seconds: u64,
-    /// Optional prefix reuse; disable only in kernels under test. Not a
-    /// production configuration or wire flag.
+    /// Whether a queued batch may reuse the work of an equal prefix. Turn it
+    /// off only in kernels under test.
     pub batch_cache: bool,
-    /// Wall and CPU bounds for the existing ingest slow-run warning.
+    /// An ingest run that takes longer than this is logged as slow.
     pub ingest_slow_run: Duration,
+    /// An ingest run that uses more CPU time than this is logged as slow.
     pub ingest_slow_cpu: Duration,
 }
 
@@ -391,14 +394,15 @@ impl Lock {
         }
     }
 
+    /// The lock file's path.
     pub fn path(&self) -> &Path {
         &self.path
     }
 }
 
 /// The ready line, `{"status": "serving", "socket", "pid", …extra}`, as
-/// one JSON line. Keys are sorted; loggia's `KernelSupervisor` reads the
-/// first stdout line and requires `status == "serving"`. Print it once the
+/// one JSON line with its keys sorted. A supervisor reads it as the first
+/// stdout line and checks that `status` is `serving`. Print it once the
 /// wire is bound (`docs/cardo-app-guide.md` §3.1).
 pub fn ready_line(socket: &Path, extra: Value) -> Value {
     let mut line = json!({"status": "serving", "socket": socket, "pid": std::process::id()});

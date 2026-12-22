@@ -58,7 +58,7 @@ impl Dirs {
         dirs: &[PathBuf],
     ) -> Result<(), Failure> {
         // A start is not a change: build-time modules ship with the binary,
-        // so they load at once, without the quiet-tree wait (FF-22).
+        // so they load at once, without the quiet-tree wait.
         for dir in dirs {
             if let Err(refused) = self.load(client, dir, Origin::Build) {
                 let dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
@@ -436,7 +436,8 @@ impl Dirs {
                     "",
                     "discovery_failed",
                     format!("{:?}", failed.into_failure("discovery", "")),
-                    "report this to cardo".into(),
+                    "report this with the kernel's log at https://github.com/lherron/cardo/issues"
+                        .into(),
                 )
             })?;
         let names = |key: &str| -> BTreeSet<String> {
@@ -527,7 +528,8 @@ impl Dirs {
         send(client, "document.close", json!({"document_id": graph})).is_ok()
     }
 
-    /// `kernel.unload {name}`, in §3.8's order.
+    /// `kernel.unload {name}`, in the order `docs/cardo-lattice-v1.md` §3.8
+    /// gives.
     pub(crate) fn unload(
         &self,
         client: &dyn crate::parts::DirectoryCommands,
@@ -617,7 +619,7 @@ impl Dirs {
                 }
             }
         }
-        // An own directory's provider is `<app>.<name>` (§36.1), decided by
+        // An own directory's provider is `<app>.<name>` (§3.13), decided by
         // the path it was loaded from, not by the name unload is given.
         // 3. The provider is disabled: its operations leave discovery.
         if let Err(failed) = send(client, "registry.disable", json!({"provider": identity})) {

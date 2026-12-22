@@ -1,4 +1,5 @@
-//! Embedder declarations and configuration for starting a kernel.
+//! What a product declares and configures before a kernel starts
+//! (`docs/cardo-lattice-v1.md` §9.2).
 
 use super::*;
 
@@ -12,22 +13,25 @@ pub struct Unfenced {
     pub(crate) handler: Arc<dyn Fn(&Call) -> Result<Value, Failure> + Send + Sync>,
 }
 
-/// One unfenced call: its checked arguments and the in-process client of
-/// the app's (default) owner, for a handler that reads or waits on it.
+/// One call of an [`Unfenced`] handler.
 pub struct Call<'a> {
+    /// Who is calling, as the kernel admitted it.
     pub caller: Option<&'a Value>,
+    /// The arguments, checked against the input schema.
     pub args: &'a Value,
+    /// The in-process client of the owner the request names, or of the default
+    /// owner; `None` when there is neither.
     pub client: Option<&'a KernelClient>,
+    /// The managed store; `None` when the kernel started without one.
     pub store: Option<&'a cardo_store::Store>,
-    /// One immutable snapshot captured from `client`'s default owner before
-    /// this invocation. None when no default owner or registry is available.
-    /// Later registry changes cannot mutate it; no graph is required.
+    /// The kernel's registry as it was when this call began. A kernel started
+    /// by this crate always gives one, with or without a default owner.
     pub registry: Option<Arc<cardo_core::RegistrySnapshot>>,
 }
 
 impl Unfenced {
-    /// `declaration`'s name is `<provider>.<verb>`; its fences are forced
-    /// to `none`.
+    /// `declaration`'s provider is the part of its name before the first `.`;
+    /// its fences are forced to `none`.
     pub fn new(
         mut declaration: OperationDeclaration,
         handler: impl Fn(&Call) -> Result<Value, Failure> + Send + Sync + 'static,
@@ -48,8 +52,11 @@ impl Unfenced {
 
 /// One handler for the `.handlers` opening.
 pub enum Handler<R: Rules> {
+    /// An operation on a graph.
     Graph(GraphHandler<R>),
+    /// An operation with no graph.
     Unfenced(Unfenced),
+    /// An independent call with its own deadline.
     Long(crate::Long),
 }
 
@@ -78,7 +85,8 @@ pub enum Durability {
     PerCommit,
     /// Written on `graph.save`.
     ExplicitSave,
-    /// Never written; the graph opens empty (rebuildable only).
+    /// Never written or restored. The graph must be rebuildable, and opens
+    /// empty or with its initial content.
     None,
 }
 
@@ -89,15 +97,25 @@ pub enum Durability {
 /// `format_unsupported`, and one that is not a saved graph `codec_invalid`.
 #[derive(Clone, Debug)]
 pub struct GraphSpec {
+    /// The graph's name.
     pub graph: String,
+    /// The saved file's format.
     pub format: Option<Format>,
+    /// When commits reach the disk.
     pub durability: Durability,
+    /// The undo history policy, as `graph.open` takes it.
     pub history: Option<Value>,
+    /// Whether the graph is a projection that can be built again.
     pub rebuildable: bool,
+    /// Whether only ingest may write it; needs `rebuildable`.
     pub ingest_only: bool,
+    /// Whether wire clients are refused writes.
     pub app_written: bool,
+    /// Whether a missing file refuses the start.
     pub existing: bool,
+    /// The file set with [`GraphSpec::at`].
     pub file: Option<PathBuf>,
+    /// The content set with [`GraphSpec::initial`].
     pub initial: Option<Value>,
 }
 
@@ -149,6 +167,7 @@ impl GraphSpec {
         self
     }
 
+    /// Sets when commits reach the disk.
     pub fn durability(mut self, durability: Durability) -> GraphSpec {
         self.durability = durability;
         self
@@ -160,13 +179,15 @@ impl GraphSpec {
         self
     }
 
+    /// Marks the graph as a projection that can be built again. With
+    /// `ingest_only`, only its ingest bindings may write it.
     pub fn rebuildable(mut self, ingest_only: bool) -> GraphSpec {
         self.rebuildable = true;
         self.ingest_only = ingest_only;
         self
     }
 
-    /// Only in-process app code writes this graph; wire clients may read it.
+    /// Only in-process code writes this graph; wire clients may read it.
     pub fn app_written(mut self) -> Self {
         self.app_written = true;
         self
@@ -181,7 +202,7 @@ impl GraphSpec {
     }
 }
 
-/// A pure payload rewrite for a changed type (§3.9), applied during reload
+/// A pure payload rewrite for a changed type (§3.9), applied during a reload
 /// or before a saved graph is served.
 pub type Migration = Arc<dyn Fn(Value) -> Result<Value, Failure> + Send + Sync>;
 
@@ -244,6 +265,7 @@ impl Default for Openings<CoreRules> {
 }
 
 impl Openings<CoreRules> {
+    /// Openings with nothing filled: core edits only.
     pub fn new() -> Self {
         Self::default()
     }
@@ -276,6 +298,7 @@ impl<R: Rules + Send + 'static> Openings<R>
 where
     R::Edit: Send,
 {
+    /// Openings with Rust rules, and the decoder for edits a worker proposes.
     pub fn with_rules(
         rules: impl Fn() -> R + Send + Sync + 'static,
         decode: impl Fn(Value) -> Result<Vec<R::Edit>, Refusal> + Send + Sync + 'static,
@@ -384,6 +407,7 @@ where
         self.providers.push(declarations);
     }
 
+    /// One Rust handler. Give each operation one.
     pub fn handler(&mut self, handler: Handler<R>) {
         match handler {
             Handler::Graph(binding) => self.bindings.push(binding),
@@ -392,6 +416,7 @@ where
         }
     }
 
+    /// A graph opened at start.
     pub fn graph(&mut self, spec: GraphSpec) {
         self.graphs.push(spec);
     }
@@ -401,12 +426,12 @@ where
         self.graph_locks = Some(path.into());
     }
 
-    /// Watches an explicit directory of own modules.
+    /// See [`App::modules_dir`](crate::App::modules_dir).
     pub fn modules_dir(&mut self, path: impl Into<PathBuf>) {
         self.module_roots = crate::dir::ModuleRoots::Single(path.into());
     }
 
-    /// A module loaded at every start (design §3.8). A module that does not
+    /// A module loaded at every start (§3.8). A module that does not
     /// load refuses the start.
     pub fn module(&mut self, path: PathBuf) {
         self.dir(path);
@@ -427,7 +452,7 @@ where
         self.own_dirs.push(path);
     }
 
-    /// The installer's own-directory requirements records (§37).
+    /// The installer's requirements records for own modules (§3.7.1).
     pub fn own_requirements(&mut self, path: PathBuf) {
         self.own_requirements = Some(path);
     }
@@ -437,20 +462,21 @@ where
         self.command_vars.insert(name, value);
     }
 
-    /// The interpreter directories' handler processes and programs start
+    /// The interpreter modules' handler processes and programs start
     /// from. By default `<prefix>/lib/<binary>/runtime.json` beside the
-    /// running binary (programs v1 §3), or `CARDO_PYTHON` with
+    /// running binary (`docs/cardo-programs-v1.md` §3), or `CARDO_PYTHON` with
     /// `CARDO_PYTHON_PACKAGE` for a build tree.
     pub fn python(&mut self, pin: cardo_execution::interpreter::Pin) {
         self.python = Some(Python::Pin(pin));
     }
 
-    /// Accepted and stored; applying one is T-13559's.
+    /// Rewrites a stored payload from the version just before the type's
+    /// declared one into the declared one (§3.9).
     pub fn migration(&mut self, type_name: &str, migration: Migration) {
         self.migrations.push((type_name.into(), None, migration));
     }
 
-    /// Declare one step in a chain, from this version to the next.
+    /// Rewrites a stored payload from `from_version` to the next version.
     pub fn migration_from(&mut self, type_name: &str, from_version: u64, migration: Migration) {
         self.migrations
             .push((type_name.into(), Some(from_version), migration));
@@ -466,7 +492,7 @@ where
         self.compose.push(Box::new(compose));
     }
 
-    /// The same derived-work opening an App fills.
+    /// See [`App::derived`](crate::App::derived).
     pub fn derived<D, F>(&mut self, domain: D, schedule: F)
     where
         D: crate::derived::ExecutionDomain,
@@ -483,6 +509,7 @@ where
         self.compose(move |adapter| adapter.derived(service));
     }
 
+    /// See [`App::derived_with`](crate::App::derived_with).
     pub fn derived_with<D, P>(&mut self, domain: D, plan: P)
     where
         D: crate::derived::ExecutionDomain,
@@ -499,13 +526,15 @@ where
         self.compose(move |adapter| adapter.derived(service));
     }
 
+    /// See [`App::executor`](crate::App::executor).
     pub fn executor(&mut self, executor: Arc<dyn WorkExecutor>) {
         self.executor = Some(executor);
     }
 
-    /// Several owners behind the product's router (§5.4). The router owns
-    /// its owners; rules, graph handlers, providers, graphs, compose and
-    /// the executor are then the router's to apply and refuse here.
+    /// Several owners behind the product's router (§5.4). Each owner then takes
+    /// openings of its own, so graph handlers, graphs, feeds, compose, the
+    /// format, the current map and the executor refuse the start here
+    /// (`owners_exclusive`).
     pub fn owners<O: OwnerRouter + 'static>(
         &mut self,
         router: impl FnOnce(OwnerControl) -> O + Send + 'static,
@@ -518,10 +547,12 @@ where
         self.ledger_sources = sources;
     }
 
+    /// See [`App::clock`](crate::App::clock).
     pub fn clock(&mut self, clock: Clock) {
         self.clock = clock;
     }
 
+    /// See [`App::limits`](crate::App::limits).
     pub fn limits(&mut self, limits: Limits) {
         self.limits = limits;
     }
@@ -531,7 +562,7 @@ where
         self.owner_name = Some(name.into());
     }
 
-    /// Admit a caller before protocol 3 dispatch, replacing client attribution.
+    /// See [`App::caller`](crate::App::caller).
     pub fn caller(
         &mut self,
         admit: impl Fn(&wire3::CallerRequest<'_>) -> Option<Value> + Send + Sync + 'static,
@@ -539,13 +570,13 @@ where
         self.caller = Some(Arc::new(admit));
     }
 
-    /// Writes at current (design §9.2): `map(op, requested_graph)` names the graph a graph
-    /// operation declared `fences: none` commits on when the caller sends
-    /// no fence. Its handler still reads a view and returns edits; cardo
+    /// Writes at current (§9.2): `map(op, requested_graph)` names the graph a
+    /// graph operation declared `fences: none` commits on when the caller
+    /// sends no fence. Its handler still reads a view and returns edits; cardo
     /// stages them against the graph as it is, last writer wins. A client
     /// never asks for this itself: a `"current"` sent over the wire is
-    /// refused. A mapped operation must be declared `fences: none` and
-    /// name a graph the app opens, or the start refuses.
+    /// refused. A mapped operation must be declared `fences: none` and name a
+    /// graph the app opens at start, or the start refuses.
     pub fn current(
         &mut self,
         map: impl Fn(&str, Option<&str>) -> Option<String> + Send + Sync + 'static,
@@ -587,11 +618,12 @@ where
             })
     }
 
-    /// Stored directories for the directory loader.
+    /// The modules named for loading at start.
     pub fn dirs(&self) -> &[PathBuf] {
         &self.dirs
     }
 
+    /// Each migration's type name and function, in the order given.
     pub fn migrations(&self) -> impl Iterator<Item = (&str, &Migration)> {
         self.migrations
             .iter()

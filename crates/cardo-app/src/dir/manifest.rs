@@ -113,7 +113,7 @@ impl Checked {
     }
 
     /// The provider as the owner's `registry.enable` takes it, in the
-    /// owner's own spelling (`fences: document`; wire v3 §1).
+    /// owner's own spelling (`fences: document`).
     pub(super) fn provider(&self) -> Value {
         let operations: Vec<Value> = self
             .operations
@@ -147,7 +147,9 @@ impl Checked {
     }
 }
 
-/// Selects the preferred manifest. The loader checks for conflicting files.
+/// The module's manifest file: `module.json` when it exists, otherwise
+/// `app.json`, its earlier name. A directory is a module when the path this
+/// returns exists.
 pub fn manifest_path(dir: &Path) -> PathBuf {
     let preferred = dir.join("module.json");
     if preferred.exists() {
@@ -318,7 +320,8 @@ pub(super) fn check_for(
         }
     };
     // An own module may name its declarations under any interface that is
-    // not reserved (§3.5.1); any other module only under its own name.
+    // not reserved (`docs/cardo-lattice-v1.md` §3.5.1); any other module only
+    // under its own name.
     let allowed = |n: &str| {
         n.starts_with(&format!("{name}."))
             || own_app.is_some_and(|_| {

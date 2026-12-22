@@ -1,5 +1,5 @@
 //! The kernel that `run` composes and an embedder composes by hand
-//! (design `cardo-lattice-v1.md` §9.2, §9.4): the openings, the owner they
+//! (`docs/cardo-lattice-v1.md` §9.2, §9.4): the openings, the owner they
 //! fill, the protocol 3 wire and the standard operations.
 //!
 //! Nothing here installs a signal handler, exits the process or reads the
@@ -43,12 +43,14 @@ pub struct Setup {
     pub owner: String,
     /// The directory saved graphs live in.
     pub graphs: PathBuf,
-    /// The kernel's own socket, which a directory's short handler may not
-    /// call (design §3.3, `reentrant_call`).
+    /// The kernel's own socket, which a module's short handler may not call
+    /// (§3.3, `reentrant_call`).
     pub socket: Option<PathBuf>,
 }
 
-/// Retires a routed owner after the wire is bound (`docs/cardo-wire-v3.md` §3).
+/// Starts and retires the owners of a kernel that has several
+/// (`docs/cardo-wire-v3.md` §3). [`App::owners`](crate::App::owners) gives it
+/// to the router.
 #[derive(Clone)]
 pub struct OwnerControl {
     handle: Arc<OnceLock<RoutedHandle>>,
@@ -68,7 +70,8 @@ impl Default for OwnerControl {
 }
 
 impl OwnerControl {
-    /// Default offline-addressable storage for one routed owner.
+    /// The directory `owner` should save its graphs in, where
+    /// `cardo graphs move` finds them while the kernel is down.
     pub fn graphs_directory(&self, owner: &str) -> PathBuf {
         self.graphs
             .parent()
@@ -78,8 +81,9 @@ impl OwnerControl {
             .join("graphs")
     }
 
-    /// Pass this table to RuntimeOwner::start_with_keys for each routed owner.
-    /// It shares the app database with unfenced calls, opening it on demand.
+    /// The idempotency keys for an owner built by hand, to pass to
+    /// `RuntimeOwner::start_with_keys`. The table shares the app database with
+    /// unfenced calls, opening it on demand.
     pub fn idempotency_keys(&self) -> Keys {
         Keys::lazy(self.keys.clone())
     }
@@ -94,8 +98,6 @@ impl OwnerControl {
     }
 }
 
-/// The owner side of a running kernel. Bind its wire with [`Kernel::bind`];
-/// stop the wire before [`Kernel::shutdown`].
 pub(crate) mod composition;
 mod modules;
 mod openings;
@@ -109,6 +111,8 @@ pub use openings::{
 use routing::{Shared, kernel_operations};
 pub(crate) use routing::{kernel_operation_names, list_provided_rows};
 
+/// The owner side of a running kernel. Bind its wire with [`Kernel::bind`];
+/// stop the wire before [`Kernel::shutdown`].
 pub struct Kernel {
     router: Arc<AppRouter>,
     feed_wakes: crate::feed::FeedWakes,
@@ -122,8 +126,8 @@ pub struct Kernel {
 }
 
 impl Kernel {
-    /// Starts the owner, enables the providers and opens the graphs. A
-    /// refused step stops what was started and returns its failure.
+    /// Enables the providers, starts the owner, opens the graphs and loads the
+    /// modules. A refused step stops what was started and returns its failure.
     pub fn start<R: Rules + Send + 'static>(
         mut openings: Openings<R>,
         setup: Setup,
@@ -334,8 +338,8 @@ impl Kernel {
         router.select(&name, None, ConnectionId::HOST).ok()
     }
 
-    /// The graphs open now: those the app opened at start, then those its
-    /// directories opened.
+    /// The graphs the single owner opened at start, then those its modules
+    /// have open. A graph a client opened with `graph.open` is not listed.
     pub fn graphs(&self) -> Vec<String> {
         let mut graphs = self.graphs.clone();
         if let Some(dirs) = &self.dirs {
@@ -344,7 +348,7 @@ impl Kernel {
         graphs
     }
 
-    /// Directory reloads are logged to `log` from now on (`App` passes the
+    /// Module reloads are logged to `log` from now on (`App` passes the
     /// kernel log); before, and for an embedder that never calls this, to
     /// stderr.
     pub fn log_dirs(&self, log: crate::log::Logger) {
@@ -353,13 +357,14 @@ impl Kernel {
         }
     }
 
-    /// The directories loaded now (design §3.8, the record's `dirs`).
+    /// The modules loaded now (§3.8), for the record's `dirs`.
     pub fn dirs(&self) -> Vec<crate::record::Dir> {
         self.dirs.as_ref().map(|d| d.records()).unwrap_or_default()
     }
 
-    /// Called with the loaded directories after each `load` and `unload`,
-    /// so the embedder can rewrite the registry record (`App` does).
+    /// Calls `listener` with the loaded modules now and after each load, unload
+    /// and reload, so the embedder can rewrite the registry record (`App`
+    /// does). It answers whether the record was written.
     pub fn on_dirs(
         &self,
         listener: impl Fn(Vec<crate::record::Dir>) -> bool + Send + Sync + 'static,
@@ -375,8 +380,7 @@ impl Kernel {
         self.stop_requests.clone()
     }
 
-    /// Members merged into `kernel.status`'s answer (the record, for an
-    /// `App`).
+    /// Each started owner's directory of saved graphs, by owner name.
     pub fn graph_locations(&self) -> BTreeMap<String, PathBuf> {
         let mut paths = BTreeMap::new();
         for owner in self.router.list().into_iter().filter(|o| o.started) {
@@ -390,6 +394,8 @@ impl Kernel {
         paths
     }
 
+    /// Members merged into `kernel.status`'s answer (the record, for an
+    /// `App`).
     pub fn set_status(&self, status: Value) {
         *self
             .router
@@ -443,7 +449,7 @@ impl Kernel {
         })
     }
 
-    /// Stops the owner and joins it. Stop the wire first.
+    /// Stops the modules, then the owners, and joins them. Stop the wire first.
     pub fn shutdown(self) -> Result<(), Failure> {
         let Kernel {
             feed_wakes,
@@ -510,7 +516,7 @@ impl Wire {
 }
 
 /// Protocol 3 refuses an operation input field with no description
-/// (design §6.1, `activation_refused`, rule `undescribed_argument`). The
+/// (§6.1, `activation_refused`, rule `undescribed_argument`). The
 /// wire checks `registry.enable`; a product's declarations enter here.
 fn check_described(providers: &[Value], unfenced: &[Unfenced]) -> Result<(), Failure> {
     let mut declared: Vec<ProviderDeclarations> = providers
@@ -547,7 +553,10 @@ fn check_described(providers: &[Value], unfenced: &[Unfenced]) -> Result<(), Fai
 /// maps to a graph this app opened at start.
 fn check_current(client: &KernelClient, map: &Current, graphs: &[String]) -> Result<(), Failure> {
     let discovery = send(client, "registry.discover", json!({})).map_err(|failed| {
-        failed.into_failure("discovery did not answer", "report this to cardo")
+        failed.into_failure(
+            "discovery did not answer",
+            "report this with the kernel's log at https://github.com/lherron/cardo/issues",
+        )
     })?;
     for op in discovery["operations"].as_array().into_iter().flatten() {
         let Some(name) = op["name"].as_str() else {

@@ -2,7 +2,8 @@
 
 use super::*;
 
-/// One refused load: one violation per problem (§6.2).
+/// One refused load: one violation per problem
+/// (`docs/cardo-lattice-v1.md` §6.2).
 #[derive(Clone, Debug)]
 pub(crate) struct Refused {
     pub(crate) code: String,

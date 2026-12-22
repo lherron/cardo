@@ -1,6 +1,6 @@
-//! A directory's one handler process (design §3.3): `python -m
-//! cardo.handlers` on the directory's interpreter, spoken to in the worker
-//! protocol through `cardo_execution::worker::WorkerRuntime`.
+//! A directory's one handler process (`docs/cardo-lattice-v1.md` §3.3):
+//! `python -m cardo.handlers` on the directory's interpreter, spoken to in the
+//! worker protocol through `cardo_execution::worker::WorkerRuntime`.
 //!
 //! It answers one call at a time under the call deadline. A call past the
 //! deadline kills the process and answers `call_timeout`; the next call
@@ -10,7 +10,7 @@
 //! directory unloads it refuses new calls `directory_unloading` and finishes
 //! the one it is running.
 //!
-//! A hot reload (design §3.6) retires it: the calls it is running finish,
+//! A hot reload (§3.6) retires it: the calls it is running finish,
 //! each within its own deadline, and it exits; it never starts again, and a
 //! call that reaches it after that (one queued behind the call that was
 //! running) refuses `registry_generation_moved`, so its caller calls again
@@ -133,7 +133,7 @@ impl HandlerProcess {
         }
     }
 
-    /// A graph rule shares the directory process and the extension bound.
+    /// A graph rule shares the directory process and the worker-call bound.
     pub(crate) fn validate(
         &self,
         input: Value,
@@ -251,7 +251,7 @@ impl HandlerProcess {
         observation: bool,
     ) -> Result<Value, DispatchFailure> {
         // A rule queues behind the directory's handler, but that wait is
-        // part of its extension-check bound, not an unbounded mutex wait.
+        // part of its worker-call bound, not an unbounded mutex wait.
         let deadline = Instant::now() + timeout;
         let mut busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
         while *busy {
@@ -454,7 +454,7 @@ fn spawn_before(
         refusal(
             "handler_process_failed",
             &message,
-            "check the module's interpreter starts: `cardo-proof`'s or `cardo`'s runtime.json, or CARDO_PYTHON",
+            "check that the module's Python starts: PREFIX/lib/KERNEL/runtime.json names it for a kernel whose binary is PREFIX/bin/KERNEL, unless CARDO_PYTHON is set",
         )
     };
     let started = match deadline {

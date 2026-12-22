@@ -1,7 +1,7 @@
 //! Process policies: signals, the ready line, the teardown watchdog and
 //! setup that exits on failure. [`App::run`](crate::App::run) applies them
 //! for every app. [`parts`](crate::parts) never uses them, so an embedder's
-//! process stays its own (design `cardo-lattice-v1.md` §9.4).
+//! process stays its own (`docs/cardo-lattice-v1.md` §9.4).
 
 use crate::parts::{Failed, send};
 use cardo_runtime::service::*;
@@ -193,10 +193,9 @@ impl Shutdown {
             }),
         }
     }
-    /// Stdin reaching EOF: the host that holds the other end of the pipe
-    /// died, and the kernel must not outlive it (foundry's rule). Opt-in: a
-    /// host started with stdin on `/dev/null` (loggia's supervisor) would
-    /// stop at once.
+    /// Stdin reaching EOF: the process that holds the other end of the pipe
+    /// closed it or died, and the kernel must not outlive it. Opt-in: a kernel
+    /// started with stdin on `/dev/null` would stop at once.
     pub fn on_stdin_eof() -> Shutdown {
         Shutdown {
             arm: Box::new(|fire| {
@@ -216,7 +215,7 @@ impl Shutdown {
 /// dropping the server removes the socket), then the owner's shutdown and
 /// join. The teardown is bounded by `watchdog`: past it, the process exits 1
 /// with the reason on stderr, since a stuck owner would otherwise hold the
-/// lock and the socket forever. Arris uses 10 s.
+/// lock and the socket forever.
 pub fn run(
     server: WireServer,
     owner: RuntimeOwner,

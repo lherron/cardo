@@ -1,4 +1,4 @@
-//! `run`'s teardown as a process sees it (T-12068): the test binary re-runs
+//! `run`'s teardown as a process sees it: the test binary re-runs
 //! itself as a host serving a real socket, and the parent SIGTERMs it.
 //! A clean owner exits 0 and leaves no socket; an owner whose lifecycle
 //! join never returns trips the watchdog and exits 1 naming the reason.
@@ -22,7 +22,8 @@ use ui_domain::{UiRules, decode_edits};
 const CHILD: &str = "CARDO_APP_TEARDOWN_CHILD";
 // The tests' own deadline: every claim is relative to it (a clean teardown
 // beats it, a stuck one trips it, a dropped guard outlives it), so any value
-// a clean teardown reliably beats proves them. 1500 ms cost 6.5 s of waiting.
+// a clean teardown reliably beats proves them. A short one keeps the wait
+// short.
 const WATCHDOG: Duration = Duration::from_millis(500);
 
 /// A participant whose `join` never returns: the stuck owner.

@@ -1,4 +1,4 @@
-//! Command-bound operations (design `cardo-lattice-v1.md` §3.5.1): each
+//! Command-bound operations (`docs/cardo-lattice-v1.md` §3.5.1): each
 //! call is a tracked call that runs the binding's executable in a process
 //! group of its own (`cardo_execution::command`).
 //!

@@ -1,4 +1,4 @@
-//! The kernel registry record (design `cardo-lattice-v1.md` §4, §3.6):
+//! The kernel registry record (`docs/cardo-lattice-v1.md` §4, §3.6):
 //! one JSON file per live mount at `<root>/run/cardo/kernels/<mount>.json`.
 //!
 //! Only the holder of the single-instance lock writes it: `starting` first,
@@ -12,10 +12,12 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The wire protocol a record names (design §10).
+/// The wire protocol a record names (§10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Protocol {
+    /// Changes when something is changed or removed.
     pub major: u64,
+    /// Rises when operations, optional fields or codes are added.
     pub minor: u64,
 }
 
@@ -23,34 +25,44 @@ pub struct Protocol {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
+    /// The start holds the lock and has not reached the ready line.
     Starting,
+    /// The wire is bound.
     Serving,
+    /// The start refused, or the kernel stopped on a failure.
     Failed,
 }
 
-/// How the kernel was started, so `cardo <mount> restart` can run it again.
+/// How the kernel was started, as `--started-by` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum StartedBy {
-    /// Run by whatever started it: a shell, launchd, a viewer.
+    /// Run in the foreground by a shell or a supervisor; the default.
     #[default]
     Foreground,
-    /// Run by `cardo <app> start`, which passes `--started-by start`.
+    /// Started by a launcher that passes `--started-by start`.
     Start,
 }
 
+/// How, with what arguments and where the process was started.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Start {
+    /// What `--started-by` said.
     pub by: StartedBy,
+    /// The process's arguments, the executable first.
     pub argv: Vec<String>,
+    /// The working directory at the start.
     pub cwd: PathBuf,
 }
 
-/// A loaded directory (§3.8). Empty until directories load (T-13541).
+/// A module the kernel has loaded (§3.8).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dir {
+    /// The module's name.
     pub name: String,
+    /// The module's directory.
     pub path: PathBuf,
+    /// The version its manifest gives, if any.
     #[serde(default)]
     pub version: Option<String>,
 }
@@ -58,22 +70,32 @@ pub struct Dir {
 /// Why a start refused or a running kernel stopped on a failure.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordFailure {
+    /// When it failed, as RFC 3339 UTC.
     pub at: String,
+    /// The refusal or failure code.
     pub code: String,
+    /// What went wrong.
     pub message: String,
+    /// What to do about it.
     pub fix: String,
     /// Where the kernel's log lines went.
     pub log: PathBuf,
 }
 
+/// One kernel instance, as its registry file describes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     /// The mount: `<app>` or `<app>:<instance>`.
     pub name: String,
+    /// The kernel's name.
     pub app: String,
+    /// The instance name; `None` for the unnamed instance.
     pub instance: Option<String>,
+    /// The socket the wire listens on.
     pub socket: PathBuf,
+    /// The kernel's process id.
     pub pid: u32,
+    /// The wire protocol the kernel speaks.
     pub protocol: Protocol,
     /// The cardo commit `cardo-app` was built at.
     pub cardo: String,
@@ -82,18 +104,27 @@ pub struct Record {
     pub build: Option<String>,
     /// The owner's `host_incarnation`; null while starting.
     pub incarnation: Option<u64>,
+    /// When the record was made, as RFC 3339 UTC.
     pub started_at: String,
+    /// The modules loaded.
     pub dirs: Vec<Dir>,
+    /// The graphs open when the start finished; a later open or close does not
+    /// change it.
     pub graphs: Vec<String>,
+    /// Each started owner's directory of saved graphs, by owner name.
     #[serde(default)]
     pub graph_locations: std::collections::BTreeMap<String, PathBuf>,
+    /// Where the kernel is in its life.
     pub state: State,
+    /// Why it failed, when `state` is `failed`.
     pub failure: Option<RecordFailure>,
+    /// How the process was started.
     pub start: Start,
 }
 
 impl Record {
-    /// A starting record with library-owned provenance filled truthfully.
+    /// A record in state `starting`, with this process's pid, the protocol,
+    /// the cardo revision and the time filled in. It writes no file.
     pub fn new(
         app: &str,
         instance: Option<String>,
@@ -125,6 +156,7 @@ impl Record {
         }
     }
 
+    /// The record as `serving`, with the owner's incarnation and no failure.
     pub fn serving(mut self, incarnation: u64) -> Self {
         self.state = State::Serving;
         self.incarnation = Some(incarnation);
@@ -132,7 +164,8 @@ impl Record {
         self
     }
 
-    /// The enclosing process may continue serving while this kernel is down.
+    /// The record as `failed`, with `failure` and the log's path. The process
+    /// may go on without its kernel.
     pub fn failed(mut self, failure: &crate::Failure, log: PathBuf) -> Self {
         self.state = State::Failed;
         self.failure = Some(RecordFailure {
@@ -159,6 +192,7 @@ impl Record {
         std::fs::rename(&temporary, path)
     }
 
+    /// Reads one record; a file that does not parse is `InvalidData`.
     pub fn read(path: &Path) -> io::Result<Record> {
         let text = std::fs::read_to_string(path)?;
         serde_json::from_str(&text)
@@ -170,6 +204,7 @@ impl Record {
         self.state != State::Failed && pid_runs(self.pid) && lock_held(&lock_path(&self.socket))
     }
 
+    /// The record as the JSON its file holds.
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).expect("a record serializes")
     }
@@ -178,8 +213,11 @@ impl Record {
 /// One record in the registry directory, and whether it is live.
 #[derive(Clone, Debug)]
 pub struct Listed {
+    /// The record's file.
     pub path: PathBuf,
+    /// What the file holds.
     pub record: Record,
+    /// Whether the record was live when it was read.
     pub live: bool,
 }
 

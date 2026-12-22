@@ -1,4 +1,5 @@
-//! Durable owner-to-directory knowledge for offline graph moves. This is
+//! Where each owner of an instance saves its graphs, kept on disk so that
+//! `cardo graphs move` can find them while the kernel is down. This is
 //! instance metadata, never part of a saved graph's format.
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -27,13 +28,15 @@ pub(crate) fn remember(
     std::fs::rename(temporary, path)
 }
 
-/// Last observed managed layout, retained across clean shutdown. A custom
-/// owner path is known but intentionally usable only while that owner is live.
+/// The layout last written under an instance's state directory, as
+/// `{single, owners}`, or `None` when there is none. It outlives a clean stop.
+/// A directory the owner chose itself is listed too, but `cardo graphs move`
+/// uses it only while that owner is live.
 pub fn read(state: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(state.join("graph-locations.json")).ok()?).ok()
 }
 
-/// The paths recorded by a layout, for callers reporting instance metadata.
+/// Each owner's directory of saved graphs in a layout, by owner name.
 pub fn owners(layout: &Value) -> BTreeMap<String, PathBuf> {
     layout["owners"]
         .as_object()

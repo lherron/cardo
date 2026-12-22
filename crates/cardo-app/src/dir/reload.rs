@@ -1,4 +1,4 @@
-//! The reload contract for a loaded directory (design `cardo-lattice-v1.md`
+//! The reload contract for a loaded directory (`docs/cardo-lattice-v1.md`
 //! §3.5, §3.6): the hot and the warm level.
 //!
 //! **Hot.** The hot set is `app.json`, `types/*.json`, `interfaces/*.json`,
@@ -282,7 +282,7 @@ impl Dirs {
             }
             None => ordinary.keys().chain(&ordered).cloned().collect(),
         };
-        // One quiet-tree wait for every module, not one per module (FF-22).
+        // One quiet-tree wait for every module, not one per module.
         let paths = names.iter().flat_map(|name| {
             ordinary
                 .get(name)
@@ -718,7 +718,8 @@ impl Dirs {
                 }
                 source => {
                     // Its operations answer program_unavailable from here
-                    // until the new process runs (programs v1 §2).
+                    // until the new process runs (`docs/cardo-programs-v1.md`
+                    // §2).
                     program.collect_updates();
                     let previous = program.last["pid"].clone();
                     program.process.request_stop();
@@ -788,7 +789,7 @@ impl Dirs {
                     "violations": match outcome {
                         "failed" => json!([violation(&format!("programs/{program}.py"), "program_unavailable",
                             "the program did not start: no interpreter for the module",
-                            "install the kernel's Python (its `just install`), or set CARDO_PYTHON")]),
+                            "install the kernel's Python: cardo install-python PREFIX/lib/KERNEL PYTHON, for a kernel whose binary is PREFIX/bin/KERNEL")]),
                         _ => json!([]),
                     }});
                 lock(&self.changes).warm = Some(record.clone());

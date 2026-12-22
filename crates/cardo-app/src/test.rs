@@ -1,7 +1,8 @@
 //! `cardo_app::test::start(app)`: the whole app in this process on a
-//! scratch root (design §9.1). Everything `run` does happens, except what
-//! belongs to a process: no signal handlers, no ready line on stdout, no
-//! panic hook. Stop it with [`Running::stop`]; dropping it stops it too.
+//! scratch root (`docs/cardo-lattice-v1.md` §9.1). Everything `run` does
+//! happens, except what belongs to a process: no signal handlers, no ready
+//! line on stdout, no panic hook. Stop it with [`Running::stop`]; dropping it
+//! stops it too.
 
 use crate::args::{Args, Paths};
 use crate::record::Record;
@@ -13,9 +14,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 
-/// A serving app started by [`start`].
+/// A serving app started by [`start`]. Its scratch root is removed when it
+/// stops, unless `CARDO_APP_TEST_KEEP` is set.
 pub struct Running {
+    /// The mount it serves as.
     pub mount: String,
+    /// The paths it uses.
     pub paths: Paths,
     triggers: Sender<Trigger>,
     thread: Option<JoinHandle<Exit>>,
@@ -24,7 +28,9 @@ pub struct Running {
 
 /// A start that did not serve: its exit and where its record is.
 pub struct Refused {
+    /// The exit a process would have had.
     pub exit: Exit,
+    /// The paths it was given; the record is at `paths.record`.
     pub paths: Paths,
 }
 
@@ -100,6 +106,7 @@ fn scratch_root() -> PathBuf {
 }
 
 impl Running {
+    /// The socket the wire listens on.
     pub fn socket(&self) -> &Path {
         &self.paths.socket
     }

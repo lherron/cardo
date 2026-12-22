@@ -1,21 +1,70 @@
-//! `cardo-app`: apps extend cardo (design `cardo-lattice-v1.md` §9,
-//! `docs/cardo-app-guide.md`). cardo owns an app's lifecycle; a product
-//! fills named openings and its `main` is one expression:
+//! Build a cardo kernel into your own binary.
 //!
-//! ```no_run
-//! fn main() -> cardo_app::Exit {
-//!     cardo_app::App::new("notes").run()
+//! A kernel is one process that holds typed graphs, answers operations on
+//! them over a local socket and describes itself to its callers. This crate
+//! runs the kernel's lifecycle. You name the kernel with [`App::new`], fill
+//! the openings you need (types, handlers, graphs, modules, your own
+//! threads) and return [`App::run`] from `main`.
+//!
+//! # When to use it
+//!
+//! - **Use `cardo serve DIR` instead** when types, Python handlers and
+//!   commands are enough. It serves a module directory and needs no Rust.
+//! - **Use this crate** when the kernel needs Rust: handlers, rules, or
+//!   threads that share memory with it.
+//! - **Use [`parts`]** when your process must keep its own lifecycle, such as
+//!   a daemon that outlives its kernel. It has the pieces `run` is made of.
+//! - **Use `cardo-runtime` underneath** only to build the owner thread and
+//!   the wire yourself. You then also write the lock, the registry record and
+//!   the shutdown.
+//!
+//! # Example
+//!
+//! A kernel with one operation, `greeter.hello`:
+//!
+//! ```
+//! use cardo_app::{App, Call, Unfenced};
+//! use serde_json::json;
+//!
+//! fn app() -> App {
+//!     let hello = serde_json::from_value(json!({
+//!         "name": "greeter.hello", "effect": "read", "fences": "none",
+//!         "description": "Greet someone by name.",
+//!         "input": {"kind": "object", "required": ["name"], "fields": {
+//!             "name": {"kind": "string", "description": "Who to greet."}}},
+//!         "output": {"kind": "string"}
+//!     }))
+//!     .expect("a valid declaration");
+//!     App::new("greeter").handlers([Unfenced::new(hello, |call: &Call| {
+//!         let name = call.args["name"].as_str().unwrap_or_default();
+//!         Ok(json!(format!("Hello, {name}.")))
+//!     })])
 //! }
+//!
+//! // The binary's `main` returns `app().run()`. A test serves the same app
+//! // in its own process, on a scratch root:
+//! let running = cardo_app::test::start(app()).ok().expect("it serves");
+//! assert_eq!(running.mount, "greeter");
+//! assert_eq!(running.stop().0, 0);
 //! ```
 //!
+//! While the binary runs, `cardo greeter op greeter.hello '{"name": "Ada"}'`
+//! calls the operation.
+//!
+//! # What `run` does
+//!
 //! [`App::run`] parses the standard arguments, takes the single-instance
-//! lock, writes the registry record, sets up the log, starts the owner,
-//! enables providers, opens graphs, starts services in declaration order,
-//! binds the protocol 3 wire and prints the ready line. On SIGTERM, SIGINT,
-//! `kernel.stop`, a service asking to stop or an essential service failing,
-//! it stops the wire, the services in reverse order, the programs and the
-//! owner, and removes the record, all under one watchdog. The pieces are
-//! public in [`parts`] for a product that keeps its own lifecycle.
+//! lock, opens the log and writes the registry record. It then starts the
+//! owner, opens the graphs, loads the modules, starts the services in
+//! declaration order, binds the protocol 3 wire and prints the ready line.
+//!
+//! It stops on SIGTERM, SIGINT, `kernel.stop`, a service asking to stop or an
+//! essential service failing. It stops the wire, then the services in reverse
+//! order, then the modules' programs and the owner, all under one watchdog.
+//! A clean stop removes the record; a failure leaves it with the reason.
+//!
+//! `docs/cardo-app-guide.md` is the guide to this crate.
+//! `docs/cardo-lattice-v1.md` §1 defines the terms and §9 is the design.
 
 pub mod args;
 pub mod authoring;
@@ -78,9 +127,9 @@ use std::time::Duration;
 /// The cardo revision this library was built from, shared with registry records.
 pub const REVISION: &str = env!("CARDO_APP_GIT_SHA");
 
-/// Names no app or directory may take: the `cardo` CLI's top-level commands
-/// and the base verbs that follow a mount (design §3.1, §5.2), with the
-/// verbs §5.2 defers. An app with one of these names refuses its start
+/// Names no kernel or module may take: the `cardo` CLI's commands, the verbs
+/// that follow a mount, and words kept for later (`docs/cardo-lattice-v1.md`
+/// §5.2). A kernel with one of these names refuses its start
 /// `name_reserved`.
 pub const RESERVED_NAMES: &[&str] = &[
     // Top-level commands.
@@ -139,12 +188,19 @@ pub const RESERVED_NAMES: &[&str] = &[
 
 /// Exit codes: 0 a clean stop, 1 a refused or failed start or a failure
 /// while serving, 2 usage, 75 another instance holds the lock or the mount.
-pub struct Exit(pub i32);
+pub struct Exit(
+    /// The process's exit code, clamped to 0..=255 when `main` returns it.
+    pub i32,
+);
 
 impl Exit {
+    /// A clean stop: 0.
     pub const OK: Exit = Exit(0);
+    /// A refused or failed start, or a failure while serving: 1.
     pub const FAILED: Exit = Exit(1);
+    /// Arguments that do not parse: 2.
     pub const USAGE: Exit = Exit(2);
+    /// Another instance holds the lock or the mount: 75.
     pub const LOCKED: Exit = Exit(parts::EXIT_LOCKED);
 }
 
@@ -161,7 +217,8 @@ struct Entry {
 
 type MainThread = Box<dyn FnOnce(Context) -> Result<(), Failure> + Send>;
 
-/// One app: its name and the openings it fills (design §9.2).
+/// One kernel: its name and the openings it fills
+/// (`docs/cardo-lattice-v1.md` §9.2).
 pub struct App<R: Rules + Send + 'static = CoreRules>
 where
     R::Edit: Send,
@@ -179,7 +236,7 @@ where
     private_graph_locks: bool,
 }
 
-/// The bound on teardown, as Arris uses.
+/// The default bound on teardown.
 const WATCHDOG: Duration = Duration::from_secs(10);
 const MAIN_THREAD: &str = "main-thread";
 
@@ -201,11 +258,11 @@ impl App<CoreRules> {
         }
     }
 
-    /// [`App::new`] for a product with arguments of its own (design §5.5,
-    /// r16 G2). The standard arguments are taken out of the process's
-    /// arguments and `parse` gets the rest, in order, positionals included.
-    /// A parse error prints `usage` and exits 2. The parsed value is the
-    /// product's, for its graph specs, services and handlers.
+    /// [`App::new`] for a product with arguments of its own. The standard
+    /// arguments are taken out of the process's arguments and `parse` gets the
+    /// rest, in order, positionals included. A parse error prints `usage` and
+    /// exits 2. The parsed value is the product's, for its graph specs,
+    /// services and handlers.
     pub fn with_arguments<T>(
         name: &str,
         usage: &str,
@@ -326,8 +383,9 @@ where
         self
     }
 
-    /// Rust handlers: [`GraphHandler`]s on a graph and [`Unfenced`]
-    /// handlers with none. One handler per operation.
+    /// Rust handlers: a [`GraphHandler`] works on a graph, an [`Unfenced`]
+    /// handler has none, and a [`Long`] handler runs as an independent call.
+    /// Give each operation one handler.
     pub fn handlers<H: Into<Handler<R>>>(mut self, handlers: impl IntoIterator<Item = H>) -> Self {
         for handler in handlers {
             self.openings.handler(handler.into());
@@ -349,7 +407,8 @@ where
         self
     }
 
-    /// Watches an explicit directory of own modules.
+    /// Loads each subdirectory of `path` that has a manifest as this kernel's
+    /// own module, and watches `path` for modules added, changed or removed.
     pub fn modules_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.openings.modules_dir(path);
         self
@@ -391,31 +450,34 @@ where
         self
     }
 
-    /// The installer's directory of `<directory name>.txt` requirements
-    /// records for own directories (§37). Defaults to `own-requirements/`
-    /// beside this binary's `runtime.json`. The kernel only reads it.
+    /// The installer's directory of `<module name>.txt` requirements records
+    /// for own modules (`docs/cardo-lattice-v1.md` §3.7.1). Defaults to
+    /// `own-requirements/` beside this binary's `runtime.json`. The kernel
+    /// only reads it.
     pub fn own_requirements(mut self, path: impl Into<PathBuf>) -> Self {
         self.openings.own_requirements(path.into());
         self
     }
 
     /// A kernel variable `name` with `value`, which every module's command
-    /// bindings may name as `{name}` (lattice §3.5.1). `module` is the
-    /// module's own directory and is not settable.
+    /// bindings may name as `{name}` (`docs/cardo-lattice-v1.md` §3.5.1).
+    /// `module` is the module's own directory and is not settable.
     pub fn command_var(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.openings.command_var(name.into(), value.into());
         self
     }
 
-    /// The interpreter a directory's handler process and programs start
-    /// from; `<prefix>/lib/<binary>/runtime.json` by default (programs v1
-    /// §3), or `CARDO_PYTHON` with `CARDO_PYTHON_PACKAGE`.
+    /// The interpreter a module's handler process and programs start from;
+    /// `<prefix>/lib/<binary>/runtime.json` by default
+    /// (`docs/cardo-programs-v1.md` §3), or `CARDO_PYTHON` with
+    /// `CARDO_PYTHON_PACKAGE`.
     pub fn python(mut self, pin: cardo_execution::interpreter::Pin) -> Self {
         self.openings.python(pin);
         self
     }
 
-    /// Rewrite from the preceding version into the declared schema version.
+    /// Rewrites a stored payload of `type_name` from the version just before
+    /// its declared `schema_version` into the declared one.
     pub fn migration(
         mut self,
         type_name: &str,
@@ -425,7 +487,8 @@ where
         self
     }
 
-    /// One step of a retained migration chain, from this version to the next.
+    /// Rewrites a stored payload of `type_name` from `from_version` to the
+    /// next version. Several steps form a chain.
     pub fn migration_from(
         mut self,
         type_name: &str,
@@ -450,8 +513,9 @@ where
         self
     }
 
-    /// Several owners behind the product's router (§5.4). `router` gets the
-    /// control that retires an owner once the wire is bound.
+    /// Several owners behind the product's router
+    /// (`docs/cardo-lattice-v1.md` §5.4). `router` gets the control that
+    /// starts owners, and retires one once the wire is bound.
     pub fn owners<O: OwnerRouter + 'static>(
         mut self,
         router: impl FnOnce(OwnerControl) -> O + Send + 'static,
@@ -473,7 +537,7 @@ where
     }
 
     /// One evaluation service per owner. Automatic and explicit starts call
-    /// the same schedule hook (lattice v1 §9.5).
+    /// the same schedule hook (`docs/cardo-lattice-v1.md` §9.5).
     pub fn derived<D, F>(mut self, domain: D, schedule: F) -> Self
     where
         D: derived::ExecutionDomain,
@@ -489,6 +553,8 @@ where
         self
     }
 
+    /// [`derived`](Self::derived) with a [`derived::Derivation`]: it decides
+    /// whether to evaluate, prepares the input and checks the job's resources.
     pub fn derived_with<D, P>(mut self, domain: D, plan: P) -> Self
     where
         D: derived::ExecutionDomain,
@@ -505,7 +571,7 @@ where
         self
     }
 
-    /// Attach a named Rust ingest binding when its graph opens.
+    /// A Rust ingest binding, attached at start once its graph is open.
     pub fn feed(mut self, feed: Feed) -> Self {
         self.openings.feed(feed);
         self
@@ -524,21 +590,20 @@ where
         self
     }
 
-    /// The clock everything in the kernel reads time from; the system's by
-    /// default (r16 G6).
+    /// The clock given to the kernel's owner; the system's by default.
     pub fn clock(mut self, clock: Clock) -> Self {
         self.openings.clock(clock);
         self
     }
 
-    /// Owner and ring sizes, the poll interval and the worker-call bound
-    /// (r16 G5).
+    /// Owner and event ring sizes, the poll interval and the call bounds.
     pub fn limits(mut self, limits: Limits) -> Self {
         self.openings.limits(limits);
         self
     }
 
-    /// Set the admitted caller from the original request and connection.
+    /// Decides who is calling, from the request and its connection. The answer
+    /// replaces the caller the request names; `None` leaves it with none.
     pub fn caller(
         mut self,
         admit: impl Fn(&CallerRequest<'_>) -> Option<Value> + Send + Sync + 'static,
@@ -547,10 +612,10 @@ where
         self
     }
 
-    /// Writes at current (design §9.2): `map(op)` names the graph a graph
+    /// Writes at current (§9.2): `map(op)` names the graph a graph
     /// operation declared `fences: none` commits on, with no fence from the
     /// caller. A mapped operation that is fenced, or that names a graph the
-    /// app does not open, refuses the start.
+    /// app does not open at start, refuses the start.
     pub fn current(
         mut self,
         map: impl Fn(&str, Option<&str>) -> Option<String> + Send + Sync + 'static,

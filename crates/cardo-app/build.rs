@@ -1,5 +1,5 @@
 //! Stamps the registry record's `cardo` member with the commit this crate
-//! was built at (design `cardo-lattice-v1.md` §4).
+//! was built at (`docs/cardo-lattice-v1.md` §4).
 
 use std::process::Command;
 

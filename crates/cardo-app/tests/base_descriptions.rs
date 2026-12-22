@@ -1,9 +1,8 @@
 //! Every operation protocol 3 discovery answers describes each of its input
-//! fields, cardo's own built-ins included (lattice §6.1, rule
-//! `undescribed_argument`). Found by Arris stage 8 (T-13710): 22 base verbs
-//! had undescribed fields. A plain kernel, and one with derived work, a
-//! store's subscriptions and an attachable type, so every optional built-in
-//! is present.
+//! fields, cardo's own built-ins included (`docs/cardo-lattice-v1.md`
+//! §6.1, rule `undescribed_argument`). It checks a plain kernel, and one with
+//! derived work, a store's subscriptions and an attachable type, so every
+//! optional built-in is present.
 use cardo_app::derived::{ExecutionDomain, RegistryView};
 use cardo_app::{App, StoreMigrations};
 use cardo_core::{Graph, ProviderDeclarations, Refusal};

@@ -1,4 +1,8 @@
-//! Derived work: one service per owner, one start path, eager invalidation.
+//! Derived work: results computed from a graph off the owner thread
+//! (`docs/cardo-lattice-v1.md` §9.5).
+//!
+//! One service per owner runs the jobs. A job is bound to the revision it was
+//! computed from, and becomes obsolete as soon as the graph or registry moves.
 pub use cardo_core::registry::RegistrySnapshot as RegistryView;
 use cardo_core::{Graph, Refusal, Rules};
 use cardo_execution::worker::BackendStart;
@@ -9,21 +13,36 @@ pub use cardo_runtime::derived::{
     CapturedJob, Jobs, ObservationInput, ProviderReads, ResourceVerdict, Which,
 };
 use cardo_runtime::derived::{OwnerFrame, OwnerFrameGuard};
+/// What asked for a job.
 #[derive(Clone, Copy, Debug)]
 pub enum StartTrigger {
+    /// A commit, undo or redo.
     Automatic,
+    /// A `job.start` request.
     Explicit,
 }
+/// Whether [`Derivation::policy`] wants a job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleDecision {
+    /// Start no job.
     Skip,
+    /// Join an equal job, or prepare and submit a new one.
     Evaluate,
 }
+/// What [`Derivation::prepare`] gives a job.
 pub struct Prepared<S> {
+    /// The input the domain evaluates.
     pub input: JobInput<S>,
+    /// The outside state the input was read from, for
+    /// [`Derivation::observe`] to check. Cardo does not interpret it; a null
+    /// value is never observed.
     pub resources: Value,
 }
+/// A product's policy for derived work: when to evaluate, what to evaluate and
+/// whether a job's outside resources still match (`docs/cardo-lattice-v1.md`
+/// §9.5.1). Its methods run on the owner thread.
 pub trait Derivation<R: Rules, D: ExecutionDomain>: Send + Sync + 'static {
+    /// Decides whether this trigger should have a job, before any join.
     fn policy(
         &self,
         graph: &Graph<R>,
@@ -31,6 +50,8 @@ pub trait Derivation<R: Rules, D: ExecutionDomain>: Send + Sync + 'static {
         context: &Value,
         trigger: StartTrigger,
     ) -> Result<ScheduleDecision, Refusal>;
+    /// Builds a new job's input from the graph; `None` starts no job. `reads`
+    /// calls short read operations of loaded modules.
     fn prepare(
         &self,
         graph: &Graph<R>,
@@ -38,6 +59,8 @@ pub trait Derivation<R: Rules, D: ExecutionDomain>: Send + Sync + 'static {
         context: &Value,
         reads: &ProviderReads,
     ) -> Result<Option<Prepared<D::Submission>>, Refusal>;
+    /// Checks a job's `resources` before the job is read or succeeds. An error
+    /// or an answer after `deadline` makes the job obsolete.
     fn observe(
         &self,
         job: &ObservationInput<'_>,
@@ -45,6 +68,8 @@ pub trait Derivation<R: Rules, D: ExecutionDomain>: Send + Sync + 'static {
         deadline: std::time::Instant,
     ) -> Result<ResourceVerdict, Refusal>;
 }
+/// The schedule function type of a [`Derived`] built with
+/// [`Derived::with_plan`], which has no schedule function.
 pub type LegacySchedule<R, D> =
     fn(
         &Graph<R>,
@@ -57,8 +82,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// A parts-composed owner can install this with `CoreAdapter::derived` and
-/// enable [`declarations`]. App and Openings do those steps together.
+/// One owner's derived-work service. [`App::derived`](crate::App::derived)
+/// and [`Openings::derived`](crate::parts::Openings::derived) install it. An
+/// owner built by hand passes it to `CoreAdapter::derived` and enables
+/// [`declarations`].
 pub struct Derived<R: Rules, D: ExecutionDomain, F> {
     service: EvaluationService<D>,
     start: BackendStart,
@@ -79,6 +106,8 @@ where
         + Send
         + 'static,
 {
+    /// A service that calls `schedule` to build each job's input. `jobs` is the
+    /// handle the owner's graph handlers use.
     pub fn new(domain: D, schedule: F, jobs: Jobs) -> Self {
         let start = domain.backend_start();
         let service = EvaluationService::new(domain);
@@ -95,6 +124,8 @@ where
             _rules: std::marker::PhantomData,
         }
     }
+    /// A service that follows `plan`. `budget` bounds the module reads made
+    /// while preparing one job.
     pub fn with_plan(
         domain: D,
         plan: impl Derivation<R, D>,
@@ -258,7 +289,7 @@ impl<R: Rules, D: ExecutionDomain, F> Derived<R, D, F> {
     /// directories plus every directory provider, so a directory loaded at
     /// run time is evaluable as one loaded at start, whether the worker is
     /// already running or starts on its first job, and an unloaded one
-    /// leaves it (lattice §9.5).
+    /// leaves it (§9.5).
     fn directories_of(&self, registry: &RegistryView) -> Vec<std::path::PathBuf> {
         let canonical = |path: &std::path::Path| path.canonicalize().unwrap_or(path.into());
         let mut directories = self.directories.clone();
@@ -448,6 +479,8 @@ fn change(status: Value) -> AdapterChange {
     }
 }
 
+/// The `job` provider, as `registry.enable` takes it: `job.start`,
+/// `job.status`, `job.result` and `job.cancel`.
 pub fn declarations() -> Value {
     let field = |kind: &str, description: &str| json!({"kind": kind, "description": description});
     let op = |name: &str,

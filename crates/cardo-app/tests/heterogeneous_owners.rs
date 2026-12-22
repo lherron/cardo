@@ -1,7 +1,7 @@
 //! Owners of one routed App serve different parts of the shared registry
-//! (lattice §9.2.2): each binds its own local handlers, and an operation
-//! an owner serves no handler or worker for is unserved there, not a
-//! startup requirement. Reduction from Arris stage 7 (T-13708).
+//! (`docs/cardo-lattice-v1.md` §9.2.2): each binds its own local handlers, and
+//! an operation an owner serves no handler or worker for is unserved there,
+//! not a startup requirement.
 use cardo_app::parts::{Openings, OwnerInstance, decode_core_edits};
 use cardo_app::{App, Durability, GraphHandler, GraphSpec, OperationResult};
 use cardo_core::{CoreRules, Format};

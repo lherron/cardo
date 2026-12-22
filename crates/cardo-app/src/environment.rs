@@ -1,5 +1,7 @@
-//! Explicit directory environments (lattice v1 §3.7). Kernels only read;
-//! the offline installer alone replaces a venv, under the same file lock.
+//! Modules' Python environments (`docs/cardo-lattice-v1.md` §3.7). A kernel
+//! only reads them; [`install`] alone replaces one, under the same file lock.
+//!
+//! A refusal here is one violation, `{path, rule, message, fix}`.
 use cardo_execution::interpreter::{self, Pin};
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
@@ -17,7 +19,8 @@ fn io(error: impl ToString) -> Value {
     )
 }
 
-/// The directory name is validated before it is used as a state path.
+/// The module name in `dir`'s manifest, checked so that it can be used in a
+/// path.
 pub fn name(dir: &Path) -> Result<String, Value> {
     let app: Value = fs::read(crate::dir::manifest_path(dir))
         .map_err(io)
@@ -36,8 +39,8 @@ pub fn name(dir: &Path) -> Result<String, Value> {
     Ok(name.into())
 }
 
-/// A stable lock outside the environment being replaced. Loads/checks take
-/// shared locks; installers take an exclusive lock. Dropping the file releases it.
+/// Locks the module's environment, waiting for it: exclusively to `install`,
+/// shared otherwise. Dropping the file releases the lock.
 pub fn lock(root: &Path, name: &str, install: bool) -> Result<File, Value> {
     let state = root.join("state").join(name);
     fs::create_dir_all(&state).map_err(io)?;
@@ -56,6 +59,7 @@ pub fn lock(root: &Path, name: &str, install: bool) -> Result<File, Value> {
     Ok(file)
 }
 
+/// Where the module's virtual environment lives: `<root>/state/<name>/venv`.
 pub fn venv(root: &Path, name: &str) -> PathBuf {
     root.join("state").join(name).join("venv")
 }
@@ -66,7 +70,8 @@ const VENV_PYTHON: &str = if cfg!(windows) {
     "bin/python"
 };
 
-/// cardo's own recorded interpreter, also usable from a build tree.
+/// The interpreter installed with cardo, or `CARDO_PYTHON` with
+/// `CARDO_PYTHON_PACKAGE` for a build tree.
 pub fn pinned() -> Result<Pin, Value> {
     if let (Ok(executable), Some(package)) = (
         std::env::var("CARDO_PYTHON"),
@@ -78,8 +83,12 @@ pub fn pinned() -> Result<Pin, Value> {
     interpreter::resolve(&lib, "CARDO_PYTHON").map_err(io)
 }
 
-/// Reload hook as well as load selection: call while holding the directory
-/// lock. A mismatch never mutates the environment or the running generation.
+/// The interpreter the module at `dir` runs on. Hold [`lock`] while calling.
+///
+/// It is `pin` when the module has no `requirements.txt`, or when
+/// `own_requirements` holds an equal record of it. Otherwise it is the
+/// module's virtual environment. It refuses `dependencies_not_installed` when
+/// what is installed does not match, and changes nothing.
 pub fn select(
     root: &Path,
     name: &str,
@@ -129,7 +138,10 @@ pub fn select(
     ))
 }
 
-/// Rebuild in place: pip's entry points contain absolute interpreter paths.
+/// Builds the module's virtual environment from its `requirements.txt` and
+/// answers its path. It refuses while a live kernel under `root` has the module
+/// loaded. It rebuilds in place, because pip's entry points contain absolute
+/// interpreter paths.
 pub fn install(root: &Path, dir: &Path) -> Result<PathBuf, Value> {
     let dir = fs::canonicalize(dir).map_err(io)?;
     let name = name(&dir)?;
@@ -227,19 +239,19 @@ fn command(command: &mut Command) -> Result<(), Value> {
     ))
 }
 
-/// Check without a running kernel; one diagnostic per violation.
+/// Checks a module with no kernel running; one violation per problem.
 pub fn check(root: &Path, dir: &Path) -> Vec<Value> {
     check_for_app(root, dir, None)
 }
 
-/// Offline own-directory admission for `cardo check --app`.
+/// [`check`], as an own module of the kernel `app` when one is named.
 pub fn check_for_app(root: &Path, dir: &Path, app: Option<&str>) -> Vec<Value> {
     check_with_vars(root, dir, app, &std::collections::BTreeMap::new()).0
 }
 
-/// Offline admission with the kernel variables `vars` resolved as `serve`
+/// [`check_for_app`] with the kernel variables `vars` resolved as `serve`
 /// would resolve them: the violations, and each variable a command binding
-/// names that `vars` does not supply (lattice §3.5.1).
+/// names that `vars` does not supply (§3.5.1).
 pub fn check_with_vars(
     root: &Path,
     dir: &Path,

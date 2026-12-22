@@ -359,6 +359,8 @@ fn dispatch_failure(failure: DispatchFailure) -> Failure {
     )
 }
 
+/// One running owner. Clones are handles on the same owner; it stops when
+/// [`shutdown`](Self::shutdown) is called or the last handle is dropped.
 #[derive(Clone)]
 pub struct OwnerInstance(pub(super) Arc<OwnerState>);
 pub(super) struct OwnerState {
@@ -404,6 +406,7 @@ impl Drop for OwnerState {
     }
 }
 impl OwnerInstance {
+    /// An in-process client of this owner.
     pub fn client(&self, role: ClientRole) -> KernelClient {
         self.0
             .owner
@@ -412,6 +415,8 @@ impl OwnerInstance {
             .as_ref()
             .map_or_else(|| self.0.client.clone(), |owner| owner.client(role))
     }
+    /// Stops the owner and joins it. A later call on another handle answers the
+    /// same report.
     pub fn shutdown(self) -> Result<ShutdownReport, Failure> {
         let shared = self.0.shared.upgrade();
         let _gate = shared
@@ -970,6 +975,10 @@ impl crate::parts::DirectoryCommands for AppShared {
     }
 }
 impl OwnerControl {
+    /// Starts an owner named `name` with openings of its own: graphs, rules,
+    /// format, feeds, derived work. The kernel's providers, modules and store
+    /// are shared, so `openings` may not introduce any
+    /// (`docs/cardo-lattice-v1.md` §9.2.2).
     pub fn start_owner<R: Rules + Send + 'static>(
         &self,
         name: &str,
