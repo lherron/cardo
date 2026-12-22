@@ -10,7 +10,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   contract: docs/cardo-wire-v2.md
   normative_sections: "1.1, 7, 8 and 18; submitted deltas only"
   submission: EN-53997
@@ -59,7 +59,7 @@ decision_history:
   - decision: REJECT
     submission: EN-53994
     ruling: EN-53995
-    revision: f9f57b5c429eb129ba654a9afb591003257734c4
+    revision: 86ae3f39dc07ba8142c357233382d991bac2d475
     flaw: >-
       Section 18's closed two-shape contract and remote exclusion
       contradicted supported hrc-stream replies; a conforming host
@@ -73,7 +73,7 @@ decision_history:
   - decision: APPROVE
     submission: EN-53997
     ruling: EN-54001
-    revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+    revision: a109d5b5426d918283ef3060f0712a70943b6f8f
     disposition: >-
       Section 18 leaves the inner descriptor set open, names hrc-stream,
       preserves unchanged forwarding and narrows the remote exclusion
@@ -81,7 +81,7 @@ decision_history:
 
 verification:
   method: Source, active-contract, exact resubmission diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:

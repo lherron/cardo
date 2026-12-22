@@ -10,7 +10,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-programs-v1.md
   normative_sections: "1-7, including A1-A4"
@@ -129,7 +129,7 @@ amendments:
     draft: r2
     source: wrkq task T-16422 specification
     task_specification_etag: 6
-    repository_revision_reviewed: d385e33
+    repository_revision_reviewed: f34c786
     normative_sections: "W2 Goal and product claim, Design, Acceptance, and Explicitly unsupported"
     scope: >-
       Extends Python program hosting and Python registry discovery to the
@@ -414,7 +414,7 @@ review_disposition:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -456,7 +456,7 @@ as_built_review:
       normative_sections: "1-7"
     verification:
       method: Submitted-specification diffs, source and active-contract reading.
-      source_revision: 94d58bb
+      source_revision: fc95e1a
       gates_run: []
       implementation_grade: Not assessed by this ruling.
       evidence:
@@ -487,7 +487,7 @@ as_built_review:
           - arris/kernel-prototype/python/arris_client/_host_transport.py:19-37
       amendment_A2_evidence:
         method: Amendment, active contract and current client/server source reading.
-        source_revision: dc09a49
+        source_revision: 627cc54
         gates_run: []
         evidence:
           - EN-50526
@@ -502,7 +502,7 @@ as_built_review:
           - conformance/program_suite.py:543-592
       amendment_A3_evidence:
         method: Producer replacement, consumer proposal and current source reading.
-        source_revision: 102c022
+        source_revision: 41c2563
         submitted_consumer_revision: c39436c
         gates_run: []
         evidence:
@@ -519,7 +519,7 @@ as_built_review:
         implementation_grade: Not assessed; no gate was run.
       amendment_A4_evidence:
         method: Submitted task specification, active contracts and source reading.
-        source_revision: 6a2dcf29106a56250660d88340694eb841fe36e4
+        source_revision: 72628fd7a823bc64101410dd856f38d891e4cc1b
         gates_run: []
         evidence:
           - EN-52901

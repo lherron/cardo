@@ -7,7 +7,7 @@ protocol_3_successor:
   record: cardo.lattice-v1
   task: T-13535
   submission: EN-54190
-  revision: 18929b8
+  revision: bb33f54
   scope: >-
     Lattice sections 3.12 and 15 extend protocol-3 operation idempotency
     with managed-store keys/outcomes and uncertain replay after kernel
@@ -22,7 +22,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "10 and the idempotency row in section 0"
@@ -113,7 +113,7 @@ review_disposition:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -142,7 +142,7 @@ as_built_review:
     task: T-11424
     task_slug: d1-idempotency-on-wire-ops
     approved_source:
-      base_revision: d34b716
+      base_revision: cbda640
       draft: r2
       source_state: Working-tree amendment reviewed before its implementation commit.
       contract: docs/cardo-wire-v2.md

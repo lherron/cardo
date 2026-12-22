@@ -14,7 +14,7 @@ approved_source:
   task_specification_etag: 4
   submission: EN-61826
   authority: C-39898
-  repository_revision_reviewed: 540009328f71bbfeb970a90720a25eb4149e4dc8
+  repository_revision_reviewed: b84c7e4af83bbee1de7c0d9bddbdd87d4ec3abd1
   contract: docs/cardo-wire-v3.md
   normative_sections: "11, as revised by T-14644 r2"
 

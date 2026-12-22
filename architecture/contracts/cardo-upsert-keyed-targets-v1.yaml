@@ -69,7 +69,7 @@ acceptance:
 
 verification:
   method: Source and document reading.
-  source_revision: 445505862719c2a9a339b3caab07c45b95857d3b
+  source_revision: 943a79c340c35c8e1d3e6b8ce91a17718193930d
   gates_run: []
   implementation_grade: Not assessed by this ruling.
   evidence:

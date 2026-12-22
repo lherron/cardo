@@ -1,6 +1,6 @@
 # cardo lattice v1: kernel composition, runtime discovery and developer tools
 
-Status: canonical design, complete. Every gate of §12 passed and every product in §11 is on protocol 3; protocol 2 was retired at `151f93f` (2026-11-19). See §10 for protocol versioning and product pins. The wire contract is `cardo-wire-v3.md`; the Rust and module authoring paths are in `cardo-app-guide.md`.
+Status: canonical design, complete. Every gate of §12 passed and every product in §11 is on protocol 3; protocol 2 was retired at `7f18ad8` (2026-11-19). See §10 for protocol versioning and product pins. The wire contract is `cardo-wire-v3.md`; the Rust and module authoring paths are in `cardo-app-guide.md`.
 
 Rulings by Lance are marked **RULED** with the date. Everything else is this spec's proposal.
 
@@ -1065,7 +1065,7 @@ There is no request-log hook. The runtime's structured `rpc.request` line has `l
 **Amended (Lance agreed 2026-11-15):** the one-collective-rev ruling (`docs/decisions.md` §5.4) is replaced. Kernels are separate processes, so the wire is the contract between them, and library revs float.
 
 - Discovery and the registry record carry `protocol: {major, minor}`. The current version is 3.12. Additions by minor are listed in `cardo-wire-v3.md`.
-- The baseline is `protocol-3.0` (`c363992`). Existing tags never move.
+- The baseline is `protocol-3.0` (`9c7755e`). Existing tags never move.
 - A minor version adds: operations, optional fields, error codes. A client ignores what it does not know. A major version changes or removes.
 - A minor request states what a module author gets and who else uses it (§0, ruled 2026-11-17). The next schema-nullability request gets one rule for every schema node, not a fourth spelling.
 - The CLI and `cardo.mount` refuse a kernel whose major differs, with one line: which side is older and the command that moves it.

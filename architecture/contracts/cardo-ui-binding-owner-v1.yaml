@@ -13,7 +13,7 @@ approved_source:
   draft: revision1
   artifact: T-13597/cardo-binding-owner-spec.md
   submission: EN-56326
-  repository_revision_reviewed: c7669fc9719291b24b1f00c539e57b7dabe582d7
+  repository_revision_reviewed: 87a653b021ab0067e4c9d2d6400988ef1dae4606
   destinations:
     - crates/ui-domain/src/lib.rs
     - docs/cardo-wire-v2.md section 4.2

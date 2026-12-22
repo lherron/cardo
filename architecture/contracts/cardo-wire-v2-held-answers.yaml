@@ -7,7 +7,7 @@ protocol_3_successor:
   record: cardo.lattice-v1
   task: T-13535
   submission: EN-54093
-  revision: 1281508
+  revision: e58ee06
   scope: >-
     Lattice section 3.10 uses held answers for isolated long operations
     and adds call.cancel. This record retains its protocol-2 meaning,
@@ -20,7 +20,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "17, including H10 amendment to wire v1 section 1"
@@ -94,7 +94,7 @@ required_tests:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -123,7 +123,7 @@ as_built_review:
     task: T-13445
     task_slug: wire-held-answers
     approved_source:
-      base_revision: 716cfce0e07320903ecbaddd291fadebcc90842b
+      base_revision: d57e49ee7b98810408320390ea128a6b20e2eb39
       draft: r1
       source_state: Working-tree amendment reviewed before implementation.
       contract: docs/cardo-wire-v2.md
@@ -131,7 +131,7 @@ as_built_review:
       submission: EN-52657
     verification:
       method: Source, submitted amendment, producer contracts and room-history reading.
-      source_revision: 716cfce0e07320903ecbaddd291fadebcc90842b
+      source_revision: d57e49ee7b98810408320390ea128a6b20e2eb39
       gates_run: []
       implementation_grade: Not assessed by this ruling.
       evidence:

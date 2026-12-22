@@ -10,7 +10,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-projections-v1.md
   normative_sections: "0-8"
@@ -158,7 +158,7 @@ review_disposition:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -192,7 +192,7 @@ as_built_review:
     task: T-11416
     task_slug: spec2-projections
     approved_source:
-      revision: f5c7fcc98f4ba3bb15b412d5f9875dc9c2a350a2
+      revision: eb2db997c2b89a0f422913c893dd1e118774bf6b
       draft: r2.1
       contract: docs/cardo-projections-v1.md
       normative_sections: "0-10"
@@ -202,7 +202,7 @@ as_built_review:
       gates_run: []
       implementation_grade: Not assessed by this ruling.
       evidence:
-        - docs/cardo-projections-v1.md at f5c7fcc
+        - docs/cardo-projections-v1.md at eb2db99
         - architecture/contracts/cardo-subscriptions-v1.yaml
         - architecture/contracts/cardo-ecosystem-v1.yaml
         - docs/cardo-ingest-v1.md

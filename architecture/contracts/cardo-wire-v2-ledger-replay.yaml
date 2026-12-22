@@ -10,7 +10,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "3.7, its section 0 row and section 6 exclusion amendment"
@@ -117,7 +117,7 @@ review_disposition:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -146,7 +146,7 @@ as_built_review:
     task: T-11420
     task_slug: s7-durable-replay-past-ring
     approved_source:
-      revision: cc25cbfa11aeabfc1ae0e35cb85a8bac635d8a53
+      revision: fcdbe8fdd446621bed79ecd64260097431bb1529
       draft: r2
       contract: docs/cardo-wire-v2.md
       normative_sections: "3.7, its section 0 row and section 6 exclusion amendment"
@@ -156,7 +156,7 @@ as_built_review:
       gates_run: []
       implementation_grade: Not assessed by this ruling.
       evidence:
-        - docs/cardo-wire-v2.md section 3.7 at a507178 and cc25cbf
+        - docs/cardo-wire-v2.md section 3.7 at e56211a and fcdbe8f
         - docs/cardo-subscriptions-v1.md sections 2 and 5
         - docs/explorations/pre-hrc-cardo-gaps.md S7 and F5
         - architecture/contracts/cardo-subscriptions-v1.yaml

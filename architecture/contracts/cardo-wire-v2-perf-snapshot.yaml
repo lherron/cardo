@@ -10,7 +10,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "14"
@@ -83,7 +83,7 @@ review_disposition:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -151,7 +151,7 @@ amendments:
         pin and its validation remain requester-owned delivery work.
     verification:
       method: Source, contract, task and submitted-design reading.
-      source_revision: b69684eb3c90ad30d01d2c1089472508881caf97
+      source_revision: d246bba217e52ae1d22bc57ddc7f439bf1d9a079
       gates_run: []
       implementation_grade: Not assessed by this ruling.
       evidence:
@@ -188,7 +188,7 @@ as_built_review:
     task: T-11934
     task_slug: kernel-perf-snapshot
     approved_source:
-      revision: 51a68095a2165e16a2b0f81bfba5382365ddfd7f
+      revision: 5820801e812dc8a2b78ba569ea82480fcff4354f
       draft: r3
       contract: docs/cardo-wire-v2.md
       normative_sections: "14"
@@ -198,7 +198,7 @@ as_built_review:
       gates_run: []
       implementation_grade: Not assessed by this ruling.
       evidence:
-        - docs/cardo-wire-v2.md section 14 at 51a6809
+        - docs/cardo-wire-v2.md section 14 at 5820801
         - architecture/contracts/cardo-ecosystem-v1.yaml
         - architecture/contracts/cardo-projections-v1.yaml
         - crates/cardo-runtime/src/wire.rs

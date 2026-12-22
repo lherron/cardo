@@ -10,7 +10,7 @@ task: T-13681
 task_slug: shared-held-idempotency-product-profiles
 
 approved_source:
-  base_revision: d5b92dc96bad52fa173931c3f47280c0d71770e3
+  base_revision: e17c2d68f1813c6cd8f0b83b78726feb7b9c1209
   draft: normative revision 1, including H4 clarification EN-56805
   artifact: T-13681/spec.md
   normative_sections: "1-7"
@@ -117,7 +117,7 @@ acceptance:
 
 verification:
   method: Source, producer-contract, normative-specification and clarification reading.
-  source_revision: d5b92dc96bad52fa173931c3f47280c0d71770e3
+  source_revision: e17c2d68f1813c6cd8f0b83b78726feb7b9c1209
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or runtime probe run.
   evidence:

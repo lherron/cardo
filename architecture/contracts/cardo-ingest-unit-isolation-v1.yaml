@@ -10,7 +10,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-ingest-v1.md
   normative_sections: "3.3, 6 and 7.1; original unit isolation approval retained"
@@ -117,7 +117,7 @@ review_disposition:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -158,7 +158,7 @@ as_built_review:
       normative_sections: "1-7 and Explicitly unsupported"
     verification:
       method: Submitted-specification diff, source and active-contract reading.
-      source_revision: 01409955cef8cb5897f3b6bd6511bea7bf4651a4
+      source_revision: 9588e5d86b584c665aec43afd2e7b3747375f039
       gates_run: []
       implementation_grade: Not assessed by this ruling.
       evidence:

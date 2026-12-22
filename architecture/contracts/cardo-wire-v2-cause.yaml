@@ -10,7 +10,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "12"
@@ -87,7 +87,7 @@ required_tests:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -115,7 +115,7 @@ as_built_review:
     task: T-11425
     task_slug: d2-cause-on-receipts
     approved_source:
-      revision: 07e894884a201d090aac6330219b2133b06341cb
+      revision: a727a9c4bc04f9761fe16d89bbd93f8e2f54a1ae
       contract: docs/cardo-wire-v2.md
       normative_sections: "12"
       submission: EN-32524
@@ -124,7 +124,7 @@ as_built_review:
       gates_run: []
       implementation_grade: Not assessed by this ruling.
       evidence:
-        - docs/cardo-wire-v2.md section 12 at 07e8948
+        - docs/cardo-wire-v2.md section 12 at a727a9c
         - docs/explorations/pre-hrc-cardo-gaps.md section 6 D2 and Q6
         - docs/cardo-subscriptions-v1.md sections 4 and 5
         - docs/cardo-ingest-v1.md

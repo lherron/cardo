@@ -10,7 +10,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-ecosystem-contract-v1.md
   normative_sections: "0-8 and 10-11"
@@ -19,18 +19,18 @@ approved_source:
 
 decision_history:
   - draft: r4.2
-    revision: e2950c8273f1ec93a99d5e862a99dfb5fa699665
+    revision: 693484ec420091e7c949e4be4da5c893ff59920f
     decision: APPROVE
     date: 2026-10-15
     ruling: EN-30364
   - draft: r5
-    revision: 16d629d38dbad48038f3945b6f47cc3c5119fb23
+    revision: eb5c063e18e1205f4c1f5eafcd7ae7ed02be7988
     decision: REJECT
     date: 2026-10-19
     ruling: EN-32405
     flaw: HRC node types were incorrectly named as separate documents.
   - draft: r5.1
-    revision: 21542cb1948dc26744b8af6ae7414160cfaa8b11
+    revision: 7cdc0e95fe8660cb3f605474d84a944a3d0db3e0
     decision: APPROVE
     date: 2026-10-19
     submission: EN-32407
@@ -138,7 +138,7 @@ review_disposition:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -164,7 +164,7 @@ amendments:
       HRC's projection moved to the praesidium kernel's praesidium document,
       types seat, runtime and generation, on var/run/praesidium/kernel.sock.
       The old hrc document descriptions above are historical. A5 is closed
-      (T-11426, 9cc10d1); bench/hrc_a5.py is retired. Live conformance replaces
+      (T-11426, 1ab7572); bench/hrc_a5.py is retired. Live conformance replaces
       the scratch HRC fixture; detailed coverage losses and remaining generic
       subjects are in docs/cardo-ecosystem-contract-v1.md's 2026-11-02 amendment.
 
@@ -183,7 +183,7 @@ as_built_review:
     task: T-10984
     task_slug: ecosystem-contract-v1
     approved_source:
-      revision: 21542cb1948dc26744b8af6ae7414160cfaa8b11
+      revision: 7cdc0e95fe8660cb3f605474d84a944a3d0db3e0
       draft: r5.1
       contract: docs/cardo-ecosystem-contract-v1.md
       walkthrough: docs/loggia-first-mount-walkthrough.md
@@ -205,8 +205,8 @@ as_built_review:
         - docs/cardo-core-semantics-v1.md
         - docs/cardo-wire-v1.md
       amendment_evidence:
-        - docs/cardo-ecosystem-contract-v1.md at 21542cb
-        - docs/explorations/pre-hrc-cardo-gaps.md at 21542cb
+        - docs/cardo-ecosystem-contract-v1.md at 7cdc0e9
+        - docs/explorations/pre-hrc-cardo-gaps.md at 7cdc0e9
         - docs/explorations/g1-durable-consumer-subscriptions.md sections 7-9
         - docs/explorations/restart-contract.md K1-K6
         - docs/cardo-subscriptions-v1.md section 7

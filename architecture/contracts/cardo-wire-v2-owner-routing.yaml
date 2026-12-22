@@ -20,7 +20,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "15"
@@ -33,7 +33,7 @@ decision_history:
     decision: APPROVE
     submission: EN-38600
     ruling: EN-38601
-    record_revision: fc33286
+    record_revision: de1bc55
   - draft: r2
     task: T-12144
     decision: REJECT
@@ -190,7 +190,7 @@ review_disposition:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -218,7 +218,7 @@ as_built_review:
     task: T-12144
     task_slug: owner-routing-r2-host-hooks
     approved_source:
-      base_revision: 89b8e8d761927cec8a642ac10605e30fbe1b6044
+      base_revision: 6f434ebf2af991a080f6d1f69e8ad95cc244a2df
       draft: r2
       source_state: Working-tree amendment reviewed before implementation.
       contract: docs/cardo-wire-v2.md

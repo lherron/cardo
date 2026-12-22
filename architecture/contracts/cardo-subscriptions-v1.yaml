@@ -21,7 +21,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-subscriptions-v1.md
   normative_sections: "0-10 and 12"
@@ -153,7 +153,7 @@ review_disposition:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -189,7 +189,7 @@ as_built_review:
     task: T-11411
     task_slug: cardo-subscriptions-v1
     approved_source:
-      revision: 4e0fa760a7c4fb2b59bec7a2734d1f4be1aab98c
+      revision: 8e12b159a0bd606642831cd6ffe8d59c9d6b1516
       draft: r3.1
       contract: docs/cardo-subscriptions-v1.md
       normative_sections: "0-12"
@@ -199,7 +199,7 @@ as_built_review:
       gates_run: []
       implementation_grade: Not assessed by this ruling.
       evidence:
-        - docs/cardo-subscriptions-v1.md at 4e0fa76
+        - docs/cardo-subscriptions-v1.md at 8e12b15
         - docs/explorations/g1-durable-consumer-subscriptions.md r2
         - docs/explorations/q3-delivery-semantics.md r2
         - docs/explorations/restart-contract.md C1-C7

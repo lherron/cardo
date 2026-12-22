@@ -14,7 +14,7 @@ approved_source:
   contract: docs/cardo-lattice-v1.md
   normative_sections: "0-34 and 36-38"
   submission: EN-55740
-  repository_revision_reviewed: ff2025c
+  repository_revision_reviewed: 48daaea
 
 previous_approval:
   draft: r2
@@ -22,10 +22,10 @@ previous_approval:
   destination: docs/cardo-lattice-v1.md
   normative_sections: "0-15"
   submission: EN-54047
-  repository_revision_reviewed: 89b0322ae30bd98dc35c48b24366c2c6eb8fff08
+  repository_revision_reviewed: 8316b349ca2b9fabfaa85ee640c98c0d62c559a4
 
 scope: >-
-  Approves the canonical r30 lattice v1 design at ff2025c, as amended by
+  Approves the canonical r30 lattice v1 design at 48daaea, as amended by
   the Python operation schema declaration, no-edit batch, provider directory
   origin, unfenced Rust call registry snapshot, derived consumer boundary
   and routed owner composition approvals, write-failure effects and neutral
@@ -42,7 +42,7 @@ scope: >-
   the exception in section 3.7 place own-directory packages in the product's
   shipped environment, on Lance's 2026-11-16 ruling.
   Section 36 and its amendments to sections 3.1, 3.4, 9.2 and 10 add protocol 3.1 openings;
-  protocol 3.0 remains frozen at protocol-3.0 (c363992). It supersedes
+  protocol 3.0 remains frozen at protocol-3.0 (9c7755e). It supersedes
   earlier lattice approval boundaries where the submitted revisions change
   them, including Lance's decisions carried in r6-r10. Those revisions had
   no separate Daedalus approval; the complete r26 proposal received it. Earlier
@@ -61,7 +61,7 @@ amendments:
     draft: r2
     source: wrkq task T-16421 specification
     task_specification_etag: 6
-    repository_revision_reviewed: 72db938
+    repository_revision_reviewed: acc49fa
     normative_sections: "Windows application of lattice sections 4 and 9.1 and core-semantics section 8.1"
     scope: >-
       Approves the W1 kernel host on x86_64-pc-windows-msvc for one user on
@@ -113,7 +113,7 @@ amendments:
     draft: r3
     source: wrkq task T-16211 specification
     task_specification_etag: 5
-    repository_revision_reviewed: 158e92d5970ff05d5461d1f4a1996be059219100
+    repository_revision_reviewed: 4baaf90a0a42ea38d395a70cb445b4f0f155b2da
     normative_sections: "3.1 and 5.1–5.2 as amended by r3"
     scope: >-
       Adopt Foundry CLI conformance v1 for Cardo's developer CLI. The
@@ -166,7 +166,7 @@ amendments:
     submission: EN-83359
     source: wrkq task T-16151 specification
     task_specification_etag: 6
-    repository_revision_reviewed: 23086af0092dd820e8029d623240b3182551feb8
+    repository_revision_reviewed: 998861732096cd6c0e8f06d4cac460943dee3f10
     normative_sections: "4, 5.2, 9.1 and 10 as amended by the submitted specification"
     scope: >-
       Default socket fallback for long roots, stdin-owned launch, discovery of
@@ -223,7 +223,7 @@ amendments:
     draft: r2
     source: wrkq task T-15960 specification
     task_specification_etag: 4
-    repository_revision_reviewed: bf055dfbeed526d0ebc72931c261869df4bfd95a
+    repository_revision_reviewed: 2401cb72eb976a91c01a9d95b25be5e1566606ad
     normative_sections: "3.8, 3.14 and 9.6 as amended by r2"
     scope: >-
       Opt-in ordered watched roots for the shared module host, with one
@@ -269,8 +269,8 @@ amendments:
         - EN-79500
         - EN-79505
         - "crates/cardo-app/src/dir/manifest.rs:568–585 and dir/environment.rs:81–107,133–173"
-        - "crates/cardo-app/src/dir/lifecycle.rs:266–320 and dir/reload.rs:464–574 at c982268"
-        - "crates/cardo-app/src/dir/reload.rs:243–342 and dir/watch.rs:221–244 at c982268"
+        - "crates/cardo-app/src/dir/lifecycle.rs:266–320 and dir/reload.rs:464–574 at a492677"
+        - "crates/cardo-app/src/dir/reload.rs:243–342 and dir/watch.rs:221–244 at a492677"
         - "crates/cardo-runtime/src/core_adapter/dispatch.rs:165–211"
 
   - id: module-watch-interval
@@ -281,7 +281,7 @@ amendments:
     task_slug: module-watch-interval
     submission: EN-79499
     source: wrkq room mail EN-79499
-    repository_revision_reviewed: c982268b6644ab31afb80c31ad74e7e152dd823e
+    repository_revision_reviewed: a49267710ee9a6bc227b993488f79f51d9349224
     normative_sections: "9.6 as amended by EN-79499"
     scope: >-
       Enable a per-host interval for automatic reconciliation in the shared
@@ -322,7 +322,7 @@ amendments:
     draft: r2
     source: wrkq task T-14738 specification
     task_specification_etag: 4
-    repository_revision_reviewed: 863269ab5fbea4e948fc13a622ec2de4b233fc22
+    repository_revision_reviewed: cb06340292c1ad3174426d1cda169a327ffb8717
     normative_sections: "0, 0.1, 3.6, 4, 5.2–5.5, 6.4, 9.1, 12 and 15 as amended by r2"
     scope: >-
       Each product owns its command line, per Lance's 2026-11-26 ruling.
@@ -386,7 +386,7 @@ amendments:
     source: T-14134/spec.md
     task_specification_etag: 12
     draft: r4
-    repository_revision_reviewed: 46bd340a76d5faa8cbd243717395d13144b1159f
+    repository_revision_reviewed: bf36f96c3b7f59f6fd6ae6f8e818388e4dacd662
     normative_sections: "2–8 and 11"
     scope: >-
       One module host serves App and kernels that compose their own adapter.
@@ -437,7 +437,7 @@ amendments:
         - EN-59245
         - "crates/cardo-app/src/kernel/composition.rs:630–634,803–870"
         - "crates/cardo-runtime/src/service/mod.rs:981–1002,1724–1728"
-        - "crates/cardo-runtime/src/wire3/mod.rs:527–565,621–650,1233–1255 at 46bd340"
+        - "crates/cardo-runtime/src/wire3/mod.rs:527–565,621–650,1233–1255 at bf36f96"
         - "crates/cardo-app/src/dir/programs.rs:14–48"
         - "conformance/caller_context.py:34–41,80–99"
   - id: owner-history-readback-r1
@@ -450,7 +450,7 @@ amendments:
     authority: EN-57398, mable for Lance
     source: T-13700/spec.md
     draft: revision 1
-    repository_revision_reviewed: 0e4644ff6f482303f7eda28684d8ec9da6593015
+    repository_revision_reviewed: e54d8a1e63f4377a20b64c9127455e2899670678
     normative_sections: Entire revision 1
     scope: >-
       Protocol 3.7 adds optional history with nonnegative undo_depth and
@@ -515,7 +515,7 @@ amendments:
     authority: EN-57242, mable for Lance
     source: T-13698/spec.md
     draft: revision 2
-    repository_revision_reviewed: 09f2400da675de9683a85f7cbdebc5c272e7ccec
+    repository_revision_reviewed: 658863baaf48313993c303490d4fd144e56ac3cf
     normative_sections: Entire revision 2
     scope: >-
       Protocol 3.6 permits an optional existing whole-graph request fence on
@@ -557,7 +557,7 @@ amendments:
       release: >-
         Mable primary independently grades the four installed rows under
         EN-57246. Tag protocol-3.6 at the graded revision and release the Arris
-        binding only after PASS. Protocol-3.5 remains at 09f2400.
+        binding only after PASS. Protocol-3.5 remains at 658863b.
     law_disposition: >-
       Amends cardo.lattice-v1 save admission and the wire v3 built-in save
       exception in sections 4, 5 and 8. Preserves explicit-save-lifecycle-r1,
@@ -586,7 +586,7 @@ amendments:
     authority: EN-57176, mable for Lance
     source: T-13695/spec.md
     draft: revision 2, copy amendment only
-    repository_revision_reviewed: 5d0b4ff
+    repository_revision_reviewed: 3ed2b16
     normative_sections: Section 2 Copy amendment and acceptance row 7
     scope: >-
       Adds optional copy:boolean to existing graph.save and native document.save
@@ -652,7 +652,7 @@ amendments:
         - "crates/cardo-runtime/src/core_adapter.rs:1949-1978"
         - "crates/cardo-runtime/src/core_adapter/graph_files.rs:15-45"
         - "crates/cardo-core/src/persist.rs:86-103, 148-150, 210-258, 354-369"
-        - "docs/cardo-wire-v3.md:330-356 at 5d0b4ff"
+        - "docs/cardo-wire-v3.md:330-356 at 3ed2b16"
   - id: explicit-save-lifecycle-r1
     decision: APPROVE
     decided_by: daedalus
@@ -664,7 +664,7 @@ amendments:
     source: T-13695/spec-r1-approved.md
     submitted_source: T-13695/spec.md
     draft: revision 1
-    repository_revision_reviewed: 8d85fe582ace22df4a34dbf50e6066f895443c19
+    repository_revision_reviewed: f29b23c3e97f32ac4c8e0ae8e5c5d5e57eff71aa
     normative_sections: Entire revision 1
     scope: >-
       Completes explicit_save for all graphs and public clients through existing
@@ -816,7 +816,7 @@ amendments:
     authority: EN-56714, mable for Lance
     source: T-13680/spec.md
     draft: revision 1
-    repository_revision_reviewed: e5f3c597de77b17f8b80813fb8c20a0f63f22ba9
+    repository_revision_reviewed: 2ebd09528c9f27af058dc1a9ec4a943ba7382d34
     normative_sections: Entire revision 1
     scope: >-
       Adds optional MapSchema.nullable_values and its integrated declaration,
@@ -862,7 +862,7 @@ amendments:
       - >-
         Advertise protocol 3.4 consistently under the additive-minor law.
         Existing 3.3 requests/declarations retain behavior; older kernels may
-        refuse the new field. Immutable protocol-3.3 remains f2ecc35. A new
+        refuse the new field. Immutable protocol-3.3 remains 9dcb1a8. A new
         protocol-3.4 tag follows independent installed grading, with the exact
         graded revision supplied to Arris. No old tag moves, lattice switch
         or protocol 2 retirement follows.
@@ -914,7 +914,7 @@ amendments:
         - >-
           FREQUENCY (observed predecessor): one output_schema failure in the
           one retained T-13666/installed-head/replacement-parity.json run
-          inspected, at f2ecc35; the embedded-image case follows five
+          inspected, at 9dcb1a8; the embedded-image case follows five
           completed cases. This establishes the grammar gap, not acceptance
           of the unimplemented nullable map amendment.
   - id: inline-native-initialization-r2
@@ -927,7 +927,7 @@ amendments:
     authority: EN-56557 and EN-56571, mable for Lance
     source: T-13679/spec.md
     draft: revision 2
-    repository_revision_reviewed: 261d638efe38a57943536ed340b5d2d97098ac6c
+    repository_revision_reviewed: 4089e0fb7f1495b9f9c5b2378bba6704028b4cd2
     normative_sections: Entire revision 2
     scope: >-
       Adds optional graph.open.initial in protocol 3.3, removes GraphSpec.initial
@@ -1040,7 +1040,7 @@ amendments:
     submission: EN-56477
     authority: EN-56469, mable for Lance, clarifying EN-56238
     source: T-13667/spec.md
-    repository_revision_reviewed: b3c72a6987b7ae2c1ab6c24da97119310229f783
+    repository_revision_reviewed: 89845781aeff0457bc66f1cc7efde5995bf1bf10
     normative_sections: "Shared activation and immutable process context, invariant/candidate preflight distinction"
     scope: >-
       Clarifies integrated revision 4's global preflight rule without changing
@@ -1101,7 +1101,7 @@ amendments:
     submission: EN-56415
     draft: discovery-default-compat r1, narrow amendment to integrated revision 4
     source: T-13667/discovery-default-compat-r1.md
-    repository_revision_reviewed: f92857f3760b302185a32e8f7755adf5cae72e69
+    repository_revision_reviewed: bd1ed2040faa4cc559e3657ddb52408a9bca9211
     normative_sections: Entire narrow clarification
     scope: >-
       Reconciles revision 4's ownerless discovery rule with its preserved
@@ -1167,7 +1167,7 @@ amendments:
     authority: EN-56405, mable for Lance
     draft: selector-neutral r1, narrow amendment to integrated revision 4
     source: T-13667/selector-neutral-r1.md
-    repository_revision_reviewed: 94aea79e4fbfc6387fb2134200e701d10d0a9afe
+    repository_revision_reviewed: 875362a5ff4d0a755a0c1b8e7e3b466f4bac0588
     normative_sections: Entire narrow amendment
     scope: >-
       Limits the new Jobs.current selector to neutral App/Derived provider
@@ -1232,7 +1232,7 @@ amendments:
     authority: EN-56350, mable for Lance
     draft: write-failure-effects r1, narrow amendment to integrated revision 4
     source: T-13667/write-failure-effects-r1.md
-    repository_revision_reviewed: 42a9208dbb2427eaec94f94823309e2b510aa4c1
+    repository_revision_reviewed: 66f578872ec9dea3a51a105e30d09f8a1661ccc1
     normative_sections: "Normative behavior; Exactly scoped acceptance"
     scope: >-
       Amends handler failure-effect classification and existing uncertain-key
@@ -1317,8 +1317,8 @@ amendments:
     submission: EN-56319
     draft: revision 4, superseding the unruled revision 3 submission EN-56299
     source: T-13667/spec.md
-    repository_revision_reviewed: 3eb94f6b82043205cf0e8256ca533cf84c3f6b69
-    prior_approval_record: c7669fc
+    repository_revision_reviewed: 68983b95bff2696024f1a2a1f0ec41c0827dd5a7
+    prior_approval_record: 87a653b
     normative_sections: "Integrated routed-owner composition, including Named calls and unchanged base wire semantics, Explicitly unsupported on routed Apps and Additional real-process acceptance"
     scope: >-
       Approves integrated revision 4. Retains revision 2's G1-G4 and
@@ -1503,7 +1503,7 @@ amendments:
     submission: EN-56206
     draft: revision 2
     source: T-13667/spec-r2.md
-    repository_revision_reviewed: 3eb94f6b82043205cf0e8256ca533cf84c3f6b69
+    repository_revision_reviewed: 68983b95bff2696024f1a2a1f0ec41c0827dd5a7
     normative_sections: "Additive public openings; Existing process read bridge; One preparation, scheduling and submit path; Same-table observation and public publication; Concrete owner, reducer and event ordering; Current result selection; Acceptance and delivery"
     scope: >-
       Amends sections 3.3, 3.6, 9.4 and 9.5 and owner snapshot/change
@@ -1680,7 +1680,7 @@ amendments:
     submission: EN-56051
     draft: revision 1
     source: T-13665/spec.md
-    repository_revision_reviewed: 1ad39430f987741432f709cc00c30fb019030b52
+    repository_revision_reviewed: 44b16291d749d67df7aeff508c7013a9507abfe3
     normative_sections: "Public contract; Minimal implementation and bounds; Acceptance, implementation order and delivery"
     scope: >-
       Amends sections 9.2, 9.4 and 36 with the submitted Rust in-process
@@ -1773,7 +1773,7 @@ amendments:
     submission: EN-55990
     draft: revision 1
     source: T-13663/spec.md
-    repository_revision_reviewed: 99d64b3f2c0d3e7bfcea40098d66a79e52415f87
+    repository_revision_reviewed: 93ce8624970701d1a3b49fb81a1e807b8d7aaf75
     normative_sections: "Public contract; Transport and implementation bounds; Acceptance and sequence"
     scope: >-
       Amends sections 36 and 3.8 with the submitted Rust in-process
@@ -1847,7 +1847,7 @@ amendments:
         - "crates/cardo-runtime/src/core_adapter/batch.rs:277-295, 575-589"
         - >-
           FREQUENCY (observed): one late-load resource refusal in the one
-          supplied T-13660/late-provider-probe.json run at 99d64b3; the
+          supplied T-13660/late-provider-probe.json run at 93ce862; the
           default-start control succeeds and the refused late call leaves
           the graph unchanged. Window: those two routes in the supplied
           reproduction. Daedalus read the result and verified the absent
@@ -1861,7 +1861,7 @@ amendments:
     submission: EN-55922
     draft: revision 1
     source: T-13662/spec.md
-    repository_revision_reviewed: 3f8c1657937811355347600aa212783d3401eeb6
+    repository_revision_reviewed: b825eecf0b05ed6b7589ff006da8381081dfed04
     normative_sections: "Required behavior; Evidence and delivery"
     scope: >-
       Clarifies sections 3.3 and 5.7: a nonempty graph.batch with no
@@ -1919,14 +1919,14 @@ amendments:
       implementation_grade: Not assessed; no build, test, install or gate run.
       evidence:
         - EN-55922
-        - "T-13660/noedit-gap.json at e596865: direct revision 1 stays 1; queued and preview advance to 2"
+        - "T-13660/noedit-gap.json at 431ac41: direct revision 1 stays 1; queued and preview advance to 2"
         - "docs/cardo-lattice-v1.md:133, 492-511"
         - "crates/cardo-runtime/src/core_adapter/batch.rs:277-309, 492-520, 591-648, 668-735"
         - "crates/cardo-runtime/src/core_adapter.rs:283-292, 1014-1123, 1265-1349"
         - "crates/cardo-core/src/graph.rs:438-492, 1015-1042, 1064-1082, 1089-1123, 1268-1307"
         - >-
           FREQUENCY (observed): in the one supplied T-13660/noedit-gap.json
-          run at e596865, both batch routes (queued and preview commit,
+          run at 431ac41, both batch routes (queued and preview commit,
           2 of 2) create an empty revision and change saved bytes; the
           direct control (1 of 1) preserves both. Window: the three routes
           in that supplied reproduction. Daedalus read this evidence and
@@ -1941,7 +1941,7 @@ amendments:
     submission: EN-55898
     draft: revision 1
     source: T-13661/spec.md
-    repository_revision_reviewed: e596865ae534eb15822c8ff1123a639460af83de
+    repository_revision_reviewed: 431ac4158a5dbc748ed0113d7393c8e3e5c5d36b
     normative_sections: "Public API; Acceptance and delivery"
     scope: >-
       Approves the submitted amendment to section 3.3: optional inputs and
@@ -1993,7 +1993,7 @@ amendments:
       implementation_grade: Not assessed; no build, test, install or gate run.
       evidence:
         - EN-55898
-        - "T-13660/schema-gap.json at e596865: nested item prose absent and output opaque"
+        - "T-13660/schema-gap.json at 431ac41: nested item prose absent and output opaque"
         - "crates/cardo-execution/python/cardo/handlers.py:74-95, 262-296, 381-426"
         - "crates/cardo-execution/python/cardo/program.py:95-126"
         - "crates/cardo-core/src/schema.rs:99-131, 202-216, 737-782"
@@ -2009,7 +2009,7 @@ amendments:
     submission: EN-55740
     draft: r30
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: ff2025c
+    repository_revision_reviewed: 48daaea
     normative_sections: "10 protocol 3.2 bullet and 38"
     scope: >-
       Approves one optional request-envelope member, target, in protocol
@@ -2047,7 +2047,7 @@ amendments:
       excluding base operations from declared-input reinterpretation and
       the older-kernel refusal. No separate accepted-risk record is created.
     acceptance:
-      source: "docs/cardo-lattice-v1.md section 38 at ff2025c"
+      source: "docs/cardo-lattice-v1.md section 38 at 48daaea"
       gates: >-
         Two requester-run installed-build scripts retained under T-13654:
         a string target reaches a directory handler through direct wire,
@@ -2066,7 +2066,7 @@ amendments:
         - EN-55735
         - EN-55738
         - EN-55740
-        - "docs/cardo-lattice-v1.md:715, 1110-1138 at ff2025c"
+        - "docs/cardo-lattice-v1.md:715, 1110-1138 at 48daaea"
         - "crates/cardo-runtime/src/core_adapter/discovery.rs:491, 601-606, 1038-1045"
         - "crates/cardo-runtime/src/wire3/names.rs:208-212, 827-838, 879-898"
         - "crates/cardo-runtime/src/wire3/mod.rs:360-394, 618-642"
@@ -2076,7 +2076,7 @@ amendments:
         - "crates/cardo-execution/python/cardo/live.py:167-186, 210-215"
         - >-
           FREQUENCY (observed): in the two supplied T-13610 reproduction
-          logs at cardo 640cb12, 8 of 8 direct attempts (two operations,
+          logs at cardo 997d6bf, 8 of 8 direct attempts (two operations,
           four routes each) and 4 of 4 batch attempts (two operations,
           dry-run and commit each) refused the target-input path. This
           is supplied pre-change evidence, not a gate run by Daedalus.
@@ -2089,7 +2089,7 @@ amendments:
     submission: EN-55722
     draft: r28
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: f020ea1
+    repository_revision_reviewed: 1147067
     normative_sections: "3.7 exception and 37"
     scope: >-
       Approves the own-directory exception to directory-owned environments,
@@ -2132,7 +2132,7 @@ amendments:
       ownership, atomic registry publication and generation fencing. No wire
       amendment or separate accepted-risk record is created.
     acceptance:
-      source: "docs/cardo-lattice-v1.md section 37 at f020ea1"
+      source: "docs/cardo-lattice-v1.md section 37 at 1147067"
       gates: >-
         Two requester-run installed-build scripts retained under T-13651:
         two own directories import shipped packages on a fresh root without
@@ -2149,7 +2149,7 @@ amendments:
       evidence:
         - EN-55722
         - "T-13651 comment C-37812: Lance's Share ruling"
-        - "docs/cardo-lattice-v1.md:221, 1081-1107 at f020ea1"
+        - "docs/cardo-lattice-v1.md:221, 1081-1107 at 1147067"
         - "crates/cardo-app/src/environment.rs:74-100"
         - "crates/cardo-app/src/dir.rs:269-282, 413-448, 586-603"
         - "crates/cardo-app/src/dir/reload.rs:338-349"
@@ -2168,7 +2168,7 @@ amendments:
     submission: EN-55418
     draft: r27
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: c82c812
+    repository_revision_reviewed: be00339
     normative_sections: "3.1, 3.4, 9.2, 10 and 36"
     scope: >-
       Approves the three additive protocol 3.1 openings: an app's own
@@ -2222,7 +2222,7 @@ amendments:
       remains for apps and directories not using these openings. No separate
       accepted-risk record or implementation grade is created.
     acceptance:
-      source: "docs/cardo-lattice-v1.md section 36.4 at c82c812"
+      source: "docs/cardo-lattice-v1.md section 36.4 at be00339"
       gates: >-
         Four requester-run installed-build scripts retained under T-13611:
         own-directory runtime load, stable saved provider and byte-identical
@@ -2238,7 +2238,7 @@ amendments:
       gates_run: []
       implementation_grade: Not assessed; no build, test, install or gate run.
       evidence:
-        - "docs/cardo-lattice-v1.md:1001-1069 at c82c812"
+        - "docs/cardo-lattice-v1.md:1001-1069 at be00339"
         - "crates/cardo-core/src/graph_data.rs:1215-1222"
         - "crates/cardo-core/src/registry.rs:905-927, 1379-1440, 1513-1540"
         - "crates/cardo-core/src/graph.rs:884-918, 1011-1067, 1100-1131"
@@ -2261,7 +2261,7 @@ amendments:
     submission: EN-54868
     draft: r26, revised after rejections EN-54843 and EN-54866
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: 0dbad23
+    repository_revision_reviewed: ceaef50
     normative_sections: "5.7, 13 and 32-34"
     scope: >-
       Approves graph.batch dry_run and client-carried call-list replay,
@@ -2316,7 +2316,7 @@ amendments:
       and the prohibition on transactions held across wire requests.
       No separate accepted risk or implementation grade is created.
     acceptance:
-      source: "docs/cardo-lattice-v1.md section 32 at 0dbad23"
+      source: "docs/cardo-lattice-v1.md section 32 at ceaef50"
       gates: >-
         The six submitted gates cover preview/commit parity and no
         publication, refusal parity, cached/replayed non-timeout parity,
@@ -2333,7 +2333,7 @@ amendments:
         - EN-54858
         - EN-54866
         - EN-54868
-        - "docs/cardo-lattice-v1.md at 86af5af, 513d92f and 0dbad23"
+        - "docs/cardo-lattice-v1.md at 5bb9e5e, c0cd001 and ceaef50"
         - "crates/cardo-core/src/graph_data.rs:240-248, 278-300, 690-697, 778"
         - "crates/cardo-core/src/graph.rs:919-1050"
         - "crates/cardo-runtime/src/core_adapter.rs:1608-1629"
@@ -2346,7 +2346,7 @@ amendments:
     submission: EN-54528
     draft: r22
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: bc159f4
+    repository_revision_reviewed: 70128a5
     normative_sections: "3.3, 9.1, 9.2 and 30"
     scope: >-
       Approves handler caller context, the host Caller opening, and the
@@ -2381,7 +2381,7 @@ amendments:
       implementation_grade: Not assessed; no build, test, install or gate run.
       evidence:
         - EN-54528
-        - "docs/cardo-lattice-v1.md at bc159f4"
+        - "docs/cardo-lattice-v1.md at 70128a5"
         - "docs/cardo-wire-v3.md:62-71, 545"
         - "crates/cardo-runtime/src/wire3/mod.rs:350-420, 643-653"
         - "crates/cardo-runtime/src/wire.rs:1760-1770, 1840-1846"
@@ -2399,7 +2399,7 @@ amendments:
     submission: EN-54257
     draft: r21
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: 0561bed
+    repository_revision_reviewed: 3d171f6
     normative_sections: "9.2, 9.5 and 29"
     scope: >-
       Approves the Writes at current opening for single-owner and routed
@@ -2433,7 +2433,7 @@ amendments:
       implementation_grade: Not assessed; no build, test, install or gate run.
       evidence:
         - EN-54257
-        - "docs/cardo-lattice-v1.md at 0561bed"
+        - "docs/cardo-lattice-v1.md at 3d171f6"
         - "docs/cardo-wire-v3.md:241-253"
         - "crates/cardo-app/src/kernel.rs:1135-1140"
         - "crates/cardo-runtime/src/wire.rs:525-541, 1806-1821, 1873-1889"
@@ -2451,7 +2451,7 @@ amendments:
     submission: EN-54204
     draft: r20, revised after rejection EN-54203
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: 210b708
+    repository_revision_reviewed: 33c6f35
     normative_sections: "9.2, 9.5, removal of the 13.1 Executor gap, and 27-28"
     scope: >-
       Approves the Derived work opening and per-owner EvaluationService
@@ -2519,7 +2519,7 @@ amendments:
         - EN-54202
         - EN-54203
         - EN-54204
-        - "docs/cardo-lattice-v1.md at 18beb44 and 210b708"
+        - "docs/cardo-lattice-v1.md at 985c0f7 and 33c6f35"
         - "crates/cardo-execution/src/job.rs:24-66, 525-545"
         - "crates/cardo-execution/src/service.rs:251-264, 398-477, 673-719"
         - "crates/cardo-core/src/lib.rs:35-39"
@@ -2535,7 +2535,7 @@ amendments:
     submission: EN-54190
     draft: r18, revised after rejections EN-54179 and EN-54189
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: 18929b8
+    repository_revision_reviewed: bb33f54
     normative_sections: "3.10, 9.1-9.4, 11, 13.1 and revision summaries 24-26"
     scope: >-
       Approves the bypass-study openings and composition changes from r16,
@@ -2611,7 +2611,7 @@ amendments:
         - EN-54181
         - EN-54189
         - EN-54190
-        - "docs/cardo-lattice-v1.md at 830dc6d, ecf8dd1 and 18929b8"
+        - "docs/cardo-lattice-v1.md at f4bed82, 9a5facb and bb33f54"
         - "T-13564/bypass-reasons.md"
         - "crates/cardo-runtime/src/operation.rs:11-14"
         - "crates/cardo-runtime/src/core_adapter.rs:95, 1295-1318"
@@ -2626,7 +2626,7 @@ amendments:
     submission: EN-54112
     draft: r15, revised after rejection EN-54110
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: 40fa1fd
+    repository_revision_reviewed: 6d2e698
     normative_sections: "0-23, including r14 changes listed in 22 and r15 corrections in 23"
     scope: >-
       Approves r14's directory-owned Python runtime, unload and reload
@@ -2698,7 +2698,7 @@ amendments:
         - EN-54104
         - EN-54110
         - EN-54112
-        - "docs/cardo-lattice-v1.md at be85523 and 40fa1fd"
+        - "docs/cardo-lattice-v1.md at bed61d2 and 6d2e698"
         - "docs/cardo-ingest-v1.md:121-127"
         - architecture/contracts/cardo-projections-v1.yaml
         - "crates/cardo-runtime/src/core_adapter/ingest.rs:969-983"
@@ -2712,7 +2712,7 @@ amendments:
     submission: EN-54093
     draft: r13, revised after rejection EN-54092
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: 1281508
+    repository_revision_reviewed: e58ee06
     normative_sections: "3.3, 3.6, 3.10-3.12, 7 and corresponding 5.2/13/14/15/20/21 changes"
     scope: >-
       Adds isolated long operations, reload draining, directory ledgers,
@@ -2783,7 +2783,7 @@ amendments:
         - EN-54091
         - EN-54092
         - EN-54093
-        - "docs/cardo-lattice-v1.md at b43b9e5 and 1281508"
+        - "docs/cardo-lattice-v1.md at c4bf589 and e58ee06"
         - "crates/cardo-execution/python/cardo/program.py:69-88"
         - "crates/cardo-execution/python/cardo/worker.py:130-139"
         - "crates/cardo-runtime/src/keys.rs:49-76, 92-107"
@@ -2799,7 +2799,7 @@ amendments:
     submission: EN-54089
     draft: r11, revised after rejection EN-54088
     source: docs/cardo-lattice-v1.md
-    repository_revision_reviewed: 4fa0908
+    repository_revision_reviewed: 20ea78a
     normative_sections: "0-19"
     scope: >-
       Approves the canonical proposal after the three r10 flaws are resolved.
@@ -2840,7 +2840,7 @@ amendments:
         - EN-54086
         - EN-54088
         - EN-54089
-        - "docs/cardo-lattice-v1.md at 92705ff and 4fa0908"
+        - "docs/cardo-lattice-v1.md at 5015938 and 20ea78a"
         - "crates/cardo-core/src/registry.rs:643-652"
         - "crates/cardo-core/src/graph_data.rs:263-274, 1143-1150"
         - "crates/cardo-core/src/graph.rs:527-535, 914-930"
@@ -2855,7 +2855,7 @@ amendments:
     draft: r5, revised after EN-54061
     source: T-13535/cardo-lattice-v1.md
     normative_sections: "5.5 and the corresponding section 5.3 revision"
-    repository_revision_reviewed: f76a347
+    repository_revision_reviewed: 8e11603
     scope: >-
       Adds declaration-generated app command surfaces, file forms and
       installed-app launch records. The approved r2/r3/r4 boundaries remain
@@ -2924,10 +2924,10 @@ amendments:
     draft: r4
     source: T-13535/cardo-lattice-v1.md
     normative_sections: "9, 9.1-9.4 and the submitted terminology/call-site changes"
-    repository_revision_reviewed: 9bcb6f9
+    repository_revision_reviewed: 0706efa
     scope: >-
       Replaces the r2 kernel builder with cardo-app's lifecycle-owning App,
-      following Lance's decision recorded in docs/decisions.md at 9bcb6f9.
+      following Lance's decision recorded in docs/decisions.md at 0706efa.
       Products retain their own binaries, processes and in-process state.
       Existing r2 and r3 boundaries remain except as explicitly amended here.
     boundaries:
@@ -2986,7 +2986,7 @@ amendments:
       implementation_grade: Not assessed; no build, test, install or gate run.
       evidence:
         - EN-54057
-        - docs/decisions.md at 9bcb6f9
+        - docs/decisions.md at 0706efa
         - architecture/contracts/cardo-subscriptions-v1.yaml
         - "crates/cardo-runtime/src/service/contracts.rs:385-391"
         - "crates/cardo-store/src/migrate.rs:1-19, 173-190"
@@ -3004,7 +3004,7 @@ amendments:
     draft: r3, revised after EN-54054
     source: T-13535/cardo-lattice-v1.md
     normative_sections: "3.6; section 4 state/failure fields and offline status exception"
-    repository_revision_reviewed: d7a05774f68d746f7e68ca21500fafd3d130a019
+    repository_revision_reviewed: a8595f93f7ce7c146640e3d281cd201fa9c16716
     scope: >-
       Adds the common hot/warm/cold reload contract for declared and embedded
       kernels. Other r2 boundaries remain in force. This amendment does not
@@ -3390,7 +3390,7 @@ law_disposition:
     exclusions are retained. No additional accepted-risk record is created.
 
 acceptance:
-  source: "docs/cardo-lattice-v1.md section 12 at 40fa1fd"
+  source: "docs/cardo-lattice-v1.md section 12 at 6d2e698"
   claims:
     - Interoperate across one minor version and refuse a major mismatch.
     - >-
@@ -3433,24 +3433,24 @@ verification:
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
     - EN-55740
-    - "docs/cardo-lattice-v1.md section 38 and section 10 protocol 3.2 bullet at ff2025c"
+    - "docs/cardo-lattice-v1.md section 38 and section 10 protocol 3.2 bullet at 48daaea"
     - "r30 amendment verification above records its source evidence and r29 F1 resolution"
     - EN-55722
-    - "docs/cardo-lattice-v1.md section 37 and section 3.7 exception at f020ea1"
+    - "docs/cardo-lattice-v1.md section 37 and section 3.7 exception at 1147067"
     - "r28 amendment verification above records its source evidence and ruling provenance"
     - EN-55418
-    - "docs/cardo-lattice-v1.md section 36 at c82c812"
+    - "docs/cardo-lattice-v1.md section 36 at be00339"
     - "r27 amendment verification above records its source evidence and product provenance"
     - EN-54843
     - EN-54866
     - EN-54868
-    - "docs/cardo-lattice-v1.md at 86af5af, 513d92f and 0dbad23"
+    - "docs/cardo-lattice-v1.md at 5bb9e5e, c0cd001 and ceaef50"
     - "crates/cardo-core/src/graph_data.rs:240-248, 278-300, 690-697, 778"
     - "crates/cardo-core/src/graph.rs:919-1050"
     - "crates/cardo-runtime/src/core_adapter.rs:1608-1629"
     - "crates/cardo-runtime/src/core_adapter/batch.rs:185-193, 313-319, 410-423"
     - EN-54528
-    - "docs/cardo-lattice-v1.md at bc159f4"
+    - "docs/cardo-lattice-v1.md at 70128a5"
     - "docs/cardo-wire-v3.md:62-71, 545"
     - "crates/cardo-runtime/src/wire3/mod.rs:350-420, 643-653"
     - "crates/cardo-runtime/src/wire.rs:1760-1770, 1840-1846"
@@ -3461,7 +3461,7 @@ verification:
     - "crates/cardo-app/src/kernel.rs:397-405"
     - "crates/cardo-app/src/record.rs:68-87"
     - EN-54257
-    - "docs/cardo-lattice-v1.md at 0561bed"
+    - "docs/cardo-lattice-v1.md at 3d171f6"
     - "docs/cardo-wire-v3.md:241-253"
     - "crates/cardo-app/src/kernel.rs:1135-1140"
     - "crates/cardo-runtime/src/wire.rs:525-541, 1806-1821, 1873-1889"
@@ -3472,7 +3472,7 @@ verification:
     - "../arris/kernel-prototype/crates/arris-kernel-product/src/session/evaluation/image_resources.rs:199-220"
     - EN-54203
     - EN-54204
-    - "docs/cardo-lattice-v1.md at 210b708"
+    - "docs/cardo-lattice-v1.md at 33c6f35"
     - "crates/cardo-execution/src/job.rs:24-66, 525-545"
     - "crates/cardo-execution/src/service.rs:251-264, 398-477, 673-719"
     - "crates/cardo-core/src/graph.rs:525-535"
@@ -3480,27 +3480,27 @@ verification:
     - EN-54179
     - EN-54189
     - EN-54190
-    - "docs/cardo-lattice-v1.md at 18929b8"
+    - "docs/cardo-lattice-v1.md at bb33f54"
     - "T-13564/bypass-reasons.md"
     - "crates/cardo-runtime/src/keys.rs:66-75, 92-107"
     - "crates/cardo-store/src/idempotency.rs:109-142, 192-212"
     - EN-54110
     - EN-54112
-    - "docs/cardo-lattice-v1.md at 40fa1fd"
+    - "docs/cardo-lattice-v1.md at 6d2e698"
     - "docs/cardo-ingest-v1.md:121-127"
     - architecture/contracts/cardo-projections-v1.yaml
     - "crates/cardo-runtime/src/core_adapter/ingest.rs:969-983"
     - "crates/cardo-core/src/persist.rs:88-99"
     - EN-54092
     - EN-54093
-    - "docs/cardo-lattice-v1.md at 1281508"
+    - "docs/cardo-lattice-v1.md at e58ee06"
     - "crates/cardo-execution/python/cardo/program.py:69-88"
     - "crates/cardo-execution/python/cardo/worker.py:130-139"
     - "crates/cardo-runtime/src/keys.rs:49-76, 92-107"
     - "crates/cardo-runtime/src/wire.rs:1847-1852"
     - EN-54088
     - EN-54089
-    - "docs/cardo-lattice-v1.md at 4fa0908"
+    - "docs/cardo-lattice-v1.md at 20ea78a"
     - "crates/cardo-core/src/registry.rs:643-652"
     - "crates/cardo-core/src/graph_data.rs:263-274, 1143-1150"
     - "crates/cardo-core/src/graph.rs:527-535, 914-930"

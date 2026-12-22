@@ -10,7 +10,7 @@ task: T-13531
 task_slug: docs-as-built-amendments
 
 approved_source:
-  revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   draft: as-built amendment 2026-11-15
   contract: docs/cardo-wire-v2.md
   normative_sections: "3.6, amending 3.1-3.2 and discovery ring"
@@ -71,7 +71,7 @@ limitations:
     former shared-ring behavior. Isolation is not promised for such traffic.
 
 required_tests:
-  source: docs/cardo-wire-v2.md section 3.6 at 6af132f
+  source: docs/cardo-wire-v2.md section 3.6 at a4e4ccd
   isolation: >-
     At ring_events 4, commands addressed to B capture both document lines
     and settlements without invalidating an A-filtered resume; an
@@ -93,7 +93,7 @@ review_disposition:
 
 verification:
   method: Source, contract, submitted diff and recorded-evidence reading.
-  source_revision: 986c398267ead6cc3b8ee116a82d61d66b8f34b2
+  source_revision: a109d5b5426d918283ef3060f0712a70943b6f8f
   gates_run: []
   implementation_grade: Not assessed; no build, test, install or gate run.
   evidence:
@@ -121,7 +121,7 @@ as_built_review:
     task: T-11421
     task_slug: s8-per-document-ring-quota
     approved_source:
-      revision: 6af132f276cfa410bc03a742f2d76a46a902ec30
+      revision: a4e4ccd0ad150728ce61358d804403763b3f88f9
       draft: r3
       contract: docs/cardo-wire-v2.md
       normative_sections: "3.6, amending 3.1-3.2 and discovery's ring declaration"
@@ -131,7 +131,7 @@ as_built_review:
       gates_run: []
       implementation_grade: Not assessed by this ruling.
       evidence:
-        - docs/cardo-wire-v2.md section 3 at 6af132f
+        - docs/cardo-wire-v2.md section 3 at a4e4ccd
         - docs/cardo-wire-v1.md section 9
         - architecture/contracts/cardo-ecosystem-v1.yaml
         - architecture/contracts/cardo-subscriptions-v1.yaml

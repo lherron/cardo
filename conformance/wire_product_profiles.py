@@ -49,7 +49,7 @@ class GenerationFixture:
     and the registry classes switch it off and on. Mix it in ahead of
     CardoProfile (`class MyProfile(GenerationFixture, CardoProfile)`); it also
     sets the generic edit kinds and no idempotent operation. It replaces what
-    a product profile once inherited from FoundryProfile, retired at 151f93f.
+    a product profile once inherited from FoundryProfile, retired at 7f18ad8.
     """
 
     idempotent_op = None
