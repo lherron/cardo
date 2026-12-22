@@ -105,10 +105,11 @@ def _serve(program):
 
 
 def _contribute(program, module):
-    from cardo.handlers import _DECLARED, _declare, _Process, _error, Context
+    from cardo.handlers import _DECLARED, _NOT_HELD, _declare, _Process, _error, Context
     directory = program.config.get('directory')
     base = program.config.get('dir') or os.path.dirname(module.__file__)
     process = _Process()
+    process.registry = _NOT_HELD
     declarations, violations = [], []
     for entry in _DECLARED:
         # Programs use the same signature and Graph/proposal contract as

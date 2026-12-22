@@ -177,7 +177,7 @@ class Graph:
     not, refuses the call `stale_read` (lattice §3.3)."""
 
     def __init__(self, snapshot, registry=None):
-        self.registry = registry if registry is not None else _freeze({"generation":0,"providers":{}})
+        self._registry = registry if registry is not None else _freeze({"generation":0,"providers":{}})
         fence = snapshot["fence"]
         self.name = fence["document_id"]
         self.session = fence["session"]
@@ -188,6 +188,10 @@ class Graph:
         self._reads = {}
         self._scans = set()
         self._scan_all = False
+
+    @property
+    def registry(self):
+        return _held(self._registry)
 
     def _read(self, wire):
         self._reads[wire["id"]] = {"kind": "node", "id": wire["id"],
@@ -658,6 +662,17 @@ def _freeze(value):
     return value
 
 
+# In place of a registry, in a process that is not sent one.
+_NOT_HELD = object()
+
+
+def _held(registry):
+    if registry is _NOT_HELD:
+        raise Refusal("handler_contract", "a program's process holds no registry snapshot",
+                      'read it through the kernel: take ctx and call ctx.app.call("registry.discover", {})')
+    return registry
+
+
 def _registry_json_default(value):
     # MappingProxyType supplies the read-only API but JSON's encoder handles
     # only dicts. Preserve its usual checks, including circular references.
@@ -871,6 +886,14 @@ class Context:
             self.app = client
             return client
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    @property
+    def registry(self):
+        return _held(self._registry)
+
+    @registry.setter
+    def registry(self, value):
+        self._registry = value
 
     def close(self):
         client = self.__dict__.pop("app", None)

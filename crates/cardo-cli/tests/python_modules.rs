@@ -215,3 +215,60 @@ fn an_install_after_a_move_succeeds() {
     let checked = scratch.cardo(&["check", "new"]);
     assert_eq!(checked["ok"], true, "{checked}");
 }
+
+/// A program's process holds no registry snapshot. Reading one there says
+/// so, and the way the refusal names works (programs v1 §4.5).
+#[test]
+fn a_program_reads_the_registry_through_the_kernel() {
+    let mut scratch = Scratch::new("progreg");
+    scratch.write(
+        "notes/module.json",
+        json!({"name": "notes", "graphs": [{"graph": "notes"}], "metadata": {"limit": 7}}),
+    );
+    scratch.write(
+        "notes/programs/reader.py",
+        r#"from cardo import operation, Graph
+
+@operation("notes.direct", graph=None, effect="read")
+def direct(ctx) -> dict:
+    """Read the registry from the context."""
+    return {"generation": ctx.registry["generation"]}
+
+@operation("notes.from_graph", effect="read")
+def from_graph(graph: Graph) -> dict:
+    """Read the registry from the graph."""
+    return {"generation": graph.registry["generation"]}
+
+@operation("notes.through", graph=None, effect="read")
+def through(ctx) -> dict:
+    """Read the registry through the kernel."""
+    found = ctx.app.call("registry.discover", {})
+    provider = next(p for p in found["providers"] if p["name"] == "notes")
+    return {"generation": found["generation"], "limit": provider["metadata"]["limit"]}
+
+def main(program):
+    while True:
+        program.wait(60)
+"#,
+    );
+    scratch.serve("notes");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let through = loop {
+        let answer = scratch.cardo(&["notes", "op", "notes.through", "{}"]);
+        let starting = matches!(
+            answer["error"]["code"].as_str(),
+            Some("program_unavailable" | "unknown_declaration")
+        );
+        if !starting || std::time::Instant::now() > deadline {
+            break answer;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(through.to_string().contains(r#""limit":7"#), "{through}");
+    for operation in ["notes.direct", "notes.from_graph"] {
+        let answer = scratch.cardo(&["notes", "op", operation, "{}"]);
+        let error = &answer["error"];
+        assert_eq!(error["code"], "handler_contract", "{operation}: {answer}");
+        assert!(error.to_string().contains("registry.discover"), "{answer}");
+    }
+}
