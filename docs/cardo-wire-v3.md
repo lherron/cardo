@@ -25,6 +25,64 @@ The current minor is **3.12**. Additive members by minor (unknown optional respo
 
 Own-module identity, shipped requirements, immutable module-root origins for Rust handlers, maintained derivation and owner construction are loader/Rust openings, not additional wire members. See lattice §3.7.1, §3.13, §3.14 and §9.
 
+## A worked exchange
+
+This exchange is real output from the reference host. Build and start it from the repository root:
+
+```sh
+cargo build -p cardo-proof
+export CARDO_PROOF_PYTHON="$(command -v python3)"
+export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
+target/debug/cardo-proof serve --socket /tmp/cardo.sock
+```
+
+Then connect to `/tmp/cardo.sock` and send one JSON object per line. `printf '{"id":1,"op":"owner.list"}\n' | nc -U /tmp/cardo.sock` sends one. Below, `>` marks a line the client sends and `<` the line the kernel answers. The markers are not on the wire.
+
+**Discover.** The client asks which owners the kernel serves, then reads the declaration of one node type. `registry.discover` with no arguments answers the whole catalogue (§4).
+
+```text
+> {"id": 1, "op": "owner.list"}
+< {"id":1,"ok":true,"result":{"default":"proof","owners":[{"name":"proof","started":true}]}}
+> {"id": 2, "op": "registry.discover", "args": {"type": "metric"}}
+< {"generation":5,"id":2,"ok":true,"result":{"generation":5,"node_type":{"address_fields":[],"capabilities":[],"description":"A nonvisual metric record.","edits":"generic","family":null,"hints":{},"live_until":null,"name":"metric","natural_key":[],"observation":false,"parents":{},"payload":{"fields":{"value":{"description":"The record's value, any JSON; absent when unset.","kind":"json"}},"kind":"object"},"ports":{},"provider":"nonvisual","root":true,"schema_version":1}}}
+```
+
+`edits: "generic"` means the built-in `node.*` operations may write this type (§14).
+
+**Open a graph and read it.** The read returns rows and the fence they were read at.
+
+```text
+> {"id": 3, "op": "graph.open", "args": {"graph": "notes", "durability": {"mode": "explicit_save"}}}
+< {"generation":5,"id":3,"ok":true,"result":{"graph":"notes","kind":"whole_graph","revision":0,"session":"s-18f371adccbb0b78-130a8-0"}}
+> {"id": 4, "op": "graph.query", "args": {"graph": "notes", "type": "metric"}}
+< {"generation":5,"id":4,"ok":true,"result":{"cursor":4,"fence":{"graph":"notes","kind":"whole_graph","revision":0,"session":"s-18f371adccbb0b78-130a8-0"},"next":null,"rows":[]}}
+```
+
+**Write.** The client sends that fence back unchanged as `target.fence`. The answer carries a receipt.
+
+```text
+> {"id": 5, "op": "node.set", "target": {"fence": {"graph": "notes", "kind": "whole_graph", "revision": 0, "session": "s-18f371adccbb0b78-130a8-0"}}, "args": {"graph": "notes", "id": "m1", "type": "metric", "payload": {"value": 3}}}
+< {"generation":5,"id":5,"ok":true,"receipt":{"client_role":"runtime","created":["m1"],"deleted":[],"fence":"whole_graph","graph":"notes","kind":"commit","operation":"node.set","receipt_id":"rcp-1","redo_branch_discarded":0,"redo_depth":0,"registry_generation":5,"revision_after":1,"revision_before":0,"session":"s-18f371adccbb0b78-130a8-0","touched":[],"undo_depth":1},"result":{"client_role":"runtime","created":["m1"],"deleted":[],"fence":"whole_graph","graph":"notes","kind":"commit","operation":"node.set","receipt_id":"rcp-1","redo_branch_discarded":0,"redo_depth":0,"registry_generation":5,"revision_after":1,"revision_before":0,"session":"s-18f371adccbb0b78-130a8-0","touched":[],"undo_depth":1}}
+```
+
+A `node.*` operation's result is its receipt, so the same object appears twice.
+
+**A stale write is refused.** The graph is now at revision 1. A second write with the old fence changes nothing, and the refusal says what to do.
+
+```text
+> {"id": 6, "op": "node.set", "target": {"fence": {"graph": "notes", "kind": "whole_graph", "revision": 0, "session": "s-18f371adccbb0b78-130a8-0"}}, "args": {"graph": "notes", "id": "m1", "type": "metric", "payload": {"value": 4}}}
+< {"error":{"code":"stale_revision","details":{"violations":[{"fix":"present revision 1 from a fresh read of the graph","message":"Graph \"notes\": the fence names revision 0; the graph is at 1.","path":"target.fence.revision","rule":"stale_revision"}]},"message":"Graph \"notes\": the fence names revision 0; the graph is at 1."},"generation":5,"id":6,"ok":false}
+```
+
+**Read again.** The new fence is at revision 1, and the next write uses it.
+
+```text
+> {"id": 7, "op": "graph.query", "args": {"graph": "notes", "type": "metric"}}
+< {"generation":5,"id":7,"ok":true,"result":{"cursor":11,"fence":{"graph":"notes","kind":"whole_graph","revision":1,"session":"s-18f371adccbb0b78-130a8-0"},"next":null,"rows":[{"domain":{},"id":"m1","links":{},"payload":{"value":3},"revision":1,"type":"metric"}]}}
+> {"id": 8, "op": "session.shutdown"}
+< {"id":8,"ok":true,"result":{"detached":true}}
+```
+
 ## 0. Grading
 
 - **Targets.** `cardo` (`cardo-proof serve --routed --protocol 3`) and `cardo-ui` (the `cardo-ui` kernel, which serves protocol 3 only). Every class runs against both, and grades N/A where §0's rule says.
