@@ -156,6 +156,17 @@ pub(super) fn same_authored(current: &GraphData, saved: &GraphData) -> bool {
 }
 
 impl Backing {
+    /// The identity of the file this graph is saved in, when it has one.
+    fn file(&self) -> Option<PathBuf> {
+        match &self.mode {
+            Mode::ExplicitSave { destination, .. } => {
+                destination.as_ref().map(|d| d.identity.clone())
+            }
+            Mode::PerCommit { path } => Some(normalize(path)),
+            Mode::None => None,
+        }
+    }
+
     pub(super) fn readback(&self, graph: &GraphData) -> PersistenceReadback {
         match &self.mode {
             Mode::ExplicitSave {
@@ -241,6 +252,40 @@ where
             );
         }
         Ok((locks, managed))
+    }
+
+    /// Refuses a durability path that holds a file whose content this open
+    /// would not carry: the graph's first save there would replace it. A
+    /// `source` that is the same file carries it, and a replacement may keep
+    /// the file its graph already has (wire v3 §8). Checked under the file's
+    /// lock.
+    fn keeps_existing_file(&self, args: &OpenArgs) -> Result<(), DispatchFailure> {
+        let (Durability::PerCommit { path } | Durability::ExplicitSave { path: Some(path) }) =
+            &args.durability
+        else {
+            return Ok(());
+        };
+        let identity = normalize(path);
+        let loaded = args.source.as_deref().map(normalize) == Some(identity.clone());
+        let kept = args.replace.is_some()
+            && self
+                .backings
+                .get(&args.graph_id)
+                .is_some_and(|backing| backing.file().as_ref() == Some(&identity));
+        if loaded || kept || !identity.is_file() {
+            return Ok(());
+        }
+        let message = format!("{} already holds a file", path.display());
+        let fix = format!(
+            "send source: {} to load that file, or choose another path",
+            json!(path)
+        );
+        Err(DispatchFailure {
+            details: json!({"path": path, "violations": [violation_json(
+                "durability.path", "file_exists", &message, Some(&json!(fix)),
+            )]}),
+            ..failure("file_exists", &message)
+        })
     }
 
     /// A close's or replacement's guard, in owner order (wire v3 §8.1.3):
@@ -454,6 +499,7 @@ where
         };
         let (locks, managed) = self.lock_graph_files(&args, &held)?;
         drop(held);
+        self.keeps_existing_file(&args)?;
         let policy = args.history.unwrap_or(HistoryPolicy::Full);
         let mut migration_stage = None;
         // What a source held before migrations, as its saved baseline.

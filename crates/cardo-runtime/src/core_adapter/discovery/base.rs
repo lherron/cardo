@@ -45,6 +45,10 @@ pub(crate) const ERRORS: &[(&str, &str)] = &[
     ("document_unknown", "no open document has this id"),
     ("document_open", "a document with this id is already open"),
     (
+        "file_exists",
+        "the durability path already holds a file that this open does not load; send that file as source, or choose another path",
+    ),
+    (
         "stale_revision",
         "the fence's revision is not the document's",
     ),

@@ -5,6 +5,8 @@ mod graph_dispatch;
 mod ingest;
 #[path = "core_adapter/lanes.rs"]
 mod lanes;
+#[path = "core_adapter/open_over_file.rs"]
+mod open_over_file;
 
 use cardo_core::graph_data::Node;
 use cardo_core::schema::{BooleanSchema, ObjectSchema, Schema};

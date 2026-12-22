@@ -245,6 +245,12 @@ class FenceRequired(Refused):
     code = 'fence_required'
 
 
+class FileExists(Refused):
+    'the durability path already holds a file that this open does not load; send that file as source, or choose another path'
+
+    code = 'file_exists'
+
+
 class FormatRequired(Refused):
     'opening or saving this graph requires a format declaration; supply it'
 
@@ -833,6 +839,7 @@ ERRORS = {
     'extension_contract_violation': ExtensionContractViolation,
     'extension_validation_refused': ExtensionValidationRefused,
     'fence_required': FenceRequired,
+    'file_exists': FileExists,
     'format_required': FormatRequired,
     'format_unsupported': FormatUnsupported,
     'graph_mismatch': GraphMismatch,
