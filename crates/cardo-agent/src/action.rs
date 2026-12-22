@@ -268,9 +268,7 @@ impl HostExecutor {
         };
         record.decision = Some(decision.clone());
         match decision {
-            Decision::Refuse { refusal } => {
-                self.refuse(record, HostError::new(refusal.code, refusal.message))
-            }
+            Decision::Refuse { refusal } => self.refuse_with(record, refusal),
             Decision::Defer { reason } => {
                 record.deferred_owner = Some("host".into());
                 record.decision = Some(Decision::Defer { reason });
@@ -576,14 +574,12 @@ impl HostExecutor {
         )
     }
 
-    fn refuse(&self, mut record: ActionRecord, error: HostError) -> HostResult<ActionRecord> {
-        record.decision = Some(Decision::Refuse {
-            refusal: Refusal {
-                code: error.code,
-                message: error.message,
-                owning_task: None,
-            },
-        });
+    fn refuse(&self, record: ActionRecord, error: HostError) -> HostResult<ActionRecord> {
+        self.refuse_with(record, refusal(error.code, error.message))
+    }
+
+    fn refuse_with(&self, mut record: ActionRecord, refusal: Refusal) -> HostResult<ActionRecord> {
+        record.decision = Some(Decision::Refuse { refusal });
         self.transition(record, ActionStatus::Refused)
     }
 

@@ -706,6 +706,14 @@ pub(crate) fn require_live(
         .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))
 }
 
+pub(crate) fn refusal(code: impl Into<String>, message: impl Into<String>) -> Refusal {
+    Refusal {
+        code: code.into(),
+        message: message.into(),
+        owning_task: None,
+    }
+}
+
 pub(crate) fn fresh_action_id() -> HostResult<ActionId> {
     ActionId::parse(format!("action:{}", Uuid::new_v4().simple()))
         .map_err(|error| HostError::new("identity", error.to_string()))

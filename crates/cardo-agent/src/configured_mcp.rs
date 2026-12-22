@@ -15,7 +15,7 @@ use crate::journal::{SqliteActionStore, is_marker};
 use crate::rules;
 use crate::{
     ControlState, HostConfiguration, HostHandle, Journal, fresh_action_id, lock_journal, now_ms,
-    require_live,
+    refusal, require_live,
 };
 use cardo_agent_contracts::*;
 use serde_json::json;
@@ -473,12 +473,15 @@ impl DelegatedExecutionHost {
         Ok(record)
     }
 
-    fn refuse(&self, mut record: ActionRecord, error: HostError) -> HostResult<AdmissionOutcome> {
-        let refusal = Refusal {
-            code: error.code,
-            message: error.message,
-            owning_task: None,
-        };
+    fn refuse(&self, record: ActionRecord, error: HostError) -> HostResult<AdmissionOutcome> {
+        self.refuse_with(record, refusal(error.code, error.message))
+    }
+
+    fn refuse_with(
+        &self,
+        mut record: ActionRecord,
+        refusal: Refusal,
+    ) -> HostResult<AdmissionOutcome> {
         record.decision = Some(Decision::Refuse {
             refusal: refusal.clone(),
         });
@@ -538,9 +541,7 @@ impl DelegatedExecutionHost {
         };
         record.decision = Some(decision.clone());
         match decision {
-            Decision::Refuse { refusal } => {
-                self.refuse(record, HostError::new(refusal.code, refusal.message))
-            }
+            Decision::Refuse { refusal } => self.refuse_with(record, refusal),
             Decision::Defer { reason } => {
                 record.deferred_owner = Some(DEFERRED_OWNER.into());
                 record.decision = Some(Decision::Defer { reason });
@@ -719,14 +720,6 @@ impl DelegatedExecutionHost {
 
 const DEFERRED_OWNER: &str = "host";
 const RESUMED_OWNER: &str = "host_resumed";
-
-fn refusal(code: impl Into<String>, message: impl Into<String>) -> Refusal {
-    Refusal {
-        code: code.into(),
-        message: message.into(),
-        owning_task: None,
-    }
-}
 
 #[cfg(test)]
 mod tests;

@@ -496,8 +496,8 @@ pub struct Refusal {
     pub code: String,
     /// An explanation for a person.
     pub message: String,
-    /// A task that owns the refusal. The `cardo-agent` host records `None`
-    /// here, whatever admission supplied.
+    /// A task that owns the refusal, when admission names one. The host's own
+    /// refusals have none.
     pub owning_task: Option<String>,
 }
 
