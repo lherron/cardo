@@ -124,6 +124,11 @@ pub fn refused(error: Refusal) -> DispatchFailure {
             })
             .collect::<Vec<_>>()
     };
+    if let Refusal::Persistence { rule, message } = &error
+        && *rule == cardo_core::persist::STORE_WRITE_UNCERTAIN
+    {
+        return write_uncertain(message);
+    }
     let (code, violations) = match &error {
         Refusal::Guard { rule, message } | Refusal::Persistence { rule, message } => {
             (*rule, whole(rule, message))
@@ -158,6 +163,23 @@ pub fn refused(error: Refusal) -> DispatchFailure {
         code: code.into(),
         message: error.to_string(),
         details: Value::Object(details),
+    }
+}
+
+/// A durable write that failed after its rename (semantics §8.1): the file may
+/// already hold the refused state, so the caller must look before it retries.
+fn write_uncertain(message: &str) -> DispatchFailure {
+    let code = "store_write_failed";
+    let fix = json!(
+        "read the graph after the kernel next starts, or the saved file now, before repeating \
+         the write; it may already be on disk"
+    );
+    DispatchFailure {
+        details: json!({
+            "effect": "unknown", "persistence_uncertain": true,
+            "violations": [violation_json("", code, message, Some(&fix))]
+        }),
+        ..failure(code, &format!("{code}: {message}"))
     }
 }
 

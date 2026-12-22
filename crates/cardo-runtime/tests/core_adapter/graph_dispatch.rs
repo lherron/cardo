@@ -446,3 +446,87 @@ fn explicit_save_under_aliased_root_saves_to_own_backing() {
     let _ = std::fs::remove_file(&alias);
     let _ = std::fs::remove_dir_all(&real);
 }
+
+/// A per-commit write whose directory sync fails after the rename answers as
+/// an explicit save does: the file may already hold the refused commit.
+#[cfg(unix)]
+#[test]
+fn a_per_commit_write_that_may_have_landed_is_reported_uncertain() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode")
+    };
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
+        |_| Ok(Vec::<CoreEdit>::new()),
+        Duration::from_millis(50),
+    )
+    .with_format(Format::new("demo", 1));
+    adapter
+        .bind(OperationBinding {
+            name: "demo.touch".into(),
+            provider: "demo".into(),
+            declaration: (),
+            handler: Box::new(|_, _, _| Ok(OperationResult::write(json!({}), vec![]))),
+        })
+        .expect("binding");
+    let owner = start_adapter(adapter, 32, 2);
+    let client = owner.client(ClientRole::Tui);
+    let mut provider = ProviderDeclarations::new("demo", "1");
+    provider
+        .operations
+        .push(command_declaration("demo.touch", object(&[]), object(&[])));
+    value(call(
+        &client,
+        "registry.enable",
+        serde_json::to_value(provider).expect("provider JSON"),
+    ));
+    let dir = std::env::temp_dir().join(format!("cardo-uncertain-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("directory");
+    let path = dir.join("graph.json");
+    value(call(
+        &client,
+        "document.open",
+        json!({"document_id": "durable", "durability": {"mode": "per_commit", "path": path}}),
+    ));
+    let touch = || {
+        call(
+            &client,
+            "demo.touch",
+            json!({"document_id": "durable", "target": "current"}),
+        )
+    };
+    value(touch());
+    // Write and search but not read: the rename works and opening the
+    // directory to sync it does not. Root reads it anyway, so root skips.
+    mode(&dir, 0o300);
+    let readable = std::fs::read_dir(&dir).is_ok();
+    let outcome = touch();
+    mode(&dir, 0o700);
+    if readable {
+        eprintln!("skipped the directory-sync failure: this user ignores directory modes");
+    } else {
+        let CommandOutcome::Refused { failure } = outcome else {
+            panic!("expected a refusal: {outcome:?}");
+        };
+        assert_eq!(failure.code, "store_write_failed");
+        assert!(
+            failure.message.starts_with("store_write_failed: "),
+            "{failure:?}"
+        );
+        assert_eq!(failure.details["effect"], "unknown", "{failure:?}");
+        assert_eq!(
+            failure.details["persistence_uncertain"], true,
+            "{failure:?}"
+        );
+        let fix = failure.details["violations"][0]["fix"].as_str();
+        assert!(
+            fix.is_some_and(|fix| fix.contains("read") && !fix.contains("before retrying")),
+            "{failure:?}"
+        );
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("saved")).expect("JSON");
+        assert_eq!(saved["revision"], 2, "the refused commit is on disk");
+    }
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}

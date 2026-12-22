@@ -429,3 +429,44 @@ fn a_lock_sweep_removes_only_old_locks_nobody_holds() {
     );
     drop(held);
 }
+
+/// The rename lands and the directory sync after it fails: the refusal must
+/// not read as "nothing was written". Moving the directory away between the
+/// two steps makes the sync fail for every user, root included.
+#[cfg(unix)]
+#[test]
+fn a_failed_directory_sync_says_the_file_may_hold_the_new_revision() {
+    let ctx = context();
+    let dir = dir();
+    let path = dir.join("doc.json");
+    let moved = dir.with_extension("moved");
+    let mut doc = Graph::create(CoreRules, "doc-1", HistoryPolicy::Full);
+    let store = {
+        let (dir, moved) = (dir.clone(), moved.clone());
+        FileStore::new(&path, format()).observed(Box::new(move |step| {
+            if step == persist::DurableStep::Renamed {
+                fs::rename(&dir, &moved).unwrap();
+            }
+        }))
+    };
+    doc.set_store(Some(Box::new(store)));
+    let stage = doc
+        .stage(
+            &doc.fence().into(),
+            vec![CoreEdit::Create(node("a", "item", 1, json!({"width": 1})))],
+            Origin::new("t", "agent"),
+            &ctx,
+        )
+        .unwrap();
+    let refused = doc.commit(stage, &ctx).unwrap_err();
+    assert_eq!(rule(refused), persist::STORE_WRITE_UNCERTAIN);
+    assert_eq!(doc.revision(), 0, "the graph in memory did not move");
+    assert_eq!(
+        persist::load(&moved.join("doc.json"), &format())
+            .unwrap()
+            .revision(),
+        1,
+        "the file already holds the refused commit"
+    );
+    fs::remove_dir_all(&moved).unwrap();
+}

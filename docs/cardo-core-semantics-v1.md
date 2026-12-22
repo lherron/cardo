@@ -71,7 +71,7 @@ For every declared hierarchy the kernel enforces that a node has exactly one par
 
 The sort key is one of:
 - the authored order key. `order_between` generates variable-length base-62 keys, so inserting between siblings renumbers nothing;
-- a domain sort key, `sort_key: {"domain": …}`, which names one or more domain-attribute paths, separated by commas. The kernel compares their JSON scalar values and breaks ties by id.
+- a domain sort key, `sort_key: {"domain": …}`, which names one or more domain-attribute paths, separated by commas. The kernel compares the values, scalars directly and arrays item by item and then by length, and breaks ties by id. A missing value sorts first.
 
 For example, a drawing kernel can declare `group`, unordered, for logical membership, and `owner`, ordered, for visual containment.
 
@@ -362,7 +362,7 @@ Per-commit mode survives a crash for every acknowledged commit. Explicit save su
 4. On Unix, **sync the directory**, then acknowledge.
 5. On Windows, acknowledge after the rename. There is no directory sync, and `DirectorySynced` is never emitted. This covers process crashes on local NTFS, not the directory entry under power loss.
 
-A failure before the rename leaves the destination unchanged and removes the temporary file. If the directory sync fails after the rename, the destination may already hold the new bytes. An explicit save then reports `persistence_uncertain`. A per-commit write refuses `store_write_failed` without saying so, and reopening may yield the new revision. Load never reads temporary files; the next write removes stale ones.
+A failure before the rename leaves the destination unchanged and removes the temporary file. If the directory sync fails after the rename, the destination may already hold the new bytes. Both modes then refuse `store_write_failed` with `effect: "unknown"` and `persistence_uncertain: true` in its details. The graph in memory has not moved, but reopening the file may yield the new revision, so read before repeating the write. In Rust, a per-commit refusal of this kind has the rule `persist::STORE_WRITE_UNCERTAIN`. Load never reads temporary files; the next write removes stale ones.
 
 Explicit-save lifecycle, destination locks and guarded close are in `cardo-wire-v3.md` §8.1. A `none` graph with no source and an explicit-save graph with no path create no file and take no lock.
 

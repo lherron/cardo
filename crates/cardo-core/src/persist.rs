@@ -220,11 +220,19 @@ impl FileStore {
 impl crate::CommitStore for FileStore {
     fn write(&mut self, next: &GraphData) -> Result<(), Refusal> {
         let bytes = encode(next, &self.format);
-        match &mut self.observer {
-            Some(observer) => write_durable_observed(&self.path, &bytes, observer.as_mut()),
-            None => write_durable(&self.path, &bytes),
-        }
-        .map_err(|e| write_failed(&self.path, e))
+        let mut renamed = false;
+        write_durable_observed(&self.path, &bytes, &mut |step| {
+            renamed |= step == DurableStep::Renamed;
+            if let Some(observer) = &mut self.observer {
+                observer(step);
+            }
+        })
+        .map_err(|e| match write_failed(&self.path, e) {
+            Refusal::Persistence { message, .. } if renamed => {
+                persistence(STORE_WRITE_UNCERTAIN, message)
+            }
+            refusal => refusal,
+        })
     }
 }
 
@@ -307,6 +315,11 @@ fn remove_stale_temps(dir: &Path, prefix: &str) {
         }
     }
 }
+
+/// The rule of a per-commit write that failed after the rename: the file may
+/// already hold the refused revision. The wire reports it as
+/// `store_write_failed` with `effect: "unknown"`.
+pub const STORE_WRITE_UNCERTAIN: &str = "store_write_uncertain";
 
 fn persistence(rule: &'static str, message: String) -> Refusal {
     Refusal::Persistence { rule, message }

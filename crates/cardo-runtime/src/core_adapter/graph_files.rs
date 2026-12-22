@@ -681,17 +681,21 @@ where
                 refusal,
                 after_rename,
             }) => {
-                let mut failure = refused(refusal);
-                if after_rename {
+                let refusal = match refusal {
                     // The destination may hold the new bytes: nothing
                     // is confirmed and no save-as lock is let go.
-                    failure.details["effect"] = json!("unknown");
-                    failure.details["persistence_uncertain"] = json!(true);
-                    if !args.copy {
-                        backing.locks.entry(target.identity).or_insert(handle);
+                    Refusal::Persistence { message, .. } if after_rename => {
+                        if !args.copy {
+                            backing.locks.entry(target.identity).or_insert(handle);
+                        }
+                        Refusal::Persistence {
+                            rule: persist::STORE_WRITE_UNCERTAIN,
+                            message,
+                        }
                     }
-                }
-                return Err(failure);
+                    refusal => refusal,
+                };
+                return Err(refused(refusal));
             }
         }
         Ok(json!({"document_id": id, "path": target.given}))

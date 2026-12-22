@@ -211,8 +211,9 @@ pub enum Refusal {
         /// What the guard compared and found.
         message: String,
     },
-    /// A durable write failed (the destination is unchanged), or a saved
-    /// file could not be read or decoded.
+    /// A durable write failed, or a saved file could not be read or decoded. The
+    /// destination is unchanged unless the rule is
+    /// [`persist::STORE_WRITE_UNCERTAIN`].
     Persistence {
         /// The code of the failure, such as `store_write_failed` or `codec_invalid`.
         rule: &'static str,
