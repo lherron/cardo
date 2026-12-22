@@ -246,7 +246,7 @@ This section is for a Rust host that serves several owners on one socket. It com
 - The router answers them whether or not the request names an owner. They take no fence (`invalid_argument`). Discovery lists them under the router's provider name.
 - `host_provider(name)` names the provider for one operation, `provider_name()` by default. So one router can serve operations of several providers, such as `cardo-app`'s `kernel.*` and an app's own unfenced handlers.
 - A host operation that collides with a built-in or with another host operation refuses at bind, `duplicate_operation`. One that declares `holds: true` refuses at bind, `holds_host`.
-- A collision with an owner's operation refuses `duplicate_operation` on discovery and on calls that reach that owner, and no ambiguous catalogue is published. It is checked against the owner's current registry generation.
+- A collision with an owner's operation refuses `duplicate_operation` on discovery and on every call that reaches that owner, except `registry.disable` and `registry.reload`, which can repair it, and no ambiguous catalogue is published. It is checked against the owner's current registry generation.
 - `host_answered(conn, name)` is called once, after a successful answer has been written. It is for an operation whose effect must follow its answer, such as `kernel.stop`.
 
 **Retirement.** The host retires an owner with `RoutedHandle::retire(name)`. A client cannot.
