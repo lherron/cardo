@@ -338,17 +338,23 @@ impl HandlerProcess {
                 .as_ref()
                 .is_none_or(|old| !Arc::ptr_eq(old, &snapshot));
             if changed {
-                cardo_execution::worker::WorkerBackend::call_bounded(
+                let sent = cardo_execution::worker::WorkerBackend::call_bounded(
                     runtime,
                     "registry.snapshot",
                     snapshot.to_json(),
                     deadline.saturating_duration_since(Instant::now()),
-                )
-                .map_err(|e| DispatchFailure {
-                    code: e.code,
-                    message: e.message,
-                    details: e.details,
-                })?;
+                );
+                if let Err(error) = sent {
+                    // The call was not sent. Its process is dead or was
+                    // killed, so the next call starts another.
+                    self.pid.store(0, Ordering::SeqCst);
+                    *slot = None;
+                    return Err(DispatchFailure {
+                        code: error.code,
+                        message: error.message,
+                        details: error.details,
+                    });
+                }
                 *self.registry.lock().unwrap_or_else(|p| p.into_inner()) = Some(snapshot);
             }
         }

@@ -91,6 +91,13 @@ def ping() -> dict:
     return {"pid":os.getpid()}
 '''
 
+OTHER = '''from cardo import operation
+@operation("other.ping", graph=None, effect="read")
+def ping() -> dict:
+    """Answer, so that loading this module changes the registry."""
+    return {}
+'''
+
 class Wire:
     def __init__(self, path):
         self.socket = socket.socket(socket.AF_UNIX)
@@ -359,6 +366,28 @@ def keyed_death(binary, root):
     finally:
         host.stop()
 
+def dead_before_registry_change(binary, root):
+    """A handler process found dead while the kernel hands it the new registry
+    is replaced: the module's next call runs."""
+    host = Host(binary, root)
+    try:
+        wire = host.wire()
+        pid = wire.result('longpy.ping')['pid']
+        os.kill(pid, signal.SIGKILL)
+        wait_for(lambda: ended(pid), 5, 'the idle handler process ends')
+        other = host.root/'other'; (other/'operations').mkdir(parents=True)
+        (other/'app.json').write_text('{"name":"other"}')
+        (other/'operations/ping.py').write_text(OTHER)
+        wire.result('kernel.load', {'path': str(other)})
+        first = wire.call('longpy.keyed_effect', {'key': 'moved'})
+        check(not first.get('ok') and first['error']['details'].get('effect') != 'unknown',
+              'the call that finds the process dead ran nothing', first)
+        again = wire.call('longpy.keyed_effect', {'key': 'moved'})
+        check(again.get('ok') and (host.root/'effects.txt').read_text().split() == ['moved'],
+              'dead-before-registry-change: the next call starts a fresh process', again)
+    finally:
+        host.stop()
+
 def rust(binary, root):
     host = Host(binary,root)
     try:
@@ -382,6 +411,7 @@ def main():
         ('held-cancel', held_cancel),
         ('timeout', timeout),
         ('keyed-death', keyed_death),
+        ('dead-before-registry-change', dead_before_registry_change),
         ('parts-rust', rust),
         ('cancel-child', cancel_child),
         ('cancel-detached-child', lambda binary, root: cancel_child(binary, root, detach=True)),
