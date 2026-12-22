@@ -1,35 +1,30 @@
 # cardo-core semantics v1: graphs, transactions and the Registry
 
-
-Status: ruled by Lance (2026-09-24, task T-08874) and built. §13 records each ruling. §12 lists what is specified here but not built.
+This spec defines the part of cardo everything else rests on: the graph model, the transactions that change a graph, and the Registry of declarations they read.
 
 ## 0. Scope
 
-cardo is a kernel and kernel modules (`decisions.md`, first entry). This spec describes the part every opening rests on: the graph model and the transaction authority, plus the Registry they read. cardo is **not an agent runtime**. It covers:
+cardo is a kernel and kernel modules (`decisions.md`). It is **not an agent runtime**. This document covers:
 
 - the graph model
 - the Registry, schemas and the content model
-- the Graph guard: fence, stage/commit, history and receipts
+- the Graph guard: fence, stage and commit, history and receipts
 - validation layers and operations, including program operations
-- runtime ownership rules that the core depends on
-- persistence ordering and unavailable content
+- the ownership rules the core depends on
+- persistence order and unavailable content
 - the boundary with derived work
-- adoption gates and a performance budget plan
+- the adoption check and measured performance
 
 Specified elsewhere:
-- the wire contract and its conformance suite (`docs/cardo-wire-v3.md` §0)
-- ingest (`cardo-ingest-v1.md`), durable subscriptions (`cardo-subscriptions-v1.md`) and projections (`cardo-projections-v1.md`)
+- the wire contract and its conformance suite (`cardo-wire-v3.md`)
+- programs (`cardo-programs-v1.md`), ingest (`cardo-ingest-v1.md`), durable subscriptions (`cardo-subscriptions-v1.md`) and projections (`cardo-projections-v1.md`)
 - the agent effect layer (`cardo-agent-v1.md`)
-- how each product adopts cardo, which is that product's own work
 
-Terms:
-- **Kernel:** what a product builds on cardo and an operator addresses by name: the arris kernel (arris alone names the drawing product); Foundry; the praesidium kernel; Loggia's `ui` kernel; the nonvisual reference kernel. A running copy is an instance.
-- **Graph:** a set of typed nodes joined by declared references, under one fence. It was called the document, and its data `doms`; the saved file keeps the `cardo_doms` key (§8.1).
-- **Provider:** anyone who contributes declarations to the Registry: the base provider `cardo`, a kernel's built-in, a module's, a program's.
+Terms are defined in `cardo-lattice-v1.md` §1. Two matter most here:
+- **Provider:** anyone who contributes declarations to the Registry: the base provider `cardo`, a kernel's built-in, a module, a program.
 - **Rules:** a kernel's Rust layer (`Rules`), holding its edit kinds and its whole-graph validation.
-- **Program:** a Python child the kernel supervises. As a provider it contributes node types, validation, evaluation and operations.
-- **Handler:** the code behind one operation.
-- **Client:** anything that asks for a change: GUI, agent tool, CLI, socket, Python client.
+
+A graph was once called a document, and its data `doms`. Some stored and in-process names keep those words: `cardo_doms`, `document_id`.
 
 ## 1. Layering
 
@@ -38,126 +33,105 @@ cardo-core           graph data · Registry & schemas · Graph (fence, stage/com
                      · persistence · id provisioning                             no cardo dependency
 cardo-store          SQLite primitives over a product's connection · ledgers     no cardo dependency
 cardo-execution      jobs & currentness · providers, workers, programs           depends on core
-cardo-runtime        owner & admission · operations · events · ingest · the wire depends on core, execution, store
+cardo-runtime        owner & admission · operations · events · ingest · the wire depends on core, execution, store, local
 cardo-runtime-tokio  async adapter                                               depends on runtime, store
-cardo-agent          effect authority for agent tool calls                       depends on cardo-agent-contracts only
-cardo-app            a kernel's lifecycle, openings, registry record; the parts    depends on core, runtime
+cardo-agent          effect authority for agent tool calls                       depends on agent-contracts, local
+cardo-app            a kernel's lifecycle, openings, registry record; the parts  depends on core, execution, runtime, store
+cardo-local          local sockets, the same on Unix and Windows                 no cardo dependency
 ```
 
-**RULED (C-24854).** `cardo-core` must never depend on a product, on Python, on a GUI, or on an agent runtime. `just check` enforces the allowed dependencies of core, execution and runtime (`scripts/check_layering.py`) and keeps the agent crates apart from them (`scripts/check_agent_boundary.py`). The wire is a module of `cardo-runtime`, not a crate.
+The other crates are clients, reference kernels and small companions of these.
+
+`cardo-core` must never depend on a product, on Python, on a GUI or on an agent runtime. `just check` enforces the allowed direct dependencies of local, core, execution and runtime (`scripts/check_layering.py`) and keeps the agent crates apart from core, execution and runtime (`scripts/check_agent_boundary.py`). The wire is a module of `cardo-runtime`, not a crate.
 
 ## 2. The graph model
 
 ### 2.1 Every graph has one model
 
-Every kernel's graph is a set of **typed nodes** that link to each other through **declared reference fields**. Its data is `GraphData` (`cardo_core::graph_data`).
-- Some reference fields are declared as **hierarchies**. A hierarchy is single-valued, acyclic, and optionally ordered.
-- The kernel owns the *structure*. Node *meaning* stays opaque to it.
-- The model is required for every kernel. Foundry's graph is shallow: situational nodes with few or no hierarchies.
-- It is a graph, deliberately not a "DOM": not a single browser tree. A kernel may declare zero, one or several hierarchies.
+Every graph is a set of **typed nodes** that link to each other through **declared reference fields**. Its data is `GraphData` (`cardo_core::graph_data`).
+- Parent links form declared **hierarchies**: single-valued, acyclic and optionally ordered. A kernel may declare none, one or several, so a graph is not a single tree.
+- The kernel owns the *structure*. What a node *means* is opaque to it.
+- The model is required for every kernel.
 
 ### 2.2 The three layers of a node
 
 | Layer | Owned and checked by | Contents |
 |---|---|---|
-| Kernel attributes | cardo-core | `id`, `type`, `schema_version`, `provider`; `created_revision` and `updated_revision` (used by node-scoped fences, §4.1); for each declared hierarchy, the node's parent and (if the hierarchy is ordered) its order key |
-| Domain attributes (`domain_attributes`, the stored name) | the kernel, against its declared node-family schema | e.g. arris placement transform, plane/depth, attachment points, `display_name` |
-| Payload | the type's provider, against its declared payload schema | e.g. `arris.rectangle` width, height, fill, corner radius |
+| Kernel attributes | cardo-core | `id`, `type`, `schema_version`, `provider`; `created_revision` and `updated_revision` (used by node-scoped fences, §4.1); for each declared hierarchy, the node's parent and, if the hierarchy is ordered, its order key |
+| Domain attributes (`domain_attributes`) | the kernel, against the declared schema of the node's family | what several types share, for example a position or a `display_name` |
+| Payload | the type's provider, against the type's declared payload schema | what one type holds, for example a rectangle's width and height |
 
-References are typed fields in the domain-attribute or payload layers. The kernel finds them through the schemas (§3.3). Rules write no references hook and no payload hook.
+References are typed fields in the domain attributes or the payload. The kernel finds them through the schemas (§3.3), so rules write no code to report them.
 
 ### 2.3 Hierarchies
 
-A hierarchy declaration gives:
-- a name,
-- whether it is ordered,
-- if ordered, its **sort key**;
-- its parent deletion policy: `refuse` (default) or `cascade`.
+A hierarchy declaration gives a name, whether it is ordered, its **sort key** if ordered, and what deleting a parent does: `refuse` (the default) or `cascade`.
 
-For every declared hierarchy, the kernel enforces: the parent exists, there is exactly one parent or the node is a root, and there are no cycles. Deleting a parent refuses while dependent children remain unless the same batch deletes or reparents them, or that hierarchy declares `cascade`; cascading deletion names the children in the candidate change set. The `order_between` helper generates variable-length base-62 authored keys, so inserting between siblings does not renumber them. A domain sort key (`sort_key: {"domain": …}`) names one or more domain-attribute paths; the kernel compares their JSON scalar values and breaks ties by id.
+For every declared hierarchy the kernel enforces that a node has exactly one parent or is a root, that the parent exists, and that there are no cycles. Every node has an entry in every registered hierarchy, whichever provider declared it (`hierarchy_missing`), so code that creates nodes must root them in the hierarchies it does not use; `upsert` does. Deleting a parent is refused `delete_has_child` while children remain, unless the hierarchy declares `cascade`, the same delete names them, or an earlier edit in the batch deleted or reparented them. A cascade names the deleted children in the candidate change set.
 
-The arris mapping keeps today's structure unchanged:
-- `group` is logical membership, unordered. It replaces `parent_group`.
-- `owner` is visual containment, ordered. It replaces `placement.owner`, and its order key replaces `placement.order`.
-- **Planes (RULED):** plane stays a domain attribute. The `owner` hierarchy sorts page-level children by `(plane index, order)`, and ground-sorted surfaces sort by depth fields through a sort key the kernel declares. There are no plane subtrees.
-- **Symbols (RULED):** definitions sit under a `defs` root in the `owner` hierarchy and are never painted directly. An instance is a placed node with a `definition` reference (on delete: refuse) and an overrides payload.
+The sort key is one of:
+- the authored order key. `order_between` generates variable-length base-62 keys, so inserting between siblings renumbers nothing;
+- a domain sort key, `sort_key: {"domain": …}`, which names one or more domain-attribute paths, separated by commas. The kernel compares their JSON scalar values and breaks ties by id.
 
-Field mapping for arris (RULED, C-24852):
-- `parent_group` becomes the `group` parent.
-- `placement.owner` and `placement.order` become the `owner` parent and order key.
-- transform, plane and attachments become domain attributes.
-- `bindings` and `style_bindings` become reference fields.
-- edge `source` and `target` become **reference-or-literal** fields.
+For example, a drawing kernel can declare `group`, unordered, for logical membership, and `owner`, ordered, for visual containment.
 
 ### 2.4 Identity
 
-- Every node has an id. Ids are client-authored as today, or provisioned (below).
-- There is **one namespace per graph** across every node type.
-- A create with a duplicate id is refused. No other identity gates are added.
+- Every node has an id, either written by the client or provisioned. There is **one namespace per graph** across every node type. A create with a duplicate id is refused. That is the only check on an id a client writes.
 - Ids are stable across save and load.
-- Composite ids (`box-1.caption`) are a naming convention only. The kernel gives dots no meaning.
-- **`ids.provision(document_id, count, prefix?)`** returns ids that are unique in the graph and were never issued, used or deleted in the current session. One call reserves at most 10,000 ids; a larger `count` is refused `invalid_input`. How the client uses them is up to the client. Unused provisioned ids expire with the session. "Never reused" is a property of provisioned ids, not a rule enforced on client-authored ids.
-- **RULED (C-24854):** a new session, started by load or reset, begins a fresh issued set that always excludes ids present in the loaded graph. Ids deleted in an earlier session may be provisioned again. This is safe because history is cleared on load.
-- **RULED (C-24854):** copy-with-remap is a generic graph-data function (`GraphData::copy_subtree`), not a runtime or wire operation. It provisions new ids and rewrites every reference inside the copied subtree using the declared reference fields.
+- An id like `box-1.caption` is a naming convention only. The kernel gives dots no meaning.
+- **`ids.provision {count, prefix?}`**, addressed to a graph, returns ids that are unique in the graph and were never issued, used or deleted in the current session. One call reserves at most 10,000 ids; a larger `count` is refused `invalid_input`. Unused provisioned ids expire with the session. "Never reused" holds for provisioned ids; it is not enforced on ids a client writes.
+- A load or reset starts a new session with a fresh issued set, which excludes every id present in the loaded graph. An id deleted in an earlier session may be provisioned again. That is safe because history is cleared on load.
+- `GraphData::copy_subtree` copies a subtree, provisions new ids and rewrites every declared reference inside the copy. It is a Rust function, not a wire operation.
 
 ### 2.5 Payload representation
 
-Domain attributes and payloads are stored as **JSON values in the graph**, with **typed views** that Rust rules decode on access and cache per node revision.
-
-Reasons:
-- Program payload schemas are declared at runtime from Python, so they are dynamic anyway.
-- Making the graph generic over each kernel's Rust node enum would complicate the kernel for one consumer.
+Domain attributes and payloads are stored as **JSON values**. Rust rules read them through **typed views**, decoded on access and cached per node revision. Program payload schemas are declared at run time, so the stored form cannot be a Rust type.
 
 ### 2.6 Derived data never enters the graph
 
-1. The graph holds only authored values and **observations** (§2.9). Values computed *from the graph itself* never enter it.
-2. Evaluation never writes to the graph. Results live in cardo-execution, keyed by node id, graph revision and registry generation.
-3. Keeping a computed value requires an explicit edit, and that edit requires a *current* result. This generalizes arris's "materialise on detach" rule.
-4. Save never writes derived results.
-5. Load never requires evaluation.
+1. The graph holds only authored values and **observations** (§2.9), not values computed from the graph itself. The kernel cannot tell them apart, so this is a rule for the people who write edits.
+2. Evaluation never writes to the graph. Results live in cardo-execution, each bound to the graph fence and registry generation it was computed under (§9).
+3. Keeping a computed value takes an explicit edit. Make it from a *current* result.
+4. Save never writes derived results, and load never requires evaluation.
 
 ### 2.7 What is not a node
 
-- Large binary assets live in an asset store and are referenced from nodes.
-- Dense numeric data (points, strokes) stays inside a payload.
-- Ephemeral view state (focus, sidebar geometry, filter typing) stays outside the graph.
+- Large binary assets live outside the graph, and nodes refer to them. cardo ships no asset store.
+- Dense numeric data, such as points and strokes, stays inside a payload.
+- Short-lived view state, such as focus or filter text, stays outside the graph.
 
 ### 2.8 Structural sharing
 
-Staging copies and history entries must share structure: persistent maps and shared node storage. Whole-graph deep copies per stage are not acceptable (see §11.2).
+Staged copies and history entries share structure through persistent maps and shared node storage. Copying the whole graph for each stage is not acceptable (§11.2).
 
 ### 2.9 Observations
 
-An observation records a fact about an **external system**. It is not derived from the graph, and it cannot be recomputed from it. Examples:
-- "`just verify` ran green at 07:01 at commit 83c4484"
-- "kernel.rs is 1,034 lines with complexity 108 at commit 83c4484"
-- "T-08872 is in progress"
+An observation records a fact about an **external system**, such as "the build passed at commit 83c4484". It is not derived from the graph and cannot be recomputed from it.
 
-Observation nodes are allowed in a graph. A node type is an observation type when its declaration sets `observation: true`. The kernel reads that flag in two places: only observation types may live in a rebuildable graph (§2.12), and an observation type may not admit the generic `node.*` operations.
+A node type is an observation type when its declaration sets `observation: true`. Only observation types may live in a rebuildable graph (§2.12) or declare `live_until` (projections §4), and an observation type may not admit the generic `node.*` operations.
 
-Provenance is a product rule. A type may declare domain attributes such as `observed_at` and `about` (a commit sha, a task id) so a reader can judge whether an observation still applies; the kernel does not interpret them. The one attribute the runtime knows is `source`: a type written by an ingest operation declares a string `source` domain attribute, and the runtime stamps it (ingest v1 §3.1).
+Provenance is the product's rule. A type may declare domain attributes such as `observed_at` so a reader can judge whether an observation still applies. The kernel does not interpret them. The runtime knows only `source`, which it stamps on nodes an ingest run writes (ingest §3.2), and the attribute a type names as `live_until`.
 
 ### 2.10 Mirrored data
 
-Much of a situational graph **mirrors** facts owned elsewhere: wrkq tasks, HRC sessions, git, `just` runs.
-- An ingest adapter keeps these nodes current.
-- To change such a fact, a client acts on the system that owns it, and the change returns through ingest.
-- This is a convention and a product responsibility. The kernel does not enforce who may write which node (C-24856: enforcement was rejected as security theater). Writers are trusted local code.
+A node may mirror a fact another system owns. An ingest adapter keeps such nodes current. To change the fact, a client acts on the system that owns it, and the change returns through ingest. This is a convention: the kernel does not enforce who may write which node, because writers are trusted local code. The exception is an `ingest_only` graph, which refuses writes from anything but ingest (projections §5).
 
 ### 2.11 Upsert by natural key: current situation, not a ledger
 
-- A node type may declare a **natural key**: a list of payload or domain-attribute fields, e.g. `(recipe)` for a `check` observation or `(path)` for a `file_metric`.
-- The kernel enforces natural-key uniqueness per type per graph.
-- An **`upsert`** edit names the type and the key values:
-  - if a node with that key exists, its fields are replaced and it keeps its id;
-  - otherwise the node is created, with an id from `ids.provision`.
-- An `upsert` may name a parent per hierarchy, and a reference target, by type and natural key instead of by id. The kernel resolves each one to the live node's id when the edit applies, in batch order, and refuses `unknown_target` if no live node has that key. It stores the id. Ingest v1 §2.1.1 has the rules.
-- The next `just verify` observation therefore **overwrites** the previous one.
-- A graph holds the **current situation only**. It is never a time series or a ledger. History policy `none` is the expected setting for observation graphs. Any time series a product wants lives outside cardo.
+A node type may declare a **natural key**: an ordered list of payload or domain-attribute field names whose kinds are `string`, `integer`, `enum` or `boolean`. The kernel indexes `(type, key values)` per graph and refuses a commit that would give two nodes of one type the same key (`natural_key_conflict`).
+
+Two core edit kinds write by key:
+- `upsert {type, key: {field: value}, payload, domain?}`. If a node of `type` with that key exists, its payload and domain attributes are replaced and it keeps its id. Otherwise the node is created with a provisioned id. The key fields in `payload` and `domain` must equal `key` (`natural_key_mismatch`). An upsert can also name a parent or a reference target by key (ingest §2.1.1).
+- `remove_by_key {type, key}` deletes the node with that key, or does nothing if there is none. The `on delete` reference rules apply as for any delete.
+
+Both are idempotent, so replaying a range of a source is harmless. The receipt lists an upserted node as created or touched, or not at all if nothing changed.
+
+A new observation therefore overwrites the previous one, and the graph holds the **current situation only**. Use a ledger for a time series. Open an observation graph with history policy `none`; the default is `full`.
 
 ### 2.12 Rebuildable graphs
 
-A graph may be declared **rebuildable**. It then admits only nodes of observation types (§2.9) and the kernel's own ingest cursor; any other node is refused `not_rebuildable`. On loss or corruption it is re-created empty and re-ingested from its sources rather than restored. Its durability mode may therefore be `explicit save` or `none` (§8.1).
+A graph may be opened **rebuildable** (`rebuildable: true`). It then admits only observation types (§2.9) and the runtime's own `cardo.ingest_cursor` node; any other node is refused `not_rebuildable`. Its sources can always fill it again. That is why it may use durability `none` (§8.1), which other graphs may not. With another durability it is restored from its file, and a corrupt file refuses the open as for any graph.
 
 ## 3. Registry and schemas
 
@@ -165,42 +139,26 @@ A graph may be declared **rebuildable**. It then admits only nodes of observatio
 
 The Registry holds declarations and handler identities. It runs nothing.
 
-- **Families**, keyed by name: node types, node families, edit kinds, operations, errors, ports, hierarchies, and open families a provider defines.
-- Each declaration carries its schema.
+- Its **families**, keyed by name, are node types, node families, edit kinds, operations, errors, ports, hierarchies, checks, guides, and open families a provider defines. Types, families, edit kinds, operations and ports carry their schemas.
 - Rust providers declare statically. Programs declare when activated.
-- The runtime composes its own base provider, `cardo`, into the Registry at generation 0, so the first `registry.enable` answers generation 1. It declares the `cardo.ingest_cursor` type, the `upsert` and `remove_by_key` edit kinds and the error vocabulary, and no operations. Type names starting `cardo.` are reserved to it, and reloading or disabling it is refused `reserved_provider`. A name collision refuses the colliding provider's entire activation.
-- One **composed snapshot per generation**.
-- Any provider enable, disable or reload produces a **new** snapshot with a higher generation. A snapshot is never edited in place.
+- The runtime supplies a base provider, `cardo`, at generation 0, so the first `registry.enable` answers generation 1. It declares the `cardo.ingest_cursor` type, the `upsert` and `remove_by_key` edit kinds and the error vocabulary, and no operations. Type names starting `cardo.` are reserved to it. Reloading or disabling it is refused `activation_refused`, with rule `reserved_provider`.
+- A name collision refuses the colliding provider's entire activation.
+- There is one **snapshot per generation**. Enabling, disabling or reloading a provider produces a new snapshot with a higher generation. A snapshot is never edited in place.
 
 ### 3.2 The Context
 
-- Every rules call (`apply`, `validate`) receives the **Context**: the immutable Registry snapshot at generation *g*.
-- A Stage records *g*. Commit refuses if the current generation differs (`registry_generation_moved`).
-- Undo and redo restore state **verbatim** and never re-validate. Nodes that the current snapshot cannot interpret become unavailable content (§8.2).
+- Every rules call (`apply`, `validate`) receives the **Context**: the immutable Registry snapshot at one generation.
+- A stage records that generation. Commit refuses if the current one differs (`registry_generation_moved`).
+- Undo and redo restore state **verbatim** and never validate again. A node the current snapshot cannot interpret becomes unavailable content (§8.2).
 
-Reloading a changed type checks stored nodes in all open graphs against the
-proposed schema. A failing unchanged version refuses `type_change_needs_version`;
-a raised version without a complete declared payload migration refuses
-`type_change_strands_nodes`. Every rewrite is checked against the new schema
-and graph rules before any graph commits. Migration payload and schema version
-move together in one ordinary history commit per graph. Undo restores both
-verbatim; the old version is then unavailable content under §8.2. Storage failure
-after checking ends the owner; it is not a refused reload that keeps serving.
-`CoreEdit::MigratePayload`, `Graph::stage_migrations` and
-`Graph::open_migrating` implement this internal transition and have no wire edit decoder. Ordinary stage, commit, undo and cold admission without a declared migration retain their rules.
+**Changing a type.** Reloading a changed type checks the stored nodes in every open graph against the proposed schema.
+- If they fail and the version is unchanged, the reload is refused `type_change_needs_version`.
+- If the version was raised without a complete declared payload migration, the reload is refused `type_change_strands_nodes`.
+- Every rewrite is checked against the new schema and the graph rules before any graph commits. The migrated payload and `schema_version` move together, in one ordinary history commit per graph. Undo restores both, and the old version is then unavailable content.
+- A storage failure after the checks ends the owner. It is not a refused reload that keeps serving.
+- The internal entry points are `CoreEdit::MigratePayload`, `Graph::stage_migrations` and `Graph::open_migrating`. No wire edit produces them.
 
 ### 3.3 Schema content model v1
-
-The `address` kind (`{"kind":"address","type":NAME?}`) is a cross-kernel
-value `{mount, owner?, graph, id}`: required nonblank strings for mount, graph
-and id, an optional nonblank owner, and no other fields. `type` is declaration
-metadata, not a local or foreign reference constraint. The checker never
-connects to its destination or applies local reference deletion rules to it.
-Discovery exposes address fields and the generated card names their declared
-types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
-
-
-**Field kinds:**
 
 | Kind | Options |
 |---|---|
@@ -208,41 +166,44 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 | `boolean` | default |
 | `string` | nonblank, pattern, max length |
 | `enum` | closed value list |
-| `object` | closed field list (unknown fields refused); `required` and `nullable` name fields. A nullable field stores an explicit `null` as authored, distinct from absent, because a kernel may distinguish explicit none from unset (D2.b) |
+| `object` | closed field list (unknown fields refused); `required` and `nullable` name fields |
 | `array` | item schema, max length |
-| `reference` | allowed target node types or capabilities; on delete of target: `refuse` \| `clear` \| `cascade`; cardinality one \| list |
-| `reference-or-literal` | a reference as above, or an inline value of a declared schema (arris edge endpoints) |
-| `port reference` | a reference plus a port name, where the port is declared by the target type |
-| `json` | none: any non-null value, unchecked, never walked for references. For opaque product values such as nonvisual `value` and arris symbol overrides (D2.a) |
-| `map` | string keys, values of one schema (no references); `nullable_values` lets an entry hold an explicit `null`, distinct from an absent key, while every non-null entry still satisfies the values schema (protocol 3.4, T-13680) |
+| `reference` | allowed target node types or capabilities; on delete of the target: `refuse`, `clear` or `cascade`; cardinality one or list |
+| `reference-or-literal` | a reference as above, or an inline value of a declared schema |
+| `port reference` | a reference plus a port name, where the target type declares the port |
+| `json` | none: any non-null value, unchecked and never searched for references |
+| `map` | string keys and values of one schema, which holds no references; `nullable_values` lets an entry hold `null` |
+| `address` | a node in another kernel: `{mount, owner?, graph, id}`; `type` names the expected type |
+| `file_in`, `file_out` | a file on the kernel's machine, `{"path": <absolute>}`; only in an operation's input or output respectively |
 
-**Wire values:** a reference is an id string, or an array of ids when its cardinality is list. A reference-or-literal is `{"ref": id}` or `{"literal": value}`. A port reference is `{"node": id, "port": name}`, or an array of those. `null` is never a value except in a field its object declares `nullable` or an entry of a map declared `nullable_values`, and an absent field means unset. `default` is declarative only: the checker never fills one in, and a graph stores only what was authored. The declarations use the same JSON form for built-in providers (through serde) and for module and program providers, and unknown keys are refused.
+**Values:**
+- A reference is an id string, or an array of ids when its cardinality is list. A reference-or-literal is `{"ref": id}` or `{"literal": value}`. A port reference is `{"node": id, "port": name}`, or an array of those.
+- An absent field is unset. `null` is a value only in a field its object names `nullable` or in an entry of a `nullable_values` map. It is stored as written and is distinct from absent. A non-null entry must still satisfy the schema.
+- `default` is declarative only. The checker never fills one in; a graph stores only what was written.
+- An address needs nonblank strings for `mount`, `graph` and `id`, allows a nonblank `owner` and admits no other field. The checker never connects to the destination and applies no reference rules to it. `type` is metadata, shown in discovery and the card for payload fields (`cardo-lattice-v1.md` §7.1).
+
+Declarations use the same JSON form for built-in, module and program providers. Unknown keys are refused.
 
 **A node-type declaration** gives:
-- the payload schema;
-- the domain-attribute schema, from the kernel's family declaration;
-- capabilities, which are interface-like tags such as `placed` or `captionable`;
-- ports (name plus result schema);
-- the allowed parent types per hierarchy;
-- whether the type may be a root;
-- `validate`: whether its program declares a `validate`, so each created or changed node of the type queues a program check (§4.2 step 7);
-- an optional **natural key** (§2.11);
-- `observation` (§2.9), and for an observation an optional `live_until` attribute (projections v1 §4);
-- `edits`: whether the kernel's generic `node.*` operations may change it (`docs/cardo-wire-v3.md` §14);
-- `attachable`: whether `resource.attach` answers for it (`docs/cardo-wire-v3.md` §29);
-- a description and advisory presentation hints (`docs/cardo-wire-v3.md` §4).
+- its name and `schema_version`, and optional opaque `metadata`;
+- the payload schema, and the domain-attribute schema from the kernel's family declaration;
+- capabilities, which are tags such as `placed` that references can target;
+- ports, each a name and a result schema;
+- the allowed parent types per hierarchy, and whether the type may be a root;
+- `validate`: whether its program checks each created or changed node (§4.3);
+- an optional natural key (§2.11);
+- `observation` (§2.9), and for an observation an optional `live_until` attribute (projections §4);
+- `edits`: whether the generic `node.*` operations may change it (`cardo-wire-v3.md` §14);
+- `attachable`: whether `resource.attach` answers for it (`cardo-wire-v3.md` §29);
+- a description and advisory presentation hints (`cardo-wire-v3.md` §4).
 
-**A hierarchy declaration** gives: its name; ordered or not; and its sort key, which is either the authored order key or a key the kernel declares.
-
-**Excluded from v1:** inheritance and subtyping (capabilities cover the need), computed or derived fields, and cross-field rules (they stay in program `validate`). Queries over a graph are a wire operation (`graph.query`, `docs/cardo-wire-v3.md` §10), not part of the content model.
-
-**Unchanged:** schemas describe payloads, domain attributes, edit wire shapes and operation inputs and outputs. Nothing declares a schema for a whole graph; the graph model provides its structure.
+**Not in v1:** inheritance and subtyping, computed fields, and cross-field rules, which belong in a program's `validate`. Nothing declares a schema for a whole graph. Queries are a wire operation (`cardo-wire-v3.md` §10).
 
 ## 4. The Graph guard
 
 ### 4.1 Fence
 
-`WholeGraphFence { graph_id, session, revision }` is checked in **every build**.
+A fence says what state a write was based on. `WholeGraphFence { graph_id, session, revision }` is checked in **every build**.
 
 | Event | graph id | session | revision |
 |---|---|---|---|
@@ -250,139 +211,137 @@ types (`cardo-lattice-v1.md` §7.1; `Schema::Address`).
 | commit, undo, redo | same | same | +1; never goes backwards |
 | stale write (old session or revision) | refused, no change | | |
 | registry generation moved between stage and commit | refused, no change | | |
-| load / reset | same (or the loaded id) | **new** | **restored from the saved graph** |
+| load or reset | same, or the loaded id | **new** | **restored from the saved graph** |
 | save | same | same | same |
 
-- **Node-scoped fence (RULED C-24855, C-24856).** A write that accepts a node-scoped fence presents the graph identity, session and `reads`. `reads` is a set of **read predicates** stating every premise the writer based its edit on, including premises about absence and collections. **Built: `node` and `absent`.** The `key`, `children` and `all` predicates and the two revisions they need are specified but not built, and automatic read recording is built only for Python write handlers (below; §12):
+**Node-scoped fence.** Some writes accept a narrower fence: the graph identity, the session and `reads`, a set of **read predicates** stating every premise the edit rests on, including that something is absent.
 
-  | Predicate | Holds when |
-  |---|---|
-  | `node(X) @ r` | node X exists with `updated_revision` r |
-  | `absent(X)` | no node with id X exists |
-  | `key(T, K) absent` / `key(T, K) = X` | no node of type T has natural key K / the node with that key is X |
-  | `children(P, H) @ c` | parent P's child set and order in hierarchy H is unchanged since children-revision c |
-  | `all(T) @ t` | the set of nodes of type T is unchanged since type-revision t |
+| Predicate | Holds when |
+|---|---|
+| `node(X) @ r` | node X exists with `updated_revision` r |
+| `absent(X)` | no node with id X exists |
 
-  - The deferred collection predicates would require a **children-revision** per parent per hierarchy (bumped when membership or order changes) and a **type-revision** per node type (bumped when a node of that type is created, changed or deleted).
-  - The write is refused as stale if any predicate no longer holds.
-  - Automatic read recording is built for Python write handlers only (lattice §3.3): their point reads become `node`/`absent` predicates, and each type they query is held as an internal `all(T)` premise. That premise is checked at stage by comparing the handler's snapshot with the live nodes of that type, not by a type-revision. It is not a wire predicate. Other callers supply their own predicates on operations that accept a node-scoped fence.
-  - Commits to unrelated nodes (an ingest adapter's observations, or another client editing a different box) no longer invalidate it.
-  - The whole-graph fence stays the default. Program operations, undo and redo take only a whole-graph fence and refuse a node-scoped one `invalid_argument`; Rust-bound operations and the `node.*` operations accept it.
-  - Rules `validate` still runs on the whole candidate, so cross-node rules hold regardless of how narrow the fence is.
-  - The receipt records which fence form was used.
-- **Wire form.** For graph writes, the wire accepts a `whole_graph` fence with `graph`, `session` and `revision`, or a `node_scoped` fence with `graph`, `session` and `reads` (`docs/cardo-wire-v3.md` §5). Unknown keys and kinds are refused. A session held from before a restart or a load never matches.
-- The host incarnation is not part of the fence; it belongs to cardo-runtime.
-- The session is a fence, not a credential.
-- **Fence on writes (RULED C-24854, A3 #5):**
-  - Wire clients must present a fence for graph edits. Operation addressing and the wire's fence requirements are defined in `docs/cardo-wire-v3.md` §4–§5.
-  - In-process clients such as the GUI may pass an explicit `target: current`; the receipt records the revision the edit landed on. A wire client that sends `current` is refused `fence_required`. A host may map named operations to `current` for requests that carry no target (`WireServer::with_current`).
-  - Omitting the fence never means last-write-wins.
+- The write is refused as stale if any predicate no longer holds. Commits to unrelated nodes do not invalidate it.
+- The rules still validate the whole candidate, so cross-node rules hold however narrow the fence is.
+- The receipt records which form of fence was used.
+- Rust-bound operations, Python handlers and the `node.*` operations accept a node-scoped fence. Undo, redo and whole-snapshot worker operations (§6.2) take only a whole-graph fence and refuse a node-scoped one `invalid_argument`.
+- For Python write handlers the kernel records reads itself (`cardo-lattice-v1.md` §3.3). Point reads become `node` and `absent` predicates. Each type a handler queries becomes an internal premise, `all(T)`: at stage, the handler's snapshot must match the live nodes of that type. `all(T)` is not a wire predicate. Other callers supply their own predicates.
+- Three more predicates, `key`, `children` and `all`, are not built (§12).
+
+**Who presents a fence.**
+- A wire client must present one for a graph edit. The whole-graph fence is the usual one. The wire forms are in `cardo-wire-v3.md` §4–§5.
+- An in-process client may pass an explicit `target: current`, and the receipt records the revision the edit landed on. A wire client that sends `current` is refused `fence_required`. A host may map named operations to `current` for requests that carry no target (`WireServer::with_current`).
+- Omitting the fence never means last-write-wins.
+- A session held from before a restart or a load never matches. The session is a fence, not a credential.
+- The kernel's incarnation is not part of the fence; it belongs to cardo-runtime.
 
 ### 4.2 Stage and commit
 
 1. **Fence check.** A stale target is refused.
-2. **Copy** the graph (structurally shared).
-3. **Apply.** Edits are decoded into the rules' edit kinds and applied by the rules to the candidate only.
-4. **Schema checks.** Every created or changed node's payload and domain attributes are checked against their declared schemas. A type missing from the Context is refused at that node.
-5. **Structural checks.** Hierarchy invariants (§2.3), reference targets and cardinality (§3.3), and the identity namespace (§2.4).
-6. **Rules validate.** The kernel's whole-graph rules, run on every stage and load, including batches made only of core edits. Load always checks the whole graph. At stage the default is the same whole-graph check; rules whose `apply` already validated the candidate may check only the changed nodes (`validate_staged`).
-7. **Program checks.** Queued for each changed node whose type declares a program `validate` (§4.3).
-8. **Commit.** Re-check the fence and the generation; push history; swap; issue a receipt.
+2. **Copy** the graph, structurally shared.
+3. **Apply.** The rules decode the edits and apply them to the candidate only.
+4. **Structural checks.** Natural keys (§2.11), hierarchies (§2.3) and reference targets (§3.3). A duplicate id is already refused in step 3.
+5. **Schema checks.** Every created or changed node's payload and domain attributes are checked against their schemas. A type missing from the Context is refused at that node.
+6. **Rules validate.** The kernel's whole-graph rules run on every load and stage, including batches made only of core edits. A load always checks the whole graph. A stage does too by default; rules whose `apply` already validated the candidate may check only the changed nodes (`validate_staged`).
+7. **Program checks** are queued for each created or changed node whose type declares `validate`, and for any named checks the rules prepare (§4.3).
+8. **Commit.** Check the fence and the generation again, write the store in per-commit mode (§8.1), swap, issue a receipt and push history.
 
-**Never swap a stale candidate (RULED C-24856).** Swapping in a candidate is allowed only if the graph is still at the revision the candidate was staged from.
-- If the graph has moved on and the fence still holds (possible with node-scoped fences), commit **re-stages**: it re-applies the batch's edits to the live state and re-runs steps 3–6. Program checks are not re-run: a stage with checks outstanding is not rebased, and a rebase that changes a node needing a check is refused `extension_checks_pending`.
-- The receipt records `rebased: true`.
-- A retained candidate can therefore never erase a commit made after it was staged.
+**A stale candidate is never swapped in.** A candidate may be swapped in only if the graph is still at the revision it was staged from. If the graph has moved but a node-scoped fence still holds, commit **re-stages**: it applies the batch's edits to the live state, runs steps 3–6 again, and the receipt records `rebased: true`. A stage with program checks outstanding and a queued batch (`cardo-wire-v3.md` §7.1) are not rebased, and a rebase that changes a node needing a check is refused `extension_checks_pending`.
 
-A batch targets **exactly one graph** (RULED, C-24850). A batch is atomic: one revision, or nothing.
+A batch targets **exactly one graph** and is atomic: one revision, or nothing.
 
 ### 4.3 Asynchronous program checks: the per-graph write lane
 
-- Steps 1–6 run synchronously on the owner.
-- If program checks are needed, the stage is **parked** and the checks run in the program.
-- While a stage is parked, **other writes to the same graph queue** behind it in admission order, then run against the current revision, so a whole-graph fence that went stale meanwhile is refused then. Snapshots, commands for other graphs, provider reloads, event delivery and `ingest.wake`, `ingest.detach` and `ingest.status` do not wait.
-- When the checks complete, commit re-checks the generation (a provider may have reloaded) and commits or refuses.
-- Checks have a timeout. A timeout or a cancel refuses the batch with no change.
-- Queue capacity, queue-wait deadlines and fairness guarantees (Daedalus F3) are not built, and wait for a real backlog (C-24856).
-- Program operations (§6.2) use the same lane. Ingest operations are the one exception: the provider call runs outside the lane (ingest v1 §3.4).
-
-Rationale: letting other writes interleave would repeatedly refuse slow-check batches behind fast ones (starvation). The lane keeps the fence re-check trivial and the model simple.
+- Steps 1–6 run synchronously on the owner. If program checks are needed, the stage is **parked** while the program runs them.
+- While a stage is parked, **other commands on the same graph queue** behind it in admission order. Writes then run against the current revision, so a whole-graph fence that went stale meanwhile is refused then. Without the queue, fast writes would keep making slow-checked ones stale.
+- Snapshots, commands for other graphs, provider reloads, event delivery, `ingest.wake`, `ingest.detach` and `ingest.status` do not wait.
+- When the checks complete, commit checks the generation again, because a provider may have reloaded, and commits or refuses.
+- A check that times out or is cancelled refuses the batch with no change.
+- A whole-snapshot worker operation (§6.2) holds the lane for its whole call. A Python handler's call and an ingest call (ingest §3.4) run outside it, and only their commits enter it.
+- The lane has no capacity limit, wait deadline or fairness guarantee (§12).
 
 ### 4.4 History
 
-- The policy is declared per graph when it is opened: `none` | `bounded(n)` | `full`.
-- Entries are structurally shared before/after snapshots. They are in memory only, cleared on load, and never persisted.
-- Undo and redo restore captured state and **never re-run** an operation or a provider.
+- The policy is declared when the graph is opened: `none`, `bounded(n)` or `full`, the default.
+- Entries are structurally shared before and after snapshots. They are in memory only, cleared on load and never persisted.
+- Undo and redo restore captured state. They never run an operation or a provider again.
 - A new edit after an undo discards the redo branch.
-- History policy `none` is the expected setting for a rebuildable observation graph (§2.11).
 
 ### 4.5 Receipts
 
-Every commit, undo and redo returns a receipt and emits it as an event (§7.3). Fields:
-- `receipt_id`, `document_id`
-- operation name, client role
-- session, registry generation
-- revision before → after
+Every commit, undo and redo returns a receipt and emits it as an event (§7.3). It holds:
+- `receipt_id`, `document_id` and `kind`: commit, undo or redo
+- operation name and client role
+- session and registry generation, and the form of fence used
+- revision before and after
 - created, touched and deleted node ids
 - `redo_branch_discarded`, undo and redo depth
+- for undo and redo, `restores_receipt_id`
+- when they apply: `rebased`, the command's `cause` (`cardo-wire-v3.md` §18), and a `summary` value from the rules
 
-Receipts are not durable in core (§12).
-Receipts may carry an optional rules summary value from the validated stage.
+Receipts are in memory. A durable record is a product's own ledger (`cardo-subscriptions-v1.md`) or the agent action journal (`cardo-agent-v1.md`).
 
 ## 5. Validation layers
 
 | Layer | Written by | Runs where | Sees | Catches |
 |---|---|---|---|---|
 | Schema checks | nobody: derived from declarations | kernel | one node's fields | kinds, ranges, enums, required and unknown fields, reference targets |
-| Program `validate` | program author (Python) | program | one node of its own type, read-only | per-object rules a schema cannot state (e.g. corner radius ≤ ½ min(width, height)) |
-| Rules `validate` | kernel (Rust) | owner thread | the whole graph at load; the whole candidate at stage unless the rules narrow it (§4.2 step 6) | cross-node rules (e.g. edge endpoints attachable, style slots resolvable) |
+| Program `validate` | program author (Python) | program | one node of its own type, read-only | rules about one object that a schema cannot state, such as a corner radius of at most half the shorter side |
+| Rules `validate` | kernel (Rust), or a module's `rules.py`, which replaces it for that module's graphs (`cardo-lattice-v1.md` §3.4) | owner thread, which waits for `rules.py` | the whole graph at load; the whole candidate at stage unless the rules narrow it (§4.2 step 6) | rules across nodes |
 
-Rule of thumb: a rule the schema can express is declared, not coded. A rule about one object goes in the program. A rule about relationships or the whole graph goes in the rules.
+A module can also declare named checks on single values (`cardo-lattice-v1.md` §3.15).
+
+If a schema can express a rule, declare it. Put a rule about one object in the program, and a rule about relationships or the whole graph in the rules.
 
 ## 6. Operations
 
 ### 6.1 Handlers
 
 An operation is a declaration plus exactly one handler.
-- The declaration gives: name, description, input schema and output schema, plus what changes how the operation is run: its kind (command or ingest), effect (read or write), how it is addressed (`fences`: by graph, or by mount with no graph fence), and optional idempotency, held-answer and ingest fields (`docs/cardo-wire-v3.md` §4, §16 and §28; ingest v1 §3.1).
-- The handler runs on the owner, after the fence check where the operation takes one, with access to the graph and the kernel services. There is no per-operation capability scoping; handlers are trusted code (C-24856).
+- The declaration gives its name, description, input and output schemas, kind (command or ingest), effect (read or write), and how it is addressed (`fences`: by graph, or by mount with no graph fence). It may add idempotency, held-answer and ingest fields (`cardo-wire-v3.md` §4, §16 and §28; ingest §3.1).
+- A Rust-bound handler runs on the owner, after the fence check where the operation takes one, with access to the graph and the kernel services. A program's handler runs in its own process (§6.2). Handlers are trusted code: capabilities are not scoped per operation.
 - Discovery and agent tool surfaces are generated from these declarations.
+- Rust providers register an operation by binding a Rust handler.
 
 ### 6.2 Program operations
 
-Programs may register graph-addressed operations. Such an operation:
-- is declared with schemas in the Registry and runs in the program;
-- receives a read-only snapshot plus its arguments: `{"snapshot": {"fence", "generation", "nodes", "history"}, "arguments"}`. The history readback carries `undo_depth` and `redo_depth` from the same graph state (`docs/cardo-wire-v3.md` §6.1);
-- returns a **proposed edit batch** carrying the fence and generation it read at: exactly `{"fence", "generation", "edits", "value"}`, with unknown keys refused. The kernel's decoder turns `edits` into its rules' edits;
-- enters the write lane for a write (§4.3) and commits through the normal path. A read returns its value with the fence it read and must supply an empty `edits` array;
-- never touches state directly;
-- is never re-run by undo.
+A program may register operations, with schemas declared in the Registry. One addressed to a graph runs in the program on a read-only snapshot, `{"fence", "generation", "nodes", "history"}`, and its arguments. `history` carries `undo_depth` and `redo_depth` from the same graph state (`cardo-wire-v3.md` §6.1). The operation returns **proposed edits**, which commit through the normal path. It never touches state directly, and undo never runs it again.
 
-A program error, timeout, cancel, stale fence or moved generation discards the batch without a receipt.
+There are two forms:
 
-An ingest operation is a program operation of a different shape: no snapshot, and its call runs outside the lane (ingest v1 §3).
+| | Python handler (`@operation`) | Whole-snapshot worker operation |
+|---|---|---|
+| Host side | what cardo-app sets up for modules and programs | a worker a host registers itself, with `CoreAdapter::worker` or `in_process_worker`. One registered with `call_worker` follows the other column |
+| Receives | `{arguments, snapshot, caller, owner}`, plus `record_scans` for a write | `{snapshot, arguments}` |
+| Returns | `{value, edits?, reads?, scans?}` | exactly `{fence, generation, edits, value}`: the fence and generation it was given |
+| Commits under | a node-scoped fence of what it read | the whole-graph fence |
+| Write lane (§4.3) | for the commit only | for the whole call |
+| Edits | core edits, or the rules' own edits, not both | the rules' own edits |
 
-Rust providers register operations by binding a Rust handler.
+A fence the caller sends to a Python handler is checked when the call is dispatched. The commit is checked against the caller's own node-scoped reads, if it sent any, and what the handler read.
+
+Unknown keys in an answer are refused. A read returns its value with the fence it read; a worker operation's read must return an empty `edits`. `cardo-programs-v1.md` §4.5 describes the Python side.
+
+A program error, timeout, cancel, stale fence or moved generation discards the edits without a receipt.
+
+An ingest operation is a different shape: it gets no snapshot, and its call runs outside the lane (ingest §3).
 
 ## 7. Runtime rules the core depends on
 
 ### 7.1 Ownership
 
-- One owner thread in cardo-runtime owns every graph open on that owner. A process may run several owners, each on its own thread, behind one socket (`docs/cardo-wire-v3.md` §2).
-- `Graph` is plain synchronous data with no locks and no async.
-- Commands arrive as messages.
-- Graphs must be `Send`, not `Sync`.
+- One owner thread in cardo-runtime owns every graph open on it. A process may run several owners, each on its own thread, behind one socket (`cardo-wire-v3.md` §2).
+- `Graph` is plain synchronous data with no locks and no async. It must be `Send`, not `Sync`. Commands arrive as messages.
 
 ### 7.2 Many graphs
 
-- The owner holds graph id → `Graph` and routes a fenced request by the fence's graph id.
-- The wire exposes graph lifecycle through `graph.open` and `graph.close` (`docs/cardo-wire-v3.md` §8).
-- Each graph has its own session, revision, history, receipts and id-provision set.
+- The owner routes a fenced request by the fence's graph id. Each graph has its own session, revision, history, receipts and issued ids.
 - There are no cross-graph batches.
+- `graph.open` and `graph.close` are the wire lifecycle (`cardo-wire-v3.md` §8).
 
 ### 7.3 Events
 
-Every commit, undo, redo and settled result is published in order to subscribers, with a cursor. A slow subscriber never stalls commands: each has a bounded queue. On overflow the subscription ends with exactly one Lagged, delivered after the changes already queued and without waiting for a later change. Recover by subscribing again, which returns a snapshot and cursor atomically. A lagged subscription is never re-armed; a snapshot (resync) taken on it is only a snapshot.
+Every commit, undo, redo and settled result is published in order to subscribers, with a cursor. A slow subscriber never stalls commands, because each has a bounded queue. On overflow the subscription ends with exactly one Lagged, delivered after the changes already queued and without waiting for a later change. To recover, subscribe again, which returns a snapshot and a cursor atomically. A lagged subscription is never re-armed; a resync taken on it is only a snapshot.
 
 ## 8. Persistence and unavailable content
 
@@ -390,114 +349,83 @@ Every commit, undo, redo and settled result is published in order to subscribers
 
 Each graph declares one durability mode when it is opened:
 
-- **Per-commit** (for example cardo-ui's `ui` graph): the store write happens inside commit, after all checks and before the swap. A store failure refuses the commit and leaves state unchanged.
-- **Explicit save** (arris): commits live in memory until a `save` operation runs.
-- **None** (rebuildable graphs only, §2.12): never persisted; re-ingested on start or initialized with admitted inline observation content.
+- **Per-commit**, the default for a kernel's graphs (`FileStore::new(path, format)`, attached with `Graph::set_store`): commit, undo and redo write the store after all checks and before the swap. A store failure refuses the commit and leaves the graph in memory unchanged.
+- **Explicit save** (`save(graph_data, path, format)`): commits live in memory until a `save` operation runs.
+- **None** (rebuildable graphs only, §2.12): never persisted. The graph opens empty, or from admitted inline content (`cardo-lattice-v1.md` §9.1.1).
 
-All modes that write use one routine (RULED C-24856):
-1. Write a temporary file in the destination directory.
-2. **Full-sync** the file. On macOS that means `F_FULLFSYNC`; plain `fsync` does not flush the drive cache.
+Per-commit mode survives a crash for every acknowledged commit. Explicit save survives one for each acknowledged save. Graphs persist independently: there is no atomic save across graphs.
+
+**Writing.** Both modes that write use `write_durable(path, bytes)`:
+1. Write a temporary file in the destination directory. It is named `.<name>.cardo-tmp.<pid>.<nanos>` and created with `create_new`.
+2. **Full-sync** the file. On macOS that means `F_FULLFSYNC`, which `File::sync_all` uses there; plain `fsync` does not flush the drive cache.
 3. Rename it over the destination.
-4. On Unix, **sync the directory** before acknowledging.
-5. On Windows, acknowledge after the flushed file replaces the destination in step 3. Windows omits the directory sync and never emits `DirectorySynced`. This covers process crashes on local NTFS. There is no guarantee for the directory entry under power loss.
+4. On Unix, **sync the directory**, then acknowledge.
+5. On Windows, acknowledge after the rename. There is no directory sync, and `DirectorySynced` is never emitted. This covers process crashes on local NTFS, not the directory entry under power loss.
 
-A failure before rename leaves the existing destination unchanged. A directory-sync failure after rename may leave changed destination bytes and is reported as uncertain, without a claim of unchanged bytes or a confirmed new saved baseline. Only per-commit mode claims crash durability for every acknowledged commit; explicit save claims it for the save alone. Protocol 3.5 explicit-save baseline, destination lock handoff and guarded lifecycle actions are owned by wire v3 §8.1; they do not add recovery machinery.
+A failure before the rename leaves the destination unchanged and removes the temporary file. If the directory sync fails after the rename, the destination may already hold the new bytes. An explicit save then reports `persistence_uncertain`. A per-commit write refuses `store_write_failed` without saying so, and reopening may yield the new revision. Load never reads temporary files; the next write removes stale ones.
 
-- Graphs persist independently. There is no atomic save across graphs.
-- cardo defines one generic native codec. Kernels own only their format identity and version.
-- **No migration (RULED, C-24851):** cardo-based arris starts a fresh native format. v1–v10 graphs are read with an old binary.
+Explicit-save lifecycle, destination locks and guarded close are in `cardo-wire-v3.md` §8.1. A `none` graph with no source and an explicit-save graph with no path create no file and take no lock.
 
-**In `cardo_core::persist`:**
-- **Per-commit:** attach `FileStore::new(path, format)` with `Graph::set_store`. Commit, undo and redo each write before the swap.
-- **Explicit save:** `save(graph_data, path, format)`.
-- **Load:** `load(path, format)` returns the `GraphData`, and `Graph::open` or `load` admits it. The graph keeps its id and revision and starts a new session. Runtime inline initialization calls `decode(bytes, format)` and the same saved-graph admission, including migrations and rules. It is not an edit or a synthetic receipt. Source-free `none` and pathless explicit-save openings create no file lock or backing file; actual source/durability paths and managed persisted graphs retain their locks.
-- **The routine** is `write_durable(path, bytes)`.
-  - Its temp file is `.<name>.cardo-tmp.<pid>.<nanos>`, created with `create_new`, then full-synced with `File::sync_all`. On Apple platforms std implements that as `fcntl(F_FULLFSYNC)`.
-  - A failure before the rename removes the temp file.
-  - Load never reads temp files. The next write removes stale ones; one owner thread per graph (§7.1) means no live write owns them.
-  - A directory-sync error after the rename is returned unacknowledged. A per-commit write then refuses while the file already holds the new revision. Reopening yields the new revision, which is still "old or new".
-- **The file:** pretty JSON with nodes in id order and a trailing newline:
-  `{"cardo_doms": 1, "format": <identity>, "format_version": <n>, "document_id", "revision", "nodes": [<node>]}`.
-  - Unknown top-level or node keys are refused (`codec_invalid`), as are a format or format version other than the declared one and any `cardo_doms` other than 1 (`format_unsupported`). Truncated or malformed JSON and duplicate node ids are refused too.
-  - Session state (issued ids) is not saved.
-- **Numbers are parsed exactly.** serde_json's default float parse is best-effort, and the workspace deliberately omits `float_roundtrip` (T-08873). Without an exact parse, about one computed f64 in ten would change text on every load and save, so unavailable layers would not be saved verbatim. So the codec reads each layer as raw text (serde_json's additive `raw_value` feature) and parses numbers with std. Do not "simplify" `decode` back to `serde_json::from_slice`: `tests/persist.rs` fails if you do.
-- **Crash proof:** `tests/crash.rs` SIGKILLs a real child process in three places: before the rename, after the rename, and after the directory sync but before the acknowledgement. Reopening yields exactly the old or the new revision.
+**Loading.** `load(path, format)` returns the `GraphData`, and `Graph::open` or `load` admits it. The graph keeps its id and revision and starts a new session. Inline initialization uses `decode(bytes, format)` and the same admission, migrations and rules included. It is not an edit and makes no receipt.
+
+**The file.** cardo defines one codec; a kernel owns only its format identity and version. The file is pretty JSON, with nodes in id order and a trailing newline:
+
+`{"cardo_doms": 1, "format": <identity>, "format_version": <n>, "document_id", "revision", "nodes": [<node>]}`
+
+- Unknown top-level or node keys are refused `codec_invalid`. A format or version other than the declared one, or a `cardo_doms` other than 1, is refused `format_unsupported`. Malformed JSON and duplicate node ids are refused too.
+- Issued ids are not saved.
+- **Numbers are parsed exactly.** serde_json's default float parse is best-effort, and would change some values on every load and save. The workspace leaves its `float_roundtrip` feature off, because a library's feature is forced on every consumer. So the codec reads each layer as raw text and parses numbers with std. Do not simplify `decode` to `serde_json::from_slice`; `crates/cardo-core/tests/persist.rs` fails if you do.
+
+`crates/cardo-core/tests/crash.rs` kills a real child process before the rename, after it, and after the directory sync but before the acknowledgement. Reopening yields exactly the old or the new revision.
 
 ### 8.2 Unavailable content
 
 A node whose type or `schema_version` is absent from the Context:
 - is **kept**, **saved verbatim** and **inspectable**;
-- refuses edits that touch it;
-- is skipped by evaluation, which reports an explicit `unavailable` result.
+- refuses edits that touch it (`node_unavailable`), except a declared migration (§3.2).
 
-The refusal also extends to nodes that depend on it through a **required** reference, found from the declared references. The rest of the graph stays editable. Load preserves unavailable content and still applies the codec, structure, schema and graph admission checks (§4.2 and §8.1).
+Discovery counts such nodes per type. The refusal extends to nodes that refer to it directly through a **required** reference. The rest of the graph stays editable. Load preserves unavailable content and still applies the codec, structure, schema and graph checks.
 
 ## 9. Boundary with derived work
 
-cardo-execution owns jobs, currentness and results.
-- A job binds the graph fence, the registry generation and the inputs it read.
-- An edit or a provider change makes older jobs obsolete immediately, and a late result is never published as current.
-- There is one currentness predicate. Consumers do not invent competing freshness rules (shadow-architecture §4).
+cardo-execution owns jobs, currentness and results (`cardo-lattice-v1.md` §9.5).
+- A job binds the graph fence, the registry and provider generations, and the product's own context for the question.
+- An edit or a provider change makes older jobs obsolete at once. A late result is never published as current.
+- The job table decides what is current. Consumers read that state and do not add freshness rules of their own.
 
-Foundry's persisted currentness (HEAD, config revision, entry version, handler digest) is the first requirement this boundary must satisfy. That design belongs to the execution spec, not this one. When a run settles, Foundry publishes its outcome as an observation node (§2.9, upserted by natural key), so readers see the current situation without consulting execution.
+A product that wants readers to see an outcome without consulting execution publishes it as an observation, upserted by natural key.
 
 ## 11. Adoption and performance
 
 ### 11.1 Positive adoption gate
 
-P-00520 extracted a core that its original product never adopted, and it passed on preservation alone. So adoption is gated positively: a source scan proves that a kernel's rules declare no revision counter, undo stack or commit of its own and that its graph is a cardo `Graph`, and the scan is shown to fail when a local undo stack is restored. In this repo the scan is `scripts/check_graph_adoption.py` over the nonvisual reference kernel, run by `just check`; each product carries its own.
-
-Every consumer workspace also runs an unused-dependency gate (`cargo machete` here), because a declared-but-unused dependency is how P-00520's graph checks were satisfied.
+A kernel can link cardo and still keep a revision counter or undo stack of its own. So `scripts/check_graph_adoption.py`, run by `just check`, scans the reference kernel in `crates/nonvisual-domain`. It fails if the rules declare a revision counter, undo stack or commit of their own, or if the graph is not a cardo `Graph`. Each product carries its own scan and an unused-dependency check (`cargo machete` here).
 
 ### 11.2 Performance budget
 
-A reproducible release example (`cargo run --release --locked -p cardo-core --example perf`) exercises a 10,000-node synthetic graph with `group` and ordered `owner` links, JSON payloads, and declared references. On arm64 / Rust 1.98.1, as medians of five runs, stage + commit (copy, apply, full checks, install) took 5.73 ms for one node and 4.74 ms for 100 nodes. Restoring a shared snapshot took 3 µs; retained history cost was approximately 13 KiB per entry, measured by RSS delta across 1,000 entries. Typed-view decode averaged 0.201 µs cold and 0.016 µs cached across 1,000 nodes.
+`cargo run --release --locked -p cardo-core --example perf` measures a synthetic 10,000-node graph with two hierarchies, JSON payloads and declared references. It runs through the Graph guard with full history. These are medians of five runs on arm64 with Rust 1.98.1, on a machine busy with other builds. No gate enforces the budget.
 
-Through the Graph guard (fence check, stage, full checks, commit with full history), medians of five runs were 4.9 ms for one node and 6.4 ms for 100 nodes, undo about 1 µs and about 13.5 KiB per retained history entry, all within the thresholds below.
-
-Thresholds on this fixture (not enforced by a gate): one-node stage + commit <16 ms, 100-node <20 ms, undo <1 ms, history <32 KiB/entry, cold typed-view decode <20 µs, cached <2 µs. `im::OrdMap` was selected over `rpds::HashTrieMap`: 1,000 clone-and-edit operations on 10,000 keys took 297 µs versus 353 µs in a small local comparison, and `im` provides deterministic ordered iteration.
+| Measure | Measured | Budget |
+|---|---|---|
+| stage and commit, 1 node | 0.34 ms | < 16 ms |
+| stage and commit, 100 nodes | 1.5 ms | < 20 ms |
+| undo | about 1 µs | < 1 ms |
+| retained history, per entry | about 14 KiB | < 32 KiB |
+| typed-view decode, cold | 0.36 µs | < 20 µs |
+| typed-view decode, cached | 0.035 µs | < 2 µs |
 
 ## 12. Specified, not built
 
-| Not built | Spec | Until |
+| Not built | Section | Until |
 |---|---|---|
-| The `key`, `children` and `all` read predicates as wire predicates, children- and type-revisions, automatic read recording outside Python handlers (lattice §3.3), and rebase for stages with program checks | §4.1, §4.2 | a decisions writer that contends |
-| Write-lane bounds: capacity, wait deadline, fairness (Daedalus F3) | §4.3 | a real backlog |
-| A store other than a file. `CommitStore` is the interface; `FileStore` is its only implementation | §8.1 | a product needs one |
-| Trials (retained stages, re-stage on apply). Removed 2026-09-25 by Lance's ruling; no consumer | — | a consumer needs evaluate-before-commit |
-| A persisted record of core receipts. Receipts and events are core's evidence surface and live in memory. Durable records are a product's own ledger (`cardo-subscriptions-v1.md`) and the agent action journal (`cardo-agent-v1.md`) | §4.5 | — |
+| The read predicates `key(T, K)` (no node, or node X, has natural key K), `children(P, H) @ c` (the children of P in hierarchy H and their order are unchanged) and `all(T) @ t` (the set of nodes of type T is unchanged). They need a children-revision per parent per hierarchy, bumped when membership or order changes, and a type-revision per type, bumped when a node of it is created, changed or deleted | §4.1 | a writer contends for the same collections |
+| Automatic read recording outside Python handlers | §4.1 | the same |
+| Rebase for a stage whose program checks have not finished | §4.2 | the same |
+| Write-lane capacity, wait deadline and fairness | §4.3 | a real backlog |
+| A store other than a file. `CommitStore` is the interface and `FileStore` its only implementation | §8.1 | a product needs one |
+| Trials: keeping a stage to evaluate and then commit. `graph.batch` has a dry run (`cardo-wire-v3.md` §7.1) | — | a consumer needs it |
+| Persisted core receipts | §4.5 | — |
 
 ## 13. Decision log
 
-| Id | Decision | Status |
-|---|---|---|
-| A1 | Every graph is one typed-node model; node meaning opaque; required for every kernel | RULED C-24848, amended C-24851, named C-24853 |
-| A1.a | Hierarchies declared; arris `group` + `owner`; three node layers; field mapping | RULED C-24852 |
-| A1.b | Symbols under a `defs` root; planes as a domain attribute with hierarchy sort keys | RULED C-24852 |
-| A1.c | Identity reuses arris rules; `ids.provision`; no extra gates | RULED C-24852 |
-| A1.d | JSON payloads with typed views | RULED C-24851, C-24854 |
-| A1.e | Structural sharing; no migration; derived data never in the graph; non-node data | RULED C-24851, C-24854 |
-| A2 | Immutable Context per generation; generation re-checked at commit; verbatim undo | RULED C-24854 |
-| A3 | `{document_id, session, revision}` in every build; load restores revision; explicit `current` only in-process | RULED C-24854 |
-| A4 | One owner thread, synchronous data, `Send` not `Sync` | RULED C-24854 |
-| A4.a | Many graphs per runtime; no cross-graph batches | RULED C-24850 |
-| B1 | Per-graph write lane for asynchronous program checks | RULED C-24854 |
-| B2 | Per-graph history policy; structurally shared; in memory | RULED C-24854 |
-| B3 | Receipt fields; emitted as events | RULED C-24854 |
-| B4 | Trials as retained stages with full re-check | RETIRED (Lance 2026-09-25) |
-| C1 | Per-commit or explicit-save durability; one atomic write routine; independent graphs | RULED C-24854 |
-| C2 | Per-node unavailable content, extended over required references | RULED C-24854 |
-| D1 | Program operations return proposed edits | RULED C-24849 |
-| D2 | Keyed Registry families; declarations carry schemas; snapshot per generation; content model v1 | RULED C-24854 |
-| D2.a | `json` field kind | mable T-08883 |
-| D2.b | `nullable` object fields | mable T-08875 |
-| F1 | Foundry's graph is the project situational model; fitkit config outside the graph | RULED C-24855 |
-| F2 | Observations with provenance allowed in a graph | RULED C-24855 |
-| F3 | Mirrored data is a convention; no kernel write-authority enforcement | RULED C-24855, amended C-24856 |
-| F4 | Node-scoped fences (A3 extension) with read predicates (node, absence, natural key, children, type set); automatic reads for program operations | RULED C-24855, C-24856 |
-| F5 | Upsert by natural key; current situation only, never a ledger | RULED C-24855 |
-| F6 | Rebuildable graphs; durability `none` allowed for them | RULED C-24855 |
-| R1 | Never swap a stale candidate; re-stage against live state | RULED C-24856 (Daedalus F2) |
-| R2 | Durable write: full sync, rename, directory sync, then ack | RULED C-24856 (Daedalus F5) |
-| R3 | Write-lane bounds (capacity, wait deadline, fairness) | DEFERRED C-24856 (Daedalus F3); not built |
-| R4 | No mirror authority enforcement or operation facets | RULED C-24856 (Daedalus F4 rejected) |
+Each decision is now stated in the section it governs. Project-wide rulings are in `decisions.md`.
