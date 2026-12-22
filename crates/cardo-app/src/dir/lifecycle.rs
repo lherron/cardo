@@ -1,5 +1,6 @@
 //! Directory load, unload, and declarations reserved by the running kernel.
 
+use super::ledger::ledger_unavailable;
 use super::*;
 use std::sync::atomic::Ordering;
 
@@ -318,31 +319,32 @@ impl Dirs {
                 return Err(fail(refused, &process));
             }
         };
+        // From here a refused step also takes back the provider and the
+        // graphs opened so far.
+        let undo = |opened: &[String], refused: Refused| {
+            for graph in opened {
+                let _ = send(client, "document.close", json!({"document_id": graph}));
+            }
+            let _ = send(client, "registry.disable", json!({"provider": identity}));
+            lock(&self.rule_processes).remove(&identity);
+            fail(refused, &process)
+        };
         // Open its graphs, restored from the instance's state when saved.
         let mut opened = Vec::new();
         for graph in &checked.graphs {
             match self.open_graph(client, &dir, graph) {
                 Ok(graph_name) => opened.push(graph_name),
-                Err(refused) => {
-                    for done in &opened {
-                        let _ = send(client, "document.close", json!({"document_id": done}));
-                    }
-                    let _ = send(client, "registry.disable", json!({"provider": identity}));
-                    lock(&self.rule_processes).remove(&identity);
-                    return Err(fail(refused, &process));
-                }
+                Err(refused) => return Err(undo(&opened, refused)),
             }
         }
         if origin != Origin::Ordered {
             self.ledgers
-                .activate(&name, &checked.ledgers)
+                .prepare(checked.ledgers.clone())
+                .and_then(|prepared| self.ledgers.activate(&name, prepared))
                 .map_err(|e| {
-                    Refused::one(
-                        &dir,
-                        "ledgers",
-                        "ledger_unavailable",
-                        e.to_string(),
-                        "check the managed store and retry the load".into(),
+                    undo(
+                        &opened,
+                        ledger_unavailable(&dir, &e, "check the managed store and retry the load"),
                     )
                 })?;
         }

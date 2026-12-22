@@ -975,7 +975,7 @@ notes/
 7. **The graphs** open from `state/<kernel>/<instance>/graphs/<graph>.doms.json`, restored when the file exists, in the kernel's saved-graph format. A kernel started with only modules saves in the format `cardo`. A kernel with no format refuses a module with graphs, `format_required`.
 8. **The programs**, `programs/*.py`, start under the supervisor (programs v1 §2). Each gets one JSON configuration line with `socket`, `mount`, `dir`, `directory`, `program` and the rest of lattice §9.6's table.
 
-A step that refuses undoes the ones before it: the graphs it opened close, the provider is disabled and the handler process stops. One case isn't undone: `ledger_unavailable`, when the managed store can't activate the module's ledgers, leaves the provider enabled, the graphs open and the handler process running.
+A step that refuses undoes the ones before it: the graphs it opened close, the provider is disabled and the handler process stops. Three refusals come from outside the module: `directory_unreadable` when the path doesn't resolve, `enable_failed` when the kernel couldn't take the provider (the kernel log has the cause), and `ledger_unavailable` when the managed store can't serve the module's ledgers.
 
 **Remembering.** A module loaded at run time is written to `state/<kernel>/<instance>/dirs.json` and loaded again at the next start. If it is refused then, the kernel serves without it, still remembers it, and reports it in `modules_failed`. A `.module()` module that is refused stops the start instead.
 
@@ -1076,7 +1076,7 @@ A kernel watches its modules and reloads a changed one. Filesystem notifications
 | Cold | — | A start. |
 
 - **Graphs follow the manifest.** An added graph opens. A removed one closes, and what it saved stays. A changed entry closes and opens again.
-- **A reload refused before the registry takes it changes nothing.** The running generation and its process keep serving. Only `ledger_unavailable` can come after, with the new generation published. A changed manifest `name` refuses `name_changed`.
+- **A reload refused before the registry takes it changes nothing.** The running generation and its process keep serving. After `ledger_unavailable`, correct the store and save any file of the module again to retry. A changed manifest `name` refuses `name_changed`.
 - **Calls in flight finish.** The old process finishes the call it is running, within its deadline, then exits. An unfenced or read call returns its result across the reload. A write that proposes edits refuses `registry_generation_moved`, so read again and retry. So does a call still waiting for the old process.
 - **`requirements.txt` isn't in the hot set.** A change to it alone is not noticed. The next hot change to the module checks it (see below). Modules in ordered roots do check it alone.
 - **Save whole files.** An in-place write that pauses can expose a half-written file. Write to a temporary name and rename it over the original.

@@ -23,6 +23,12 @@ struct State {
     sources: LedgerSources,
     active: Mutex<BTreeMap<String, Value>>,
 }
+/// A module's ledgers, ready to serve, and the row schema each had before.
+#[derive(Default)]
+pub(super) struct Prepared {
+    readers: Vec<(Value, Arc<dyn LedgerSource>)>,
+    previous: Vec<(String, Option<String>)>,
+}
 pub(crate) struct Ledgers {
     state: Arc<State>,
     path: std::io::Result<PathBuf>,
@@ -33,6 +39,16 @@ pub(crate) struct Ledgers {
 
 fn failed(message: impl ToString) -> Value {
     json!({"code":"ledger_unavailable", "message":message.to_string(), "fix":"check the managed store and kernel log, then retry"})
+}
+/// The refusal of a load or reload whose ledgers cannot be served.
+pub(super) fn ledger_unavailable(dir: &Path, error: &Value, fix: &str) -> Refused {
+    Refused::one(
+        dir,
+        "ledgers",
+        "ledger_unavailable",
+        error["message"].as_str().unwrap_or_default().to_owned(),
+        fix.into(),
+    )
 }
 fn incompatible(old: &Value, new: &Value) -> bool {
     if old == new {
@@ -366,26 +382,81 @@ impl Ledgers {
             Err(Refused::new(dir, bad))
         }
     }
-    pub(super) fn activate(&self, directory: &str, declarations: &[Value]) -> Result<(), Value> {
+    /// Every step of declaring a module's ledgers that can fail for an
+    /// outside reason, before anything is served. The caller then either
+    /// passes the result to [`activate`](Self::activate) or, when a later
+    /// step refuses, to [`undo`](Self::undo).
+    pub(super) fn prepare(&self, declarations: Vec<Value>) -> Result<Prepared, Value> {
         if declarations.is_empty() {
-            self.remove(directory);
-            return Ok(());
+            return Ok(Prepared::default());
         }
         let store = (self.state.open)().ok_or_else(|| failed("managed store did not open"))?;
         self.bind().map_err(failed)?;
-        let mut readers = Vec::new();
+        let mut previous = Vec::new();
         store.write(|tx| {
-            for d in declarations {
+            for d in &declarations {
                 let name = d["name"].as_str().unwrap();
+                let old: Option<String> = tx
+                    .prepare("SELECT row_schema FROM cardo_ledger_schemas WHERE ledger=?1")?
+                    .query_map([name], |row| row.get(0))?
+                    .next()
+                    .transpose()?;
+                previous.push((name.to_owned(), old));
                 tx.execute("INSERT INTO cardo_ledger_schemas (ledger,row_schema) VALUES (?1,?2) ON CONFLICT(ledger) DO UPDATE SET row_schema=excluded.row_schema",[name,&d["row"].to_string()])?;
                 Ledger::new(name).open(tx)?;
             } Ok(())
         }).map_err(failed)?;
+        let mut prepared = Prepared {
+            readers: Vec::new(),
+            previous,
+        };
         for d in declarations {
-            readers.push((
-                d.clone(),
-                Arc::new(store.ledger(d["name"].as_str().unwrap()).map_err(failed)?),
-            ));
+            match store.ledger(d["name"].as_str().unwrap()) {
+                Ok(reader) => prepared.readers.push((d, Arc::new(reader))),
+                Err(error) => {
+                    self.undo(prepared);
+                    return Err(failed(error));
+                }
+            }
+        }
+        Ok(prepared)
+    }
+    /// Puts back the row schemas that `prepared` replaced, so a refused
+    /// module does not decide what its next version must be compatible with.
+    pub(super) fn undo(&self, prepared: Prepared) {
+        if prepared.previous.is_empty() {
+            return;
+        }
+        let Some(store) = (self.state.open)() else {
+            return;
+        };
+        let restored = store.write(|tx| {
+            for (name, old) in &prepared.previous {
+                match old {
+                    Some(schema) => tx.execute(
+                        "UPDATE cardo_ledger_schemas SET row_schema=?2 WHERE ledger=?1",
+                        [name, schema],
+                    )?,
+                    None => {
+                        tx.execute("DELETE FROM cardo_ledger_schemas WHERE ledger=?1", [name])?
+                    }
+                };
+            }
+            Ok(())
+        });
+        if let Err(error) = restored {
+            cardo_runtime::perf::emit_log(json!({
+                "ts": crate::log::now(), "level": "warn",
+                "component": "modules", "event": "ledger.schema_not_restored",
+                "data": {"message": error.to_string()}
+            }));
+        }
+    }
+    /// Serves what `prepared` holds in place of the module's ledgers so far.
+    pub(super) fn activate(&self, directory: &str, prepared: Prepared) -> Result<(), Value> {
+        if prepared.readers.is_empty() {
+            self.remove(directory);
+            return Ok(());
         }
         let mut active = lock(&self.state.active);
         let removed = active
@@ -393,19 +464,20 @@ impl Ledgers {
             .filter(|name| name.starts_with(&format!("{directory}.")))
             .cloned()
             .collect::<Vec<_>>();
-        let added = readers.iter().map(|(_,reader)| (
-            reader.clone() as Arc<dyn LedgerSource>,
+        let added = prepared.readers.iter().map(|(_,reader)| (
+            reader.clone(),
             json!({"kind":"object","fields":{"kinds":{"kind":"array","items":{"kind":"string"}}}}),
             "append-only; rows retained after unload".to_string(),
         )).collect();
-        self.state
-            .sources
-            .replace(&removed, added)
-            .map_err(failed)?;
+        if let Err(error) = self.state.sources.replace(&removed, added) {
+            drop(active);
+            self.undo(prepared);
+            return Err(failed(error));
+        }
         for name in removed {
             active.remove(&name);
         }
-        for (d, _) in readers {
+        for (d, _) in prepared.readers {
             active.insert(d["name"].as_str().unwrap().into(), d["row"].clone());
         }
         Ok(())

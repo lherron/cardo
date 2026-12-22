@@ -30,6 +30,7 @@
 //! every loaded directory now; with nothing changed it changes nothing and
 //! says so.
 
+use super::ledger::ledger_unavailable;
 use super::ordered::{Observation, candidate_fingerprint};
 use super::process::{self, HandlerProcess};
 use super::{Dirs, Program, Refused, lock, violation};
@@ -41,6 +42,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+
+/// How to retry a reload whose ledgers were unavailable.
+const RETRY: &str = "check the managed store, then save any file of the module again";
 
 /// A directory's files by their path under it, and their bytes.
 pub(crate) type Files = BTreeMap<String, Vec<u8>>;
@@ -202,7 +206,7 @@ pub(super) struct Reloaded {
     generation: Value,
     opened: Vec<String>,
     closed: Vec<String>,
-    /// A graph that did not open after the generation moved.
+    /// What failed after the generation moved, such as a graph that did not open.
     violations: Vec<Value>,
 }
 
@@ -381,7 +385,12 @@ impl Dirs {
                 Err(refused) => Err(refused.clone()),
             };
             let outcome = self.report_hot(client, name, cause, declarations);
-            if outcome["violations"][0]["rule"] != "waiting"
+            // Neither refusal is about these files, so the same ones may load
+            // later: a waiting module on the watch cadence, one whose ledgers
+            // were unavailable when any of its files is saved again.
+            let rule = &outcome["violations"][0]["rule"];
+            if rule != "waiting"
+                && rule != "ledger_unavailable"
                 && let Some(loaded) = lock(&self.loaded).get_mut(name)
             {
                 loaded.hot = files;
@@ -522,6 +531,17 @@ impl Dirs {
             stop(&process);
             return Err(super::ordered::tree_changed(dir));
         }
+        // Its ledgers are made ready first: that can fail, and the registry
+        // step cannot be taken back.
+        let ledgers = if ordered.is_none() {
+            let prepared = self.ledgers.prepare(checked.ledgers.clone());
+            Some(prepared.map_err(|e| {
+                stop(&process);
+                ledger_unavailable(dir, &e, RETRY)
+            })?)
+        } else {
+            None
+        };
         let commands = self.commands_for(name, dir, &checked);
         lock(&self.staged).insert(
             identity.clone(),
@@ -542,6 +562,9 @@ impl Dirs {
             Ok(answer) => answer["generation"].clone(),
             Err(failed) => {
                 stop(&process);
+                if let Some(prepared) = ledgers {
+                    self.ledgers.undo(prepared);
+                }
                 return Err(match failed {
                     Failed::Outcome(RequestOutcome::Command(CommandOutcome::Refused {
                         failure,
@@ -556,16 +579,12 @@ impl Dirs {
                 });
             }
         };
-        if ordered.is_none() {
-            self.ledgers.activate(name, &checked.ledgers).map_err(|e| {
-                Refused::one(
-                    dir,
-                    "ledgers",
-                    "ledger_unavailable",
-                    e.to_string(),
-                    "check the managed store and retry reload".into(),
-                )
-            })?;
+        let mut late_violations = Vec::new();
+        if let Some(prepared) = ledgers {
+            // Only a source the kernel declared since the check can refuse now.
+            if let Err(e) = self.ledgers.activate(name, prepared) {
+                late_violations = ledger_unavailable(dir, &e, RETRY).violations;
+            }
             self.stop_feeds(client, name);
         }
         // The new generation serves. The old process finishes its calls.
@@ -615,7 +634,6 @@ impl Dirs {
             }
         }
         let mut opened = Vec::new();
-        let mut graph_violations = Vec::new();
         for spec in &checked.graphs {
             let graph = spec["graph"].as_str().unwrap_or("").to_string();
             if open.contains(&graph) {
@@ -626,7 +644,7 @@ impl Dirs {
                     open.push(graph.clone());
                     opened.push(graph);
                 }
-                Err(refused) => graph_violations.extend(refused.violations),
+                Err(refused) => late_violations.extend(refused.violations),
             }
         }
         let feeds = self.start_feeds(client, dir, &checked);
@@ -641,7 +659,7 @@ impl Dirs {
             generation,
             opened,
             closed,
-            violations: graph_violations,
+            violations: late_violations,
         })
     }
 
