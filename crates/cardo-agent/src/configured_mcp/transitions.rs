@@ -184,8 +184,11 @@ impl DelegatedExecution for DelegatedExecutionHost {
                 truncated: false,
             }
         } else {
-            self.projector
-                .project(provider_outcome, descriptor.max_output_bytes)?
+            crate::action::projected(
+                self.projector.as_ref(),
+                provider_outcome,
+                descriptor.max_output_bytes,
+            )
         };
         // The outcome and the bounded projection become durable together, so
         // there is never a persisted outcome without the projection the ack

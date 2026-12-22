@@ -14,6 +14,22 @@ fn capture_omitted_projection() -> DeliveredProjection {
     }
 }
 
+/// The projector's result, or `delivery_failed` with its error. The effect has
+/// happened by now, so a projector that fails must not leave the action open.
+pub(crate) fn projected(
+    projector: &dyn ResultProjector,
+    outcome: ProviderOutcome,
+    limit: u64,
+) -> DeliveredProjection {
+    projector
+        .project(outcome, limit)
+        .unwrap_or_else(|error| DeliveredProjection {
+            value: json!({"status":"delivery_failed", "code":error.code, "message":error.message}),
+            capture_id: None,
+            truncated: false,
+        })
+}
+
 impl HostExecutor {
     /// Runs one proposal to the end on this thread and returns its record. A
     /// refusal is a record with status `Refused`, not an error.
@@ -216,10 +232,11 @@ impl HostExecutor {
                     "confirmed effect omitted outcome",
                 )
             })?;
-            record.delivered_projection = Some(
-                self.projector
-                    .project(outcome, descriptor.max_output_bytes)?,
-            );
+            record.delivered_projection = Some(projected(
+                self.projector.as_ref(),
+                outcome,
+                descriptor.max_output_bytes,
+            ));
             record = self.transition(record, ActionStatus::DeliveryPending)?;
         } else {
             // The reconciliation attempt itself is durable evidence. Keep the
@@ -427,14 +444,11 @@ impl HostExecutor {
                 true,
             );
         }
-        let projection = match self.projector.project(outcome, descriptor.max_output_bytes) {
-            Ok(projection) => projection,
-            Err(error) => DeliveredProjection {
-                value: json!({"status":"delivery_failed", "code":error.code, "message":error.message}),
-                capture_id: None,
-                truncated: false,
-            },
-        };
+        let projection = projected(
+            self.projector.as_ref(),
+            outcome,
+            descriptor.max_output_bytes,
+        );
         (projection, false)
     }
 
