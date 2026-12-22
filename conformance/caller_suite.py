@@ -30,7 +30,8 @@ def main():
         with (out / 'host.log').open('w') as log:
             host = subprocess.Popen([args.binary, 'serve', '--socket', path],
                                     stdout=log, stderr=log,
-                                    env={**os.environ, 'PRAESIDIUM_CALLER': 'wrong-parent'})
+                                    env={**os.environ, 'CARDO_CALLER': 'wrong-parent',
+                                         'PRAESIDIUM_CALLER': 'wrong-parent'})
             sockets = []
             try:
                 for _ in range(200):
