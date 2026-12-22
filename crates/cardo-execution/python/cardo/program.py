@@ -180,6 +180,7 @@ def main():
         module, _, function = entry.partition(':')
         loaded = importlib.import_module(module)
         _contribute(program, loaded)
+        program.alive()
         getattr(loaded, function or 'main')(program)
     except Stopped:
         exit_program(0)

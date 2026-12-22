@@ -93,7 +93,7 @@ def g4_several(suite):
     """G4's several-watch leg (amendment A2): one wait over a metric watch
     and a ledger watch. The program does nothing but wait, so three Nones
     in a row (twice the deadline) without a restart mean the wait ticks."""
-    h = wire_host(suite, 'multi', deadline=1500, proxy={}, wait_timeout=1.0)
+    h = wire_host(suite, 'multi', deadline=2500, proxy={}, wait_timeout=1.0)
     raw = None
     try:
         def firsts(after=0):
@@ -272,12 +272,14 @@ def g7(suite, broken):
 
 
 def g2_watch(suite, broken):
-    h = wire_host(suite, 'idle', deadline=1500, untick=broken)
+    # Program.alive() throttles heartbeats to 1 s; a 2.5 s deadline keeps 1.5 s
+    # of scheduler margin under load while still tripping within the 5.5 s hold.
+    h = wire_host(suite, 'idle', deadline=2500, untick=broken)
     try:
         first = eventually(lambda: seen(h, 'change'), 10)
         assert first and first[0]['change']['reset'], 'G2-watch setup: the program watches'
         pid = first[0]['pid']
-        time.sleep(4.5)
+        time.sleep(5.5)
         status = h.status()
         assert status['state'] == 'running' and status['restarts'] == 0 and status['pid'] == pid, \
             f'G2-watch a program idle on a quiet watch is not restarted: {status}'
@@ -286,12 +288,12 @@ def g2_watch(suite, broken):
 
 
 def g2_call(suite, broken):
-    h = wire_host(suite, 'held', deadline=1500, proxy={'hold': True}, timeout=4.5, untick=broken)
+    h = wire_host(suite, 'held', deadline=2500, proxy={'hold': True}, timeout=5.5, untick=broken)
     try:
         calling = eventually(lambda: seen(h, 'calling'), 10)
         assert calling, 'G2-call setup: the program made its call'
         pid = calling[0]['pid']
-        held = eventually(lambda: seen(h, 'held'), 8)
+        held = eventually(lambda: seen(h, 'held'), 10)
         status = h.status()
         assert held and held[0] == dict(held[0], pid=pid, held='CallTimeout') and status['restarts'] == 0 \
             and status['pid'] == pid, \
