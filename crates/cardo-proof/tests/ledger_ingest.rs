@@ -1,10 +1,12 @@
-//! S5 ledger-backed ingest through B1's in-process worker, on a runtime owner
-//! (docs/cardo-projections-v1.md §1–§3): a product's `facts` table and an S2
-//! ledger in one SQLite file, projected by a `LedgerIngest` binding. The
-//! bootstrap pages at call time, replay re-reads named keys, a replaced
-//! ledger resets the binding with its reason, and a call past its timeout
-//! stays visible in status. It lives here, not in cardo-runtime, because the
-//! runtime links no SQLite.
+//! Proves that a graph fed from a product's ledger converges on the product's
+//! state (`docs/cardo-projections-v1.md` §1 to §3).
+//!
+//! The product is a `facts` table and a ledger in one SQLite file, projected by a
+//! `LedgerIngest`. The bootstrap reads in pages, a replay re-reads the keys that
+//! rows name, a replaced ledger resets the feed and says why, and a call past its
+//! timeout shows in the status.
+//!
+//! It lives here because cardo-runtime links no SQLite.
 
 use cardo_core::graph::{CoreEdit, CoreRules};
 use cardo_core::{Format, Refusal};
@@ -130,7 +132,7 @@ impl Store {
         )
     }
 
-    /// The state change and its row commit together (S2), and the hub
+    /// The state change and its row commit together, and the hub
     /// announces the row.
     fn write(&self, key: &str, value: Option<&str>) -> i64 {
         let mut conn = connect(&self.path).expect("open");
@@ -489,7 +491,7 @@ fn ledger_ingest_bootstraps_replays_resets_and_shows_an_overrun() {
     assert!(!projected(&client).contains_key("c"));
     assert_eq!(status["cursor"]["incarnation"], incarnation);
 
-    // 3. B3: a replaced ledger resets the binding, which rebuilds from state
+    // 3. A replaced ledger resets the binding, which rebuilds from state
     //    and records why.
     store.replace();
     store.write("g", Some("7"));
@@ -498,7 +500,7 @@ fn ledger_ingest_bootstraps_replays_resets_and_shows_an_overrun() {
     assert_eq!(status["last_reset_reason"], json!("incarnation_changed"));
     assert_ne!(status["cursor"]["incarnation"], incarnation);
 
-    // 4. B1: a call past its timeout answers worker_timeout. While it runs
+    // 4. A call past its timeout answers worker_timeout. While it runs
     //    it is in view as an overrun, and the cursor stays.
     pause_ms.store(TIMEOUT.as_millis() as u64 * 2, Ordering::SeqCst);
     let before = status["cursor"].clone();

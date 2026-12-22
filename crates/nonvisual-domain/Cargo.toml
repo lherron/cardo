@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Independent nonvisual product domain, codec, profile, and execution adapter"
+description = "Reference cardo provider for typed records, used by the cardo-proof kernel"
 
 [dependencies]
 cardo-core = { path = "../cardo-core" }

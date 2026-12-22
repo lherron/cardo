@@ -1,4 +1,12 @@
-//! Real App and parts feed hosts for the conversion acceptance.
+//! `cardo-proof feed-fixture [--parts] [--modules-dir DIR]`: a kernel with one
+//! feed written in Rust.
+//!
+//! It shows a named feed that fails, recovers and catches up. The source fails
+//! until `feedproof.recover` is called, which also wakes the feed. With
+//! `--modules-dir` it does not fail, and it reads the value it reports from
+//! `data/value` in the module `feed-fixture.settings`. `--parts` composes the same
+//! kernel from `cardo_app::parts`.
+
 use cardo_app::parts::{Args, Health, Kernel, Limits, Openings, Setup};
 use cardo_app::{App, Exit, Feed, GraphSpec, Unfenced};
 use cardo_core::{Format, OperationDeclaration, ProviderDeclarations};

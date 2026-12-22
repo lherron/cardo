@@ -1,5 +1,11 @@
-//! Counted handlers for the batch prefix-cache conformance gates. This is
-//! an isolated test host, not a production configuration surface.
+//! `cardo-proof batch-fixture [--cache-off]`: a kernel that counts how often its
+//! handler runs, for `conformance/batch_dry_run_suite.py`.
+//!
+//! It proves that a growing dry run of `graph.batch` runs only its new calls, and
+//! that the answers are the same with that reuse switched off
+//! (`docs/cardo-wire-v3.md` §7.1). `batch-fixture.put` can also sleep, refuse or
+//! reserve an id, and `batch-fixture.count` answers the counts.
+
 use cardo_app::{App, Exit, GraphHandler, GraphSpec, Handler, OperationResult, Unfenced};
 use cardo_core::{CoreEdit, CoreRules, Format, OperationDeclaration};
 use serde_json::json;

@@ -1,4 +1,8 @@
-//! Reference-host workers and routed owners for the protocol 3 App.
+//! Parts of the reference kernel in `app.rs`: its Python worker files, its
+//! declarations, and the router that serves two owners.
+//!
+//! The router proves that owners on one socket stay isolated, and that one can
+//! be retired and started again while the other keeps serving.
 
 use crate::{
     INGEST_SOURCE, INGEST_WORKER, WORKER, expect_ok, nvext_declarations, nvingest_declarations,
@@ -21,9 +25,8 @@ pub fn workers(socket: &Path) -> std::path::PathBuf {
     worker_dir
 }
 
-/// The reference host's declarations: its own provider, `nvext`,
-/// `nvingest` and the terminal probe type. Protocol 3 has `owner_unknown`
-/// as a base code, so only protocol 2 declares it.
+/// The providers enabled beside `nonvisual`: an empty one named
+/// `cardo-proof`, `nvext`, `nvingest` and the attachable type.
 pub fn declarations() -> Vec<serde_json::Value> {
     vec![
         cardo_core::ProviderDeclarations::new("cardo-proof", "1").to_json(),
@@ -39,8 +42,8 @@ fn enable(client: &cardo_runtime::service::KernelClient) {
     }
 }
 
-/// The routed fixture: owners `a` and `b`, retired and revived through its
-/// host operations (wire v3 §3).
+/// Routes requests to owners `a` and `b`. Its own operations list, retire and
+/// revive them (`docs/cardo-wire-v3.md` §3).
 pub struct ProofRouter {
     owners: std::sync::Mutex<
         std::collections::BTreeMap<

@@ -1,7 +1,9 @@
-"""Wake-only file watcher for the nvingest proof provider.
+"""Watches the file `nvingest_worker.py` tails. It sends a wake at start and on
+each change, and never the data.
 
-The first stdin line is binding config. The pipe stays open; EOF ends the
-watcher, including when its host is killed without a cleanup callback.
+It proves that a source process can wake a feed. The first line on stdin is
+the feed's config. The pipe then stays open, and its end stops the watcher,
+even when the kernel is killed.
 """
 
 import json

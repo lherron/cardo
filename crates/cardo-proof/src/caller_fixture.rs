@@ -1,4 +1,12 @@
-//! Real App and parts hosts for the opaque caller opening.
+//! `cardo-proof caller-fixture`: a kernel that decides who the caller is, for
+//! `conformance/caller_context.py` and `conformance/embed_suite.py`.
+//!
+//! It proves that the value the `caller` opening answers reaches graph, unfenced
+//! and long handlers unchanged. It runs as an `App`, or with `--parts` as a
+//! kernel composed from `cardo_app::parts` that keeps its own lifecycle. The
+//! other flags leave the opening empty, make the start fail, let the kernel stop
+//! while its process keeps running, or hold back the record that says it serves.
+
 use cardo_app::parts::{Args, Health, Kernel, Openings, Setup};
 use cardo_app::process::{Shutdown, ready_line};
 use cardo_app::{App, Exit, GraphHandler, GraphSpec, Long, OperationResult, Unfenced};

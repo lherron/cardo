@@ -1,4 +1,9 @@
-//! A kernel that owns its CoreAdapter and serves it through a wrapper.
+//! `cardo-proof modules-fixture --root DIR --socket PATH --modules-dir DIR`: a
+//! kernel that owns its `CoreAdapter` and puts its own adapter in front of it.
+//!
+//! It shows that such a kernel can still load, reload and unload modules, through
+//! `cardo_app::parts::Modules`. `proof.modules` answers the module host's status.
+
 use cardo_app::parts::{
     Idle, Limits, Modules, ModulesConfig, NoWork, Python, Setup, decode_core_edits,
 };

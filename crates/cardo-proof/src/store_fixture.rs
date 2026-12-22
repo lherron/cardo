@@ -1,4 +1,12 @@
-//! Managed-store reference host for durable-call conformance and acceptance.
+//! `cardo-proof store-fixture [--schema 1|2|bad] [--auto]`: a kernel with its own
+//! SQLite tables in the database `cardo-app` manages, for
+//! `conformance/store_suite.py`.
+//!
+//! It proves that a keyed operation is answered from the database after a
+//! restart and never runs twice. It also shows product migrations (`--schema`),
+//! durable timers, and the database a kernel gets without declaring one
+//! (`--auto`).
+
 use cardo_app::{
     App, Call, Context, Exit, Failure, GraphHandler, GraphSpec, OperationResult, Service, Unfenced,
 };

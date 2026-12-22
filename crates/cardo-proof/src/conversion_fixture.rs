@@ -1,4 +1,11 @@
-//! A real protocol 3 host for the conversion-opening acceptance checks.
+//! `cardo-proof conversion-fixture`: a kernel that uses the openings a program
+//! needs when it already has files, writes and a lifecycle of its own.
+//!
+//! It shows a graph kept in a file the caller names, operations that write
+//! without the caller sending a fence, a graph only the kernel's own code writes,
+//! refusals that carry their own details, and a kernel that cannot be stopped
+//! over the wire.
+
 use cardo_app::{App, Exit, Failure, GraphSpec, Long, Unfenced};
 use cardo_core::{Format, OperationDeclaration};
 use serde_json::{Value, json};

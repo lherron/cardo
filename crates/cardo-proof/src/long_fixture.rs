@@ -1,4 +1,10 @@
-//! A parts-composed owner proving Rust and directory long calls together.
+//! `cardo-proof long-fixture --root DIR`: a kernel with long operations, for
+//! `conformance/long_suite.py`.
+//!
+//! It proves that long operations in Rust, and in modules the suite loads, can be
+//! cancelled and time out while the kernel keeps answering. It is composed from
+//! `cardo_app::parts`, so the same holds for a kernel with its own lifecycle.
+
 use cardo_app::parts::{Args, Health, Kernel, Long, Openings, Setup};
 use cardo_app::process::{Shutdown, ready_line};
 use cardo_core::Format;

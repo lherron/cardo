@@ -1,7 +1,7 @@
-//! A wire connection costs the serving process one descriptor and gives it
-//! back when the connection ends, with no further accept (T-12170). Counts
-//! the descriptors of a real `cardo-proof serve` child, single-owner and
-//! routed, across every way a connection is held or let go.
+//! Proves that a wire connection costs the serving process one file descriptor,
+//! and gives it back when the connection ends without waiting for another one to
+//! arrive. It counts the descriptors of a real `cardo-proof serve` child, with
+//! one owner and with two, for each way a connection is held or let go.
 #![cfg(unix)]
 
 use serde_json::{Value, json};

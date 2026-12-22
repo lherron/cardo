@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Reference app serving the `ui` graph on the cardo wire"
+description = "Reference cardo kernel that serves a window layout as a graph"
 
 [[bin]]
 name = "cardo-ui"

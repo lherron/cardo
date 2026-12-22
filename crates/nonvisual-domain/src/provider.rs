@@ -271,8 +271,8 @@ A nonvisual graph holds records. Each is a node whose type is its family
 ";
 
 /// The nonvisual provider's declarations: one node type per record family,
-/// its edit kinds, ports, errors, operations and its `result` family.
-/// Record values are opaque, so they are declared `json`.
+/// and its edit kinds, ports, errors, operations, guide and `result` family.
+/// A record's value may be any JSON, so it is declared `json`.
 pub fn contribution() -> ProviderDeclarations {
     let named = |name: &str, schema: Schema| NamedSchema {
         name: name.into(),
@@ -284,7 +284,8 @@ pub fn contribution() -> ProviderDeclarations {
         .map(|name| NodeTypeDeclaration {
             metadata: None,
             description: format!("A nonvisual {name} record."),
-            // The zero-hint path (contract §4), exercised on purpose.
+            // Empty on purpose, so that clients are also tried on types
+            // without presentation hints.
             hints: NodeTypeHints::default(),
             attachable: None,
             edits: if GENERIC.contains(name) {
@@ -417,7 +418,7 @@ pub fn contribution() -> ProviderDeclarations {
     declarations
 }
 
-/// A Registry with the nonvisual provider enabled.
+/// A new registry with only the nonvisual provider enabled.
 pub fn registry() -> Result<Registry, Refusal> {
     let mut registry = Registry::new();
     registry.enable(contribution())?;
@@ -493,9 +494,8 @@ pub(super) fn count_by_family<'a>(
     by_family
 }
 
-/// The runtime handlers for the declared nonvisual operations. Handlers read
-/// the graph through a view and propose edits; the runtime stages and
-/// commits them.
+/// One handler for each declared operation. A handler reads the graph through
+/// a view and proposes edits; the runtime stages and commits them.
 pub fn bindings() -> Vec<GraphHandler<NonvisualRules>> {
     let binding = |name: &str,
                    handler: fn(

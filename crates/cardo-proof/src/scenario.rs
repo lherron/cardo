@@ -1,4 +1,17 @@
-//! The standalone proof, its receipt stream, and its transcript.
+//! The proof itself, run by `cardo-proof` with no command.
+//!
+//! It uses only the runtime's public API. A check that fails stops the run. The
+//! checks prove that:
+//!
+//! - edits commit in order, and a refused edit changes nothing;
+//! - a stale fence is refused;
+//! - undo and redo restore values at new revisions;
+//! - a Python worker's edit commits like any other, and a worker that answers too
+//!   late changes nothing;
+//! - a node whose provider is disabled is saved byte for byte and refuses edits;
+//! - edits to one graph never touch another;
+//! - a process killed while committing reopens at its last acknowledged revision
+//!   or the one after.
 
 use super::*;
 

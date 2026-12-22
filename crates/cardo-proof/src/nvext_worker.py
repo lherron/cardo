@@ -1,10 +1,12 @@
-"""The proof's extension provider `nvext`: a real worker process.
+"""The provider `nvext`: operations answered by a real worker process.
 
-`nvext.stamp` reads its snapshot and proposes one node recording how many
-records it saw. With `pause` it outlives the runtime's call timeout. The
-idempotency class (`docs/cardo-wire-v3.md` §16) uses three more inputs: `marker`, a path the
-worker writes as the call starts; `hold_ms`, how long it then holds the call;
-and `tally`, which stamps a new node `<id>-<n>` on each landing.
+It proves that a worker can read a graph and propose edits to it.
+`nvext.stamp` proposes one node recording how many records it saw. With
+`pause` it outlives the runtime's call timeout. Three more inputs serve the
+idempotency checks (`docs/cardo-wire-v3.md` §16): `marker`, a path the worker
+writes as the call starts; `hold_ms`, how long it then holds the call; and
+`tally`, which stamps a new node `<id>-<n>` for each run that commits. `nvext.wait`
+writes nothing and holds its answer (`docs/cardo-wire-v3.md` §28).
 """
 
 import json

@@ -1,9 +1,12 @@
-//! Nonvisual evaluation and identity projection.
+//! An example of evaluating jobs through `cardo-execution` in this process:
+//! counting, projecting or validating records, and replacing private ids in a
+//! result before it is published.
 
 use super::provider::count_by_family;
 use super::*;
 
-/// The nonvisual record vocabulary for identity projection.
+/// The JSON keys an `IdentityMap` reads and writes when it replaces private ids
+/// in this crate's records.
 pub const NONVISUAL_VOCABULARY: ProjectionVocabulary = ProjectionVocabulary {
     direct_keys: &["record_id"],
     reader_key: "read_by",
@@ -21,6 +24,8 @@ pub const NONVISUAL_VOCABULARY: ProjectionVocabulary = ProjectionVocabulary {
     result_kind: "result",
 };
 
+/// One `IdentityMap` entry: `private_id` is published as `transport_id`, beside
+/// a reference to the record `record_id`.
 pub fn identity_entry(
     private_id: &str,
     transport_id: String,
@@ -36,19 +41,23 @@ pub fn identity_entry(
     )
 }
 
-/// The submit-time bundle: which provider family runs and which ports the
-/// response must carry. Admission is atomic: every expected port present or
-/// the whole job fails.
+/// What a job carries beside its request: the operation to run and the ports
+/// its response must have. If a port is missing the whole job fails.
 #[derive(Debug, Clone)]
 pub struct NonvisualSubmission {
+    /// A record family, sent to the backend. [`NonvisualBackend`] ignores it.
     pub family: String,
+    /// `nonvisual.summarize`, `nonvisual.project` or `nonvisual.validate`.
     pub operation: String,
+    /// The fields the response must have, such as `summary`.
     pub expected_ports: Vec<String>,
 }
 
-/// The neutral provider backend: native six-family providers behind the
-/// worker boundary. Real dispatch over real provider functions, a real
-/// generation counter re-discovered on replace, honest pid-less abort.
+/// A backend that answers jobs with Rust functions in this process, instead of
+/// a worker process.
+///
+/// It answers `nonvisual.evaluate` and `nonvisual.describe`. It has no process,
+/// so a running call cannot be killed.
 pub struct NonvisualBackend {
     generation: Arc<AtomicU64>,
     local_generation: u64,
@@ -57,6 +66,8 @@ pub struct NonvisualBackend {
 }
 
 impl NonvisualBackend {
+    /// A backend that keeps its provider generation in `generation`, which the
+    /// caller may share and read.
     pub fn new(generation: Arc<AtomicU64>) -> Self {
         let local_generation = generation.load(Ordering::SeqCst);
         NonvisualBackend {
@@ -67,8 +78,7 @@ impl NonvisualBackend {
         }
     }
 
-    /// The provider generation actually serving. The product reads this for
-    /// submit-time bindings; replace bumps the shared counter.
+    /// The current provider generation. `replace` raises it by one.
     pub fn provider_generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
@@ -103,7 +113,7 @@ impl NonvisualBackend {
     }
 }
 
-/// Real fold: counts records by family over admitted inputs.
+/// Counts the inputs by family.
 fn summarize(inputs: &[Value]) -> Value {
     let by_family = count_by_family(
         inputs
@@ -114,8 +124,8 @@ fn summarize(inputs: &[Value]) -> Value {
     json!({"summary": {"total": total, "by_family": by_family}})
 }
 
-/// Real projection: keeps exactly the listed ports on every input. An
-/// unknown port is a provider failure, not a silent drop.
+/// Keeps only the listed ports of every input. An unknown port fails the call
+/// and is never dropped silently.
 fn project(inputs: &[Value], ports: &[&str]) -> Result<Value, ExecutionError> {
     const KNOWN: &[&str] = &["record_id", "family", "value"];
     for port in ports {
@@ -142,8 +152,7 @@ fn project(inputs: &[Value], ports: &[&str]) -> Result<Value, ExecutionError> {
     Ok(json!({"projection": projected}))
 }
 
-/// Real validation: every input must be a record the declared `put` edit
-/// schema admits.
+/// Checks every input against the declared `nonvisual.put` schema.
 fn validate_inputs(inputs: &[Value]) -> Value {
     let put = &edit_kind_schemas()["nonvisual.put"];
     let mut violations = Vec::new();
@@ -189,14 +198,14 @@ impl WorkerBackend for NonvisualBackend {
     }
 
     fn abort_pid(&self) -> Option<u32> {
-        // In-process providers cannot be killed from outside the call. The
-        // late-result rule covers a cancelled execution honestly instead.
+        // There is no process to kill. A cancelled job's late answer is
+        // recorded as discarded instead.
         None
     }
 
     fn replace(&mut self, _dirs: &[PathBuf]) -> Result<ReplacementReport, ExecutionError> {
-        // Re-discovery: the provider set is re-registered and the generation
-        // moves, so bindings submitted before this are no longer current.
+        // The functions are compiled in, so nothing reloads. Only the
+        // generation moves, so jobs bound to the earlier one are not current.
         let before = self.provider_generation();
         let next = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.local_generation = next;
@@ -220,8 +229,8 @@ impl WorkerBackend for NonvisualBackend {
     fn shutdown(&mut self) {}
 }
 
-/// The nonvisual execution adapter: one admitted request to a composed whole,
-/// atomically admitted against the submit-time ports.
+/// Runs one job: sends the request to the backend as `nonvisual.evaluate`, and
+/// answers `{inputs, response}` once the response has every expected port.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NonvisualExecution;
 
@@ -244,8 +253,8 @@ impl ExecutionDomain for NonvisualExecution {
             args.insert("ports".into(), ports.clone());
         }
         let response = backend.call("nonvisual.evaluate", Value::Object(args))?;
-        // Atomic admission: every submit-time port present or the job fails
-        // whole. No partial publication.
+        // Every expected port, or the whole job fails: a partial result is
+        // never published.
         let mut missing = Vec::new();
         for port in &submission.expected_ports {
             if response.get(port).is_none() {
@@ -268,12 +277,12 @@ impl ExecutionDomain for NonvisualExecution {
     }
 }
 
-/// How long a nonvisual direct probe waits for one provider call before the
-/// test treats the backend as wedged. Native calls are synchronous; the
-/// bound guards the harness, not the product.
+/// How long this crate's tests wait for a job before they fail. It does not
+/// bound the job itself.
 pub const DIRECT_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Which record ids a projection response actually carries, for tests.
+/// The `record_id` of each item in a response's `projection` list, in order.
+/// Empty when there is no such list.
 pub fn projected_ids(response: &Value) -> Vec<String> {
     response
         .get("projection")

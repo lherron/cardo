@@ -1,4 +1,11 @@
-//! Program-host composition and the proof-only status operation.
+//! The Python this binary runs, and `cardo-proof serve --socket PATH --program
+//! ENTRY`: a host for one supervised program.
+//!
+//! The host proves that a program is restarted after a crash, killed when it
+//! stops answering, and leaves no process behind. `conformance/program_suite.py`
+//! runs it (`docs/cardo-programs-v1.md` §6). `proof.programs` answers the
+//! program's state, and `proof.program_call` calls into it.
+
 use cardo_execution::{
     interpreter,
     program::{ProgramProcess, ProgramSpec},

@@ -1,4 +1,11 @@
-//! Derived-work reference app: delay, refusal, failure, panic and inspection.
+//! `cardo-proof derived-app`: a kernel whose graphs schedule derived work, for
+//! `conformance/derived_suite.py`.
+//!
+//! It proves that a job runs after each commit, that a job for an older revision
+//! is never published as current, and that new provider code makes new results.
+//! The node `control` holds the switches: a job can be slow, fail or panic, and
+//! the schedule can refuse. The jobs call `derived_worker.py`.
+
 use cardo_app::derived::{ExecutionDomain, JobContext, JobInput, JobOutput, Which};
 use cardo_app::{App, Exit, GraphHandler, GraphSpec, OperationResult};
 use cardo_core::{CoreRules, Format, Refusal};
@@ -32,7 +39,7 @@ impl ExecutionDomain for Domain {
         job: JobContext<'_>,
         input: &JobInput<Value>,
     ) -> Result<JobOutput, ExecutionError> {
-        // Deliberately completes even after cancellation to prove late handling.
+        // Finishes even after a cancel, to show that a late result is dropped.
         if let Some(hold) = input.worker["hold_file"].as_str() {
             let until = std::time::Instant::now() + Duration::from_secs(30);
             while std::path::Path::new(hold).exists() && std::time::Instant::now() < until {
@@ -74,8 +81,8 @@ pub fn run() -> Exit {
         include_str!("derived_worker.py"),
     )
     .expect("write worker");
-    // `.dir()` loads it as a directory (design §3.8), which is named by
-    // its app.json; the derived service is handed the same path.
+    // `.dir()` loads it as a module, named by its app.json. The derived
+    // service is handed the same path.
     std::fs::write(directory.join("app.json"), r#"{"name": "evaluation"}"#)
         .expect("write app.json");
     std::fs::write(

@@ -1,4 +1,12 @@
-//! Section 36's real Rust app. Directory source is supplied by acceptance.
+//! `cardo-proof openings-fixture --file PATH [FLAG]...`: a kernel that fills the
+//! less common openings of `App` (`docs/cardo-lattice-v1.md` §9.2).
+//!
+//! It shows a kernel with its own edit format and rules, own modules (`--own`),
+//! modules loaded at start (`--directory`), variables for command bindings
+//! (`--var`), and checks that a module answers. The other operations read the
+//! registry from a handler: a snapshot kept from an earlier call must not change
+//! when a module reloads. The caller supplies the modules.
+
 use cardo_app::{App, Exit, GraphHandler, GraphSpec, Unfenced};
 use cardo_core::graph_data::{Candidate, Changes};
 use cardo_core::{Context, CoreEdit, CoreRules, Format, PreparedCheck, Refusal, Rules};
@@ -126,7 +134,8 @@ pub fn run() -> Exit {
     for directory in directories {
         app = app.dir(directory);
     }
-    // `--var NAME=VALUE`: a kernel variable for command bindings (§3.5.1).
+    // `--var NAME=VALUE`: a kernel variable for command bindings
+    // (`docs/cardo-lattice-v1.md` §3.5.1).
     let argv: Vec<String> = std::env::args().collect();
     for pair in argv.windows(2).filter(|pair| pair[0] == "--var") {
         if let Some((name, value)) = pair[1].split_once('=') {
@@ -307,7 +316,8 @@ pub fn run() -> Exit {
         .handlers::<cardo_app::Handler<HostRules>>([registry.into(), registry_latch.into(), Unfenced::new(stats, move |_| { let sizes=observed.lock().unwrap(); Ok(json!({"calls":sizes.len(),"sizes":*sizes})) }).into(), GraphHandler::<HostRules>::new("openings.rust_registry","openings",|_,ctx,_| Ok(cardo_app::OperationResult::read(ctx.registry().to_json()))).into(), noop.into(), origin.into()]).run()
 }
 
-// Resource reads belong to this fixture host, never the core snapshot API.
+// Reading marker.txt is this kernel's own work: a registry snapshot names a
+// module's directory and never reads it.
 fn registry_value(
     registry: &cardo_core::RegistrySnapshot,
     provider: &str,

@@ -1,15 +1,17 @@
-//! `cardo-proof serve [--routed [--no-default]] [--ledger PATH
-//! [--subscriptions | --clock FILE]]` with the standard arguments
-//! (`--socket`, `--root`, `--instance`): the reference host as an `App`
-//! (`docs/cardo-app-guide.md`), on protocol 3 only.
+//! `cardo-proof serve`: the reference kernel that most conformance suites run.
 //!
-//! The host uses cardo-app's openings: the
-//! nonvisual rules and handlers, the `nvext` and `nvingest` workers and the
-//! terminal attacher on the owner (`compose`, `attacher`), the ledger as a
-//! ledger source, and its cursored consumers as a service. It loads
-//! directories at run time (`kernel.load`) on the proof driver's pin. `--routed` is
-//! the routed fixture (`ProofRouter`) through the `owners` opening. The
-//! single owner is named `proof`; the routed owners `a` and `b`.
+//! It proves that a kernel built on `cardo_app::App` meets the wire spec. It
+//! serves the nonvisual provider, two Python workers (`nvext` and `nvingest`),
+//! the attachable type in `terminal.rs`, and any module loaded while it runs.
+//! Its one owner is named `proof`. It takes the standard arguments
+//! (`--socket`, `--root`, `--instance`) and:
+//!
+//! - `--routed` serves two owners, `a` and `b`, with `a` as the default
+//!   (`serve.rs`). `--no-default` leaves no default.
+//! - `--ledger PATH` serves the ledger in that file (`ledger.rs`) and projects
+//!   the seat model beside it (`seats.rs`).
+//! - `--subscriptions` also runs the ledger's three consumers.
+//! - `--clock FILE` reads the time from FILE, so a test can move it.
 
 use crate::serve::{ProofRouter, declarations, workers};
 use crate::{CALL_TIMEOUT, ledger, seats, terminal};
@@ -104,8 +106,8 @@ pub fn serve() -> Exit {
     let mut app = app
         .rules(|| NonvisualRules, decode_edits)
         .format(Format::new("nonvisual", 1))
-        // `cardo cardo-proof load DIR` (design §3.8): directories' handler
-        // processes start from the proof driver's own pin.
+        // Modules loaded with `cardo cardo-proof load DIR` start their
+        // Python processes from this pin.
         .python(crate::programs::pin())
         .owner_name("proof")
         .clock(clock.clone())

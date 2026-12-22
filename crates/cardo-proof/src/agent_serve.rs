@@ -1,8 +1,9 @@
-//! `cardo-proof serve --agent-socket PATH`: the reference host on the
-//! cardo-agent effect wire (`docs/cardo-agent-v1.md` §3.6), for the
-//! black-box `conformance/agent_effect_suite.py`.
+//! `cardo-proof serve --agent-socket PATH`: the reference host for agent tool
+//! calls, on the effect wire of `docs/cardo-agent-v1.md` §3.6.
 //!
-//! It composes a `cardo_agent::HostExecutor` over the nonvisual domain:
+//! It proves that a tool call's effect is recorded and never repeated, even when
+//! the host is killed part way. `conformance/agent_effect_suite.py` kills and
+//! restarts it. It composes a `cardo_agent::HostExecutor` with three tools:
 //! - `proof.kernel_write`, route host: puts one node per action into the
 //!   per-commit graph `effects` (the node id is the receipt) and
 //!   reconciles by `ReceiptLookup` on that node;
@@ -261,7 +262,7 @@ impl ResultProjector for Projector {
 }
 
 pub fn serve(socket: &Path) {
-    // Optional fixture-owned destination for the embedding/log-routing E2E.
+    // An optional file for the effect log, to show that a host can route it.
     if let Some(path) = std::env::var_os("CARDO_PROOF_EFFECT_LOG") {
         use std::io::Write;
         let file = Mutex::new(std::fs::File::create(path).expect("create effect log"));
@@ -300,7 +301,8 @@ pub fn serve(socket: &Path) {
         projector.clone(),
     )
     .expect("open host executor");
-    // Spec §3.5: reopen and reconcile once, before serving new proposals.
+    // Reopen and reconcile once, before serving new proposals
+    // (`docs/cardo-agent-v1.md` §3.5).
     let unresolved = executor.recover().expect("startup recovery");
     let delegated = executor
         .configured_mcp_host(catalog, admission, projector, None)

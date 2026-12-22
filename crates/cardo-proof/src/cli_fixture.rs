@@ -1,4 +1,10 @@
-//! A real App for generated CLI acceptance: switches, repeated values and a reserved verb.
+//! `cardo-proof cli-fixture [--fail]`: a kernel for trying the flags the `cardo`
+//! CLI generates from a declaration.
+//!
+//! `cli-fixture.echo` takes a boolean, a list and a map, and answers them as it
+//! got them. `cli-fixture.status` shares its last word with one of the CLI's own
+//! verbs. `--fail` adds a service that refuses the start.
+
 use cardo_app::{App, Context, Exit, Failure, GraphHandler, GraphSpec, OperationResult, Service};
 use cardo_core::{CoreRules, Format};
 use serde_json::json;

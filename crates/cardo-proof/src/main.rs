@@ -1,24 +1,43 @@
-//! `cardo-proof`: the installed end-to-end proof of cardo (T-08887).
+//! The end-to-end proof that cardo works, and the kernels its test suites run.
 //!
-//! It drives the nonvisual reference domain through the runtime's public
-//! surface only (`RuntimeOwner`, `KernelClient`, subscriptions), with a real
-//! Python worker for the extension provider. It writes `transcript.jsonl` and
-//! the saved graphs to `--out`. Sessions and the output directory are
-//! replaced by placeholders, so a second run writes the same transcript.
+//! You would not depend on this crate. Run it to check cardo on your machine, or
+//! read it for working examples of each part of `cardo-app`; `app.rs` is the
+//! one to start with.
 //!
-//! Usage: `cardo-proof [--out DIR]`. `--crash-child PATH` is the internal
-//! child the crash leg SIGKILLs mid-commit. `cardo-proof serve --socket PATH`
-//! serves the same composition on the cardo wire (`app.rs`, T-08877).
-//! `cardo-proof serve --agent-socket PATH` is the cardo-agent effect-wire
-//! reference host (`agent_serve.rs`, cardo-agent v1 §3.6). `--ledger PATH`
-//! also serves an S2 ledger as a ledger source, which `cardo-proof ledger
-//! --ledger PATH append N | delete SEQ | prune SEQ` writes (`ledger.rs`,
-//! `docs/cardo-wire-v3.md` §13). It also projects the seat model in that file through an
-//! in-process `LedgerIngest` worker, which `cardo-proof seats --ledger PATH
-//! put | runtime | runtime-first | remove | bulk …` writes (`seats.rs`,
-//! projections v1 §9).
-//! `--clock FILE` reads the runtime's and the seat model's now from FILE, an
-//! RFC 3339 time a test rewrites (projections v1 §4).
+//! With no command it runs the proof in `scenario.rs`: it edits, saves, reopens
+//! and crashes real graphs, with a real Python worker, and checks each result.
+//! It writes `transcript.jsonl` and the saved graphs to `--out`, or to
+//! `./cardo-proof-out`. Session names and the output path are replaced by
+//! placeholders, so a second run writes the same transcript.
+//!
+//! From a checkout:
+//!
+//! ```sh
+//! export CARDO_PROOF_PYTHON="$(command -v python3)"
+//! export CARDO_PROOF_PACKAGE_DIR="$PWD/crates/cardo-execution/python"
+//! out="$(mktemp -d)"
+//! cargo run -p cardo-proof -- --out "$out"
+//! # prints one JSON line per step, then "cardo-proof: all legs held"
+//! ```
+//!
+//! The two variables name the Python and the `cardo` package to use. An
+//! installed binary (`just install-proof`) does not need them.
+//!
+//! The other commands start kernels, or write to the files those kernels read:
+//!
+//! | Command | File |
+//! |---|---|
+//! | `serve`: the reference kernel most suites run | `app.rs` |
+//! | `serve --agent-socket PATH`: agent tool calls | `agent_serve.rs` |
+//! | `serve --socket PATH --program ENTRY`: one supervised Python program | `programs.rs` |
+//! | `ledger --ledger PATH ...`: write the ledger `serve` reads | `ledger.rs` |
+//! | `seats --ledger PATH ...`: write the seat model `serve` projects | `seats.rs` |
+//! | `NAME-fixture`, `derived-app`, `fixture-app`: a kernel for one feature | the file of that name |
+//! | `registry [--root DIR]`: list registered kernels | `fixture.rs` |
+//! | `install-python LIB PYTHON`: used by `just install-proof` | `programs.rs` |
+//!
+//! `--crash-child PATH` is internal: the proof starts it and kills it while it
+//! commits.
 
 mod agent_serve;
 mod app;
@@ -329,7 +348,7 @@ fn nvext_declarations() -> ProviderDeclarations {
     provider
 }
 
-/// The toy ingest provider (ingest spec §12): `nvingest.tail` tails an
+/// The toy ingest provider (`docs/cardo-ingest-v1.md` §12): `nvingest.tail` tails an
 /// append-only file of JSON lines into `nvingest.fact` observations keyed by
 /// `key`. `page_size` caps a batch below the runtime's limit; `pause_ms`
 /// holds each call open.
@@ -417,7 +436,7 @@ fn nvingest_declarations() -> ProviderDeclarations {
                     })
                     .described("The most facts one batch carries."),
                 ),
-                // Holds each call open, so a grader's wake burst lands while
+                // Holds each call open, so a suite's wake burst lands while
                 // a run is in flight. Below the call timeout.
                 (
                     "pause_ms",

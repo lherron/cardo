@@ -1,10 +1,11 @@
-"""The proof's ingest provider `nvingest` (ingest spec §12): a real worker.
+"""The ingest provider `nvingest`, a real worker (`docs/cardo-ingest-v1.md` §12).
 
-The source is an append-only local file of JSON lines:
+It proves that a feed can bootstrap, resume, page and reset from a cursor. The
+source is an append-only local file of JSON lines:
   {"op": "upsert", "key": K, "value": V[, "type": T]}
   {"op": "remove", "key": K[, "type": T]}
-`type` defaults to `nvingest.fact`. Naming another type lets a grader
-force an edit on an undeclared type.
+`type` defaults to `nvingest.fact`. Naming another type lets a test propose an
+edit on a type the operation does not declare.
 
 The cursor is a byte offset just past the last line read. Bootstrap
 (`cursor: null`) captures the file's end C0 first, folds every line before

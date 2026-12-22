@@ -1,4 +1,12 @@
-//! Three service-effect boundary observations; no graph/store writes or effect markers.
+//! `cardo-proof effects-fixture`: a kernel whose keyed handlers have an effect
+//! outside the graph and then fail.
+//!
+//! It shows what a repeated idempotency key does after a handler has appended to
+//! a list and then panicked (`effects.panic`) or answered the wrong type
+//! (`effects.output`), and after a plain refusal (`effects.refusal`).
+//! `effects.collection` answers the appends and how often each handler ran. The
+//! handlers write no graph or store, and never report their effect to cardo.
+
 use cardo_app::{App, Exit, GraphHandler, GraphSpec, OperationResult, Unfenced};
 use cardo_core::{CoreRules, Format, Refusal};
 use serde_json::json;

@@ -1,4 +1,8 @@
-"""A real reloadable derived-work provider for the fixture."""
+"""The worker behind `cardo-proof derived-app` (derived.rs).
+
+It runs `evaluation.py` from the module's directory on each activation, so an
+edited file changes the next result.
+"""
 import os
 import runpy
 from cardo import worker

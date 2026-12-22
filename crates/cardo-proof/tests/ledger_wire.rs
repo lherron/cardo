@@ -1,6 +1,8 @@
-//! Ledger sources on the wire (`docs/cardo-wire-v3.md` §13), over S2 with its hub: what
-//! the `durable` wire class can't drive from outside the host. It lives
-//! here, not in cardo-runtime, because the runtime links no SQLite.
+//! Proves that a client streaming a ledger over the wire gets each new row, and
+//! is told when the ledger is replaced or pruned under it (`docs/cardo-wire-v3.md`
+//! §13). It covers what `conformance/` can't cause from outside the process.
+//!
+//! It lives here because cardo-runtime links no SQLite.
 
 use cardo_core::Format;
 use cardo_core::graph::{CoreEdit, CoreRules};
@@ -49,7 +51,7 @@ impl LifecycleParticipant for Lifecycle {
 
 const NAME: &str = "events";
 
-/// A served kernel whose one ledger source is S2's `events` in `dir`,
+/// A served kernel whose one ledger source is the ledger `events` in `dir`,
 /// announced by `hub`. Answers the writer's connection and the socket.
 struct Served {
     dir: PathBuf,

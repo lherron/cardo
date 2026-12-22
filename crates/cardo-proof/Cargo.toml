@@ -5,15 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Installed end-to-end proof of cardo through the runtime's public surface"
+description = "End-to-end proof of cardo, and the reference kernels its test suites run"
 
 [[bin]]
 name = "cardo-proof"
 path = "src/main.rs"
 
 [features]
-# Break modes for red-proving projections v1 §8's guards: the seat model's
-# own (src/seats.rs) and cardo-runtime's. Never in an installed build.
+# Faults a suite switches on to show that its checks catch them, in the seat
+# model (src/seats.rs), cardo-runtime and cardo-store. Never in an installed
+# build.
 redproof = ["cardo-runtime/redproof", "cardo-store/redproof"]
 
 [dependencies]

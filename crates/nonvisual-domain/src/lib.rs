@@ -1,11 +1,52 @@
-//! The neutral nonvisual reference domain: record node types, edit kinds and
-//! operations declared through the Registry, a `cardo_core::Rules` that
-//! applies its edits to a `Graph<NonvisualRules>`, the runtime operation
-//! bindings, and a native execution adapter for cardo-execution.
+//! A reference provider for a graph of plain records, with nothing to draw.
 //!
-//! The domain owns no graph state. Revision, session, history and
-//! persistence belong to the Graph guard and the runtime; every shape
-//! check is a Registry schema.
+//! A record is a node whose type is its family (`metric`, `ledger`, `signal`
+//! or `memo`) and whose payload holds one value, any JSON. Five operations read,
+//! write, count, import and export records. The `cardo-proof` crate serves them.
+//!
+//! You would not normally depend on this crate. Read it as a small example of
+//! a provider written in Rust. A kernel takes four things from it:
+//!
+//! - [`contribution`] declares the types, edits and operations as data.
+//! - [`decode_edits`] turns a wire batch into [`NonvisualEdit`]s.
+//! - [`NonvisualRules`] applies those edits.
+//! - [`bindings`] is the handlers behind the operations.
+//!
+//! The provider holds no state of its own. The graph holds the records, their
+//! revision and history, and the runtime saves them.
+//!
+//! [`NonvisualExecution`] and [`NonvisualBackend`] are a second, separate
+//! example: evaluating jobs through `cardo-execution` with an in-process
+//! backend. The provider does not use them.
+//!
+//! # Example
+//!
+//! ```
+//! use cardo_core::{Graph, HistoryPolicy, Origin, Refusal, Target};
+//! use nonvisual_domain::{NonvisualRules, decode_edits, registry};
+//! use serde_json::json;
+//!
+//! # fn main() -> Result<(), Refusal> {
+//! let context = registry()?.context();
+//! let mut graph = Graph::create(NonvisualRules, "records", HistoryPolicy::Full);
+//! let origin = Origin::new("nonvisual.apply_batch", "example");
+//!
+//! let edits = decode_edits(json!([
+//!     {"kind": "nonvisual.put", "id": "m1", "family": "metric", "value": 3}
+//! ]))?;
+//! let stage = graph.stage(&Target::Current, edits, origin.clone(), &context)?;
+//! graph.commit(stage, &context)?;
+//! assert_eq!(graph.graph_data().nodes()["m1"].payload, json!({"value": 3}));
+//!
+//! // A record never changes family.
+//! let edits = decode_edits(json!([
+//!     {"kind": "nonvisual.put", "id": "m1", "family": "memo", "value": 4}
+//! ]))?;
+//! assert!(graph.stage(&Target::Current, edits, origin, &context).is_err());
+//! assert_eq!(graph.revision(), 1);
+//! # Ok(())
+//! # }
+//! ```
 
 mod execution;
 mod provider;
@@ -46,47 +87,68 @@ use serde_json::{Map, Value, json};
 /// The provider name of every nonvisual declaration.
 pub const PROVIDER: &str = "nonvisual";
 
-/// Closed record families, one node type each.
+/// The record families. Each is a node type of the same name.
 pub const RECORD_FAMILIES: &[&str] = &["metric", "ledger", "signal", "memo"];
-/// The families declared `edits: generic` (`docs/cardo-wire-v3.md` §14), so one kernel
-/// answers both a generic verb's commit and its `edit_refused`.
+/// The families a client may also write with the generic `node.*` operations.
+/// The others refuse those with `edit_refused`, so one kernel shows both answers
+/// (`docs/cardo-wire-v3.md` §14).
 pub const GENERIC: &[&str] = &["metric", "ledger"];
 
-/// Closed edit kinds over a nonvisual graph.
+/// One decoded edit of a `nonvisual.apply_batch` call. There are no other kinds.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NonvisualEdit {
-    /// Replace an existing record's value, or create the record. A record
-    /// never changes family.
+    /// `nonvisual.put`: replace a record's value, or create the record. A
+    /// record never changes family.
     Put {
+        /// The record's node id.
         id: String,
+        /// One of [`RECORD_FAMILIES`].
         family: String,
+        /// The new value. `None` leaves the record with no value.
         value: Option<Value>,
     },
+    /// `nonvisual.remove`: delete a node.
     Remove {
+        /// The node to delete.
         id: String,
     },
-    /// Create a node of any registered type, such as an extension's.
+    /// `nonvisual.create`: create a node of any registered type, including
+    /// another provider's.
     Create {
+        /// The new node's id.
         id: String,
+        /// The registered node type.
         type_name: String,
+        /// The payload, as the type declares it.
         payload: Value,
     },
-    /// The kernel's wire kinds `upsert` and `remove_by_key` (semantics
-    /// §2.11), carried for any keyed node type.
+    /// `upsert`: create or replace the node that has a natural key. No record
+    /// family has one, so this serves other providers' types
+    /// (`docs/cardo-core-semantics-v1.md` §2.11).
     Upsert {
+        /// The node type. It must declare a natural key.
         type_name: String,
+        /// The natural key. Each field must have the same value in the payload
+        /// or the domain attributes.
         key: Map<String, Value>,
+        /// The whole new payload.
         payload: Value,
+        /// The whole new domain attributes.
         domain: Value,
+        /// The parent to link to, for each hierarchy named.
         hierarchies: Placements,
     },
+    /// `remove_by_key`: delete the node that has a natural key, if there is one.
     RemoveByKey {
+        /// The node type. It must declare a natural key.
         type_name: String,
+        /// The natural key's fields and values.
         key: Map<String, Value>,
     },
 }
 
-/// The nonvisual domain: it applies edits to a candidate and nothing else.
+/// The rules of a record graph: how each edit applies. It adds no whole-graph
+/// check.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NonvisualRules;
 
@@ -207,7 +269,7 @@ const KINDS_FIX: &str = "send kind as one of nonvisual.put, nonvisual.remove, no
                          upsert or remove_by_key";
 
 /// Decode a wire batch `[{"kind": ..., ...}]`. Each edit is checked against
-/// its declared edit-kind schema first; unknown kinds and fields are refused.
+/// its declared schema. Unknown kinds and fields are refused.
 pub fn decode_edits(wire: Value) -> Result<Vec<NonvisualEdit>, Refusal> {
     decode_batch(wire, decode_edit)
 }
@@ -294,17 +356,21 @@ fn decode_edit(wire: Value, subject: &str) -> Result<NonvisualEdit, Refusal> {
     })
 }
 
-/// The product profile: which families one resident context serves, plus
-/// resource roots the product composition supplies. The domain never reads
-/// disk; loading a profile file is product composition.
+/// Settings a kernel could keep for this provider: a name, the families it
+/// serves and where its resources are. The provider's operations do not read
+/// it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonvisualProfile {
+    /// The profile's name, which must not be empty.
     pub name: String,
+    /// The record families served: at least one, each in [`RECORD_FAMILIES`].
     pub families: Vec<String>,
+    /// Paths to resources. Nothing here checks or opens them.
     pub resource_roots: Vec<String>,
 }
 
 impl NonvisualProfile {
+    /// A profile named `nonvisual-default` with every family and no resources.
     pub fn default_profile() -> Self {
         NonvisualProfile {
             name: "nonvisual-default".into(),
@@ -316,6 +382,7 @@ impl NonvisualProfile {
         }
     }
 
+    /// Refuses an empty name, no families or an unknown family.
     pub fn validate(&self) -> Result<(), Refusal> {
         if self.name.is_empty() {
             return Err(Refusal::invalid("edit_rejected", "a profile needs a name"));
@@ -338,12 +405,15 @@ impl NonvisualProfile {
     }
 }
 
-/// A resource manifest entry: a named file the product composition makes
-/// available to providers. Declared here, resolved by the product.
+/// A named file a kernel could offer to providers. This crate only defines
+/// the shape and never opens the file.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonvisualResource {
+    /// The resource's name.
     pub name: String,
+    /// Where the file is.
     pub path: String,
+    /// The file's SHA-256, if known. Nothing here checks it.
     pub sha256: Option<String>,
 }
 

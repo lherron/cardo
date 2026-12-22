@@ -1,33 +1,39 @@
-//! `cardo-proof fixture-app NAME [--graph] [--optional NAME]... [--essential
-//! NAME]... [--fail-start NAME]` with the standard arguments: a small `App`
-//! the cardo-app acceptance scripts drive (T-13538). It fills only what a
-//! script needs to see a policy: unfenced operations, services that can be
-//! made to fail, and with `--graph` one graph, `gate`, under rules that
-//! panic on request.
+//! `cardo-proof fixture-app NAME [FLAG]...`: a small kernel for watching what
+//! `cardo-app` does when something goes wrong.
 //!
-//! `cardo-proof registry [--root DIR]` prints the registry's records, one
-//! JSON line each, with whether each is live (`cardo_app::record::list`).
+//! It shows how a kernel answers handlers that panic, services that fail and
+//! declarations it must refuse. Flags, besides the standard arguments:
 //!
-//! Unfenced operations, provider `fixture`:
+//! - `--essential NAME`, `--optional NAME` add a service of that kind;
+//!   `--fail-start NAME` adds an essential one that refuses to start.
+//! - `--graph` opens one graph, `gate`, whose rules panic on request.
+//!   `--existing` does too, and requires its file to exist.
+//! - `--batch-seconds N` sets the deadline of a batch.
+//! - `--bad-current` maps `fixture.mark` to a graph the kernel does not open, and
+//!   `--undescribed` adds an input field with no description. Each refuses the
+//!   start.
+//!
+//! Operations that need no graph:
+//!
 //! - `fixture.echo {value}` answers its value.
 //! - `fixture.fail_service {service}` makes that service's thread fail.
-//! - `fixture.wait {timeout_ms}` blocks until graph `gate` holds a node
-//!   `release`, reading the owner through the in-process client.
+//! - `fixture.wait {timeout_ms}` waits until `gate` holds a node `release`.
 //! - `fixture.keyed_panic {key}` (idempotency on `key`) counts, then panics.
 //! - `fixture.count` answers how many times `keyed_panic` ran.
 //!
-//! Graph operations on `gate`: `fixture.take_id {panic}` provisions one id
-//! and answers it, or panics naming it. `fixture.mark {name, n}` writes at
-//! current (`App::current`); `fixture.mark_unmapped` is the same write,
-//! unmapped. `--bad-current` maps `fixture.mark` to a graph the app does
-//! not open, which refuses the start. `--undescribed` adds an operation
-//! whose input field has no description, which the start refuses.
+//! Operations on `gate`:
 //!
-//! Fenced graph writes on `gate` for queued batches (T-13568, design
-//! §5.7): `fixture.copy {from, id}` reads node `from` and creates a
-//! `fixture.item` `id` with its `n` plus one, refusing `node_missing` when
-//! `from` is absent; `fixture.nap {ms}` sleeps, then writes nothing;
-//! `fixture.boom {}` panics. `--batch-seconds N` sets `batch_seconds_max`.
+//! - `fixture.take_id {panic}` reserves one id and answers it, or panics.
+//! - `fixture.mark {name, n}` writes without the caller sending a fence
+//!   (`App::current`). `fixture.mark_unmapped` is the same write, not mapped.
+//! - `fixture.refuse {rule}` refuses with that rule.
+//! - `fixture.copy {from, id}` reads node `from` and creates `id` with its `n`
+//!   plus one, refusing `node_missing` when `from` is absent.
+//! - `fixture.nap {ms}` sleeps, then writes nothing.
+//! - `fixture.boom {}` panics.
+//!
+//! `cardo-proof registry [--root DIR]` prints the registry's records, one
+//! JSON line each, with whether each is live (`cardo_app::record::list`).
 
 use cardo_app::args::default_root;
 use cardo_app::{

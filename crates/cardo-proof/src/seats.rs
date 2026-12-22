@@ -1,25 +1,26 @@
-//! The seat model (docs/cardo-projections-v1.md §9): state tables
-//! `proof_seats` and `proof_runtimes` beside an S2 ledger named `seats`, in
-//! `serve --ledger`'s file. `cardo-proof seats --ledger PATH …` is the product
-//! writing them from another process, each state change in one transaction
-//! with the ledger row that names it. `serve --ledger` projects them into any
-//! graph through a `LedgerIngest` binding of `proofseat.project`, an
-//! in-process worker (B1, S5).
+//! The seat model behind `cardo-proof serve --ledger PATH`: a product's own
+//! tables, projected into a graph (`docs/cardo-projections-v1.md` §9).
 //!
-//! A row names a seat, or a seat and a runtime, and the projector re-reads
-//! what it names (§2). It writes by natural key only: a runtime's upsert
-//! names its seat as its `proofseat.lineage` parent and as its `seat_ref`
-//! domain reference (`seat` is the seat's key field), both `{type, key}`
-//! targets the kernel resolves (ingest §2.1). The reference cascades, so a
+//! It proves that a graph rebuilt from a product's store equals the live one, and
+//! that a feed resumes where it stopped. The tables `proof_seats` and
+//! `proof_runtimes` sit beside a ledger named `seats`, in the same file.
+//! `cardo-proof seats --ledger PATH …` is the product: it changes state and
+//! appends the ledger row that names the change in one transaction. The
+//! operation `proofseat.project` is a `LedgerIngest`, which runs in the kernel's
+//! process.
+//!
+//! A row names a seat, or a seat and a runtime, and the projector re-reads what
+//! it names. It writes by natural key only: a runtime's upsert names its seat as
+//! its `proofseat.lineage` parent and as its `seat_ref` reference, and the kernel
+//! resolves both (`docs/cardo-ingest-v1.md` §2.1.1). The reference cascades, so a
 //! removed seat appends one row and its runtimes leave with it.
-//! `CARDO_PROOF_SEAT_PAUSE_MS` holds every projector read open, so the
-//! `ingest_ledger` class can kill the host mid-catch-up.
+//! `CARDO_PROOF_SEAT_PAUSE_MS` slows every read, so a suite can kill the kernel
+//! while it catches up.
 //!
-//! A seat may carry `live_until`, an RFC 3339 time (§4): the seat and its
-//! runtimes leave the live set then. The bootstrap reads only the live set
-//! at the clock's now, and every upsert carries `live_until` as a domain
-//! attribute, so the runtime sweeps what time ends. The operation reports
-//! catch-up (§5).
+//! A seat may carry `live_until`, an RFC 3339 time, when it and its runtimes
+//! leave the graph. The bootstrap reads only seats still live by the kernel's
+//! clock, and every upsert carries `live_until`, so the runtime removes what time
+//! ends (`docs/cardo-projections-v1.md` §4).
 
 use crate::ledger::connect;
 use cardo_runtime::clock::{Clock, millis, parse_rfc3339};
@@ -184,7 +185,8 @@ impl Seats {
 }
 
 /// The seat as it is now. An expired seat is still upserted, with its
-/// `live_until`: the runtime turns that upsert into a remove (§4).
+/// `live_until`: the runtime turns that upsert into a remove
+/// (`docs/cardo-projections-v1.md` §4).
 fn seat(tx: &Transaction<'_>, seat: &str) -> rusqlite::Result<Value> {
     let state: Option<(String, Option<String>)> = tx
         .query_row(
@@ -267,8 +269,9 @@ fn page(
     Ok(BootstrapPage { edits, next, at })
 }
 
-/// A break mode for red-proving F2 (projections v1 §8), active only in a
-/// `redproof` build while `CARDO_PROOF_BREAK` names it.
+/// Whether `CARDO_PROOF_BREAK` names this fault, in a `redproof` build only.
+/// A suite switches one on to show that its check catches it
+/// (`docs/cardo-projections-v1.md` §8).
 #[cfg(feature = "redproof")]
 fn broken(name: &str) -> bool {
     std::env::var("CARDO_PROOF_BREAK")
@@ -292,8 +295,8 @@ impl Projector for Seats {
     ) -> Result<BootstrapPage, ProjectorError> {
         let now = millis((self.clock)());
         if broken("snapshot_pages") {
-            // Every page from the first page's snapshot (EN-32447): the
-            // first call reads all of them in one transaction.
+            // The fault: the first call reads every page in one transaction,
+            // so later pages are as old as the first.
             if token.is_some()
                 && let Some(next) = self.snapshot.pop_front()
             {

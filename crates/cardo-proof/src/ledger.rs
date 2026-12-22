@@ -1,19 +1,21 @@
-//! The reference host's ledger source (`docs/cardo-wire-v3.md` §13): an S2 ledger named
-//! `proof` in its own SQLite file. `cardo-proof serve --ledger PATH` serves it
-//! as a ledger source, and `cardo-proof ledger --ledger PATH …` is the
-//! product writing to it from another process, which is how the `durable`
-//! class appends, deletes and prunes. A row appended from another process
-//! is never announced, so the served stream finds it by its poll.
+//! The ledger behind `cardo-proof serve --ledger PATH`: `cardo-store`'s reference
+//! ledger, named `proof`, in its own SQLite file (`docs/cardo-wire-v3.md` §13).
 //!
-//! With `--subscriptions`, `serve` also runs two cursored consumers of the
-//! ledger and lists them in a subscription registry (subscriptions spec §7):
-//! `proof.mirror`, must-see, handles every row; `proof.stall` refuses every
-//! `proof.poison` row, so it stalls there and retries. `cardo-proof ledger
-//! register NAME` writes a must-see C3 row with no driver: a dormant
-//! consumer. `proof.cause` is an external-mode consumer that, for each
-//! `proof.cause` row (`cardo-proof ledger cause DOC`), creates `cause-<seq>`
-//! in the graph the row names through the kernel, from `perform`, and
-//! passes no cause: S3's scope supplies it (`docs/cardo-wire-v3.md` §18).
+//! It proves that a client can follow a product's durable events. `cardo-proof
+//! ledger --ledger PATH ...` is that product, writing from another process. The
+//! server gets no announcement of such a row, so it finds it by polling.
+//!
+//! With `--subscriptions`, `serve` also runs three consumers that keep their own
+//! cursors, and lists them in its status (`docs/cardo-subscriptions-v1.md` §7):
+//!
+//! - `proof.mirror`, which must see every row, handles every row.
+//! - `proof.stall` refuses each `proof.poison` row, so it stops there and retries.
+//! - `proof.cause` creates `cause-<seq>` in the graph a `proof.cause` row names.
+//!   It passes no cause of its own: the subscription supplies it
+//!   (`docs/cardo-wire-v3.md` §18).
+//!
+//! `cardo-proof ledger ... register NAME` adds a consumer that must see every row
+//! and that nothing runs, to show one that has stopped.
 
 use cardo_runtime::ledger::LedgerSources;
 use cardo_runtime::service::{CommandOutcome, KernelClient};

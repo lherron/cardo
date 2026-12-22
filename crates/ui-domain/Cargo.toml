@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The `ui` domain: the UI document's node types, tree hierarchy, edit kinds and pane law"
+description = "Reference cardo provider that keeps a window layout as a graph"
 
 [dependencies]
 cardo-core = { path = "../cardo-core" }

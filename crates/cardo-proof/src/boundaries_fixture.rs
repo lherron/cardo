@@ -1,5 +1,20 @@
-//! Real routed App for consumer-boundary acceptance. Controls expose observations,
-//! never a second result/idempotency authority or a self-reported test verdict.
+//! `cardo-proof boundaries-fixture --directory DIR --python PATH --package DIR`:
+//! a kernel that starts and retires owners while it runs, each with its own rules
+//! and derived work.
+//!
+//! It shows where one owner's authority ends. DIR is a module that supplies a
+//! provider named `sample`, with an operation `sample.resource`. The `probe.*`
+//! operations report what a handler sees and never a pass or fail:
+//!
+//! - `probe.owner` starts or retires an owner.
+//! - `probe.current`, `probe.capture`, `probe.status` and `probe.result` read the
+//!   owner's jobs from a handler.
+//! - `probe.capability` reads the provider from a handler, or from a thread that
+//!   outlives the call.
+//! - `probe.activate` reloads `sample` with metadata an owner's rules may refuse.
+//! - `probe.parts` runs an evaluation service by hand, beside the owner's own.
+//! - `probe.inspect` answers what the handlers have recorded.
+
 use cardo_app::derived::*;
 use cardo_app::parts::{Openings, OwnerControl, OwnerInstance, decode_core_edits, send};
 use cardo_app::{App, Exit, Failure, GraphHandler, GraphSpec, Long, OperationResult, Unfenced};
@@ -50,7 +65,7 @@ impl Rules for FixtureRules {
         Ok(())
     }
 }
-// Intentionally not Clone: a fresh domain is consumed at every owner birth.
+// Deliberately not Clone: each new owner takes a fresh one.
 struct Domain;
 impl ExecutionDomain for Domain {
     type Submission = Value;

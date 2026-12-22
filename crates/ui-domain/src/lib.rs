@@ -1,12 +1,59 @@
-//! The `ui` domain (`docs/cardo-wire-v3.md` §31): the UI graph a generic host such as
-//! loggia renders. Seven node types under one ordered `tree` hierarchy, the
-//! `ui.apply_batch` edit kinds, and the pane law as a whole-graph rule.
+//! A reference provider that keeps a window layout as a graph.
 //!
-//! The graph holds structure, identity (`leaf.binding`) and plugin-owned
-//! leaf state. Frames, widths, scroll, focus and selection are host state
-//! keyed by node id and never reach it. Like the nonvisual domain it keeps no
-//! graph state: revision, session, history and persistence are the
-//! Graph guard's and the runtime's.
+//! Its nodes are the windows, workspaces, slots, tabs and panes of a viewer,
+//! the process that draws them for a person. They hang in one ordered
+//! hierarchy, `tree`. One operation, `ui.apply_batch`, writes them.
+//! `docs/cardo-wire-v3.md` §31 specifies the types and rules, and the
+//! `cardo-ui` crate is a kernel that serves them.
+//!
+//! You would not normally depend on this crate. Read it as an example of a
+//! provider written in Rust, and depend on it only to serve this same graph
+//! from a kernel of your own. A kernel takes four things from it:
+//!
+//! - [`contribution`] declares the types, edits and operation as data.
+//! - [`decode_edits`] turns a wire batch into [`UiEdit`]s.
+//! - [`UiRules`] applies those edits and checks the whole graph.
+//! - [`bindings`] is the handler behind `ui.apply_batch`.
+//!
+//! The provider holds no state of its own. The graph holds the nodes, their
+//! revision and history, and the runtime saves them. Window frames, widths,
+//! scroll, focus and selection belong to the viewer and are not in the graph.
+//!
+//! # Example
+//!
+//! A refused batch changes nothing, and an accepted one commits whole:
+//!
+//! ```
+//! use cardo_core::{Graph, HistoryPolicy, Origin, Refusal, Registry, Target};
+//! use serde_json::json;
+//! use ui_domain::{GRAPH, UiRules, contribution, decode_edits};
+//!
+//! # fn main() -> Result<(), Refusal> {
+//! let mut registry = Registry::new();
+//! registry.enable(contribution())?;
+//! let context = registry.context();
+//! let mut graph = Graph::create(UiRules, GRAPH, HistoryPolicy::Full);
+//! let origin = Origin::new("ui.apply_batch", "example");
+//!
+//! let window = json!({"kind": "ui.create", "id": "w1", "type": "window",
+//!     "payload": {"title": "Main"}});
+//! let workspace = json!({"kind": "ui.create", "id": "ws1", "type": "workspace",
+//!     "payload": {"name": "home", "archived": false}, "parent": "w1", "order": "a0"});
+//! let slot = json!({"kind": "ui.create", "id": "s1", "type": "slot",
+//!     "payload": {"placement": "main", "shown": true}, "parent": "ws1", "order": "a0"});
+//!
+//! // A workspace needs a main slot.
+//! let edits = decode_edits(json!([window, workspace]))?;
+//! assert!(graph.stage(&Target::Current, edits, origin.clone(), &context).is_err());
+//!
+//! let edits = decode_edits(json!([window, workspace, slot]))?;
+//! let stage = graph.stage(&Target::Current, edits, origin, &context)?;
+//! graph.commit(stage, &context)?;
+//! assert_eq!(graph.revision(), 1);
+//! assert_eq!(graph.graph_data().nodes().len(), 3);
+//! # Ok(())
+//! # }
+//! ```
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -31,11 +78,11 @@ use serde_json::{Map, Value, json};
 
 /// The provider name of every `ui` declaration.
 pub const PROVIDER: &str = "ui";
-/// The one hierarchy: who is under whom, in authored order.
+/// The one hierarchy. Siblings sort by the order key their author gave.
 pub const TREE: &str = "tree";
-/// The graph id cardo-ui serves.
+/// The name of the graph the `cardo-ui` kernel serves.
 pub const GRAPH: &str = "ui";
-/// The node types, in declaration order.
+/// The names of the node types, in declaration order.
 pub const NODE_TYPES: &[&str] = &[
     "window",
     "workspace",
@@ -45,48 +92,81 @@ pub const NODE_TYPES: &[&str] = &[
     "leaf",
     "mount",
 ];
-/// Slot placements; the pane law allows one slot of each per workspace.
+/// Where a slot may sit. A workspace has at most one slot in each place, and
+/// must have a `main` one.
 pub const PLACEMENTS: &[&str] = &["left", "main", "right", "bottom"];
 
-/// Closed edit kinds over the UI graph.
+/// One decoded edit of a `ui.apply_batch` call. There are no other kinds.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiEdit {
+    /// `ui.create`: create a node and place it in [`TREE`].
     Create {
+        /// The new node's id, chosen by the client.
         id: String,
+        /// One of [`NODE_TYPES`].
         type_name: String,
+        /// The payload, as the type declares it.
         payload: Value,
+        /// The node to put it under, or `None` for a root.
         parent: Option<String>,
+        /// The sort key among the parent's children. Needed with a parent and
+        /// refused without one.
         order: Option<String>,
     },
-    /// Dotted payload paths to set and to remove.
+    /// `ui.patch`: change some fields of a node's payload.
     Patch {
+        /// The node to change.
         id: String,
+        /// Dotted payload paths and their new values.
         set: Map<String, Value>,
+        /// Dotted payload paths to remove, after `set` is applied.
         unset: Vec<String>,
     },
+    /// `ui.move`: replace a node's parent and order in [`TREE`].
     Move {
+        /// The node to move.
         id: String,
+        /// The node to put it under, or `None` for a root.
         parent: Option<String>,
+        /// The sort key among the parent's children. Needed with a parent and
+        /// refused without one.
         order: Option<String>,
     },
+    /// `ui.remove`: delete a node and everything under it.
     Remove {
+        /// The node to delete.
         id: String,
     },
-    /// The kernel's wire kinds, for `mount` (natural key `name`).
+    /// `upsert`: create or replace the node that has a natural key. Of these
+    /// types only `mount` has one, its `name`.
     Upsert {
+        /// The node type. It must declare a natural key.
         type_name: String,
+        /// The natural key. Each field must have the same value in the payload
+        /// or the domain attributes.
         key: Map<String, Value>,
+        /// The whole new payload.
         payload: Value,
+        /// The whole new domain attributes.
         domain: Value,
+        /// The parent to link to, for each hierarchy named.
         hierarchies: Placements,
     },
+    /// `remove_by_key`: delete the node that has a natural key, if there is one.
     RemoveByKey {
+        /// The node type. It must declare a natural key.
         type_name: String,
+        /// The natural key's fields and values.
         key: Map<String, Value>,
     },
 }
 
-/// The `ui` domain: it applies edits to a candidate and holds the pane law.
+/// The rules of the `ui` graph: how each edit applies, and the pane law.
+///
+/// The pane law is four checks on the whole graph. A workspace has one main
+/// slot and no two slots in one place. A container has exactly two children. An
+/// island leaf has `binding.pane`. A resource leaf has `binding.mount` and
+/// `binding.id`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UiRules;
 
@@ -334,7 +414,7 @@ const KINDS_FIX: &str =
     "send kind as one of ui.create, ui.patch, ui.move, ui.remove, upsert or remove_by_key";
 
 /// Decode a wire batch `[{"kind": ..., ...}]`. Each edit is checked against
-/// its declared edit-kind schema first; unknown kinds and fields are refused.
+/// its declared schema. Unknown kinds and fields are refused.
 pub fn decode_edits(wire: Value) -> Result<Vec<UiEdit>, Refusal> {
     decode_batch(wire, decode_edit)
 }
@@ -486,7 +566,7 @@ fn array(items: Schema) -> Schema {
 /// One node type's declaration: its payload, the parents it admits in
 /// `tree` (none means a root), its description and its title/summary hints.
 /// Every type is `edits: domain_only` but `leaf` and `mount` (`docs/cardo-wire-v3.md` §14):
-/// the pane law owns the structure, and `ui.*` edit kinds stay its door.
+/// the others are written only through this provider's own edits.
 fn node_type(
     name: &str,
     description: &str,
@@ -534,8 +614,8 @@ fn node_type(
     }
 }
 
-/// The types a generic editor may write through `node.*` (leaf state, the
-/// mount table); `validate` still judges every such commit.
+/// The types a client may also write with the generic `node.*` operations.
+/// The pane law still checks every such commit.
 pub const GENERIC: &[&str] = &["leaf", "mount"];
 
 fn node_types() -> Vec<NodeTypeDeclaration> {
@@ -573,8 +653,9 @@ fn node_types() -> Vec<NodeTypeDeclaration> {
                 "id",
                 string().described("The bound node's id; a shell leaf's key."),
             ),
-            // The bound row's type and natural key, so a host can re-resolve
-            // `id` after an incarnation change (projections v1 §5).
+            // The bound node's type and natural key let a viewer find it again
+            // after the mounted kernel restarts, when a rebuilt graph may give
+            // it another id (`docs/cardo-projections-v1.md` §5).
             ("type", string().described("The bound node's type.")),
             (
                 "key",
@@ -914,7 +995,7 @@ The ui graph is one tree: window > workspace > slot > tab > container or leaf.
 ";
 
 /// The `ui` provider's declarations: node types, the `tree` hierarchy, edit
-/// kinds, errors and the one write operation.
+/// kinds, the one error of its own, the write operation and a guide.
 pub fn contribution() -> ProviderDeclarations {
     let mut declarations = ProviderDeclarations::new(PROVIDER, env!("CARGO_PKG_VERSION"));
     declarations.node_types = node_types();
@@ -939,8 +1020,8 @@ pub fn contribution() -> ProviderDeclarations {
     declarations
 }
 
-/// The runtime handler for `ui.apply_batch`. Reads are the kernel's
-/// `document.inspect` (and, in wire v2, `document.query`).
+/// The handler for `ui.apply_batch`, the provider's only operation. Clients
+/// read the graph with the kernel's own `graph.inspect` and `graph.query`.
 pub fn bindings() -> Vec<GraphHandler<UiRules>> {
     vec![GraphHandler::new(
         "ui.apply_batch",

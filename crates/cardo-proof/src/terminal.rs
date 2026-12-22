@@ -1,9 +1,8 @@
-//! The `wiresuite-terminal` probe provider (`docs/cardo-wire-v3.md` §29): one
-//! attachable type, `wiresuite.terminal`, whose node names a tmux window on a
-//! server the conformance suite starts itself. `resource.attach` answers a
-//! `tmux-attach` descriptor for it while the window is live, and
-//! `resource_unavailable` (`ended`) once it is gone, so the `resources` class
-//! runs on the reference host without foundry.
+//! An attachable node type, `wiresuite.terminal`, whose node names a tmux window
+//! that the conformance suite starts (`docs/cardo-wire-v3.md` §29).
+//!
+//! It proves that `resource.attach` answers a `tmux-attach` descriptor while the
+//! window is live, and refuses `resource_unavailable` (`ended`) once it is gone.
 
 use cardo_core::graph_data::Node;
 use cardo_runtime::core_adapter::resources::{Attachment, unavailable};
