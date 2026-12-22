@@ -2,12 +2,18 @@ use crate::failure::Failure;
 use cardo_core::{NodeScopedFence, WholeGraphFence};
 use serde_json::{Value, json};
 
-/// A graph fence tied to the mount and owner that produced it.
+/// What a read saw: pass it to a write, which the kernel refuses if the graph
+/// (or, for a node-scoped fence, those nodes) has changed since. It remembers
+/// the mount and owner it was read from, so it can't be used on another.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fence {
+    /// The mount it was read from.
     pub mount: String,
+    /// The owner it was read from.
     pub owner: Option<String>,
+    /// The graph it covers.
     pub graph: String,
+    /// The graph's session: a new one starts when the graph is loaded or reset.
     pub session: String,
     /// A whole-graph fence's revision.
     pub revision: Option<u64>,
@@ -69,7 +75,7 @@ impl Fence {
     }
 
     /// Refuses a fence read from another mount, owner or graph than the
-    /// command addresses (§5.4). `owner` is the owner the command resolved,
+    /// command addresses (`docs/cardo-lattice-v1.md` §5.4). `owner` is the owner the command resolved,
     /// `None` when it names none and the kernel picks no default.
     pub fn check(&self, mount: &str, owner: Option<&str>, graph: &str) -> Result<(), Failure> {
         let mismatch = |what: &str, token: &str, command: &str| {

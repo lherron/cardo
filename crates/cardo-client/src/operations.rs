@@ -8,20 +8,33 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// A registry census row, with one address per live owner.
+/// One row of [`mounts`]: an owner of a running kernel, or a registry record
+/// that has no owner to list.
 #[derive(Debug, Serialize)]
 pub struct Mount {
+    /// The address to call: `<mount>@<owner>`, or the mount alone when no
+    /// owner is listed.
     pub address: String,
+    /// The registry record's name.
     pub mount: String,
+    /// The kernel's name, as recorded.
     pub app: Value,
+    /// Whether the kernel is running.
     pub live: bool,
+    /// The recorded state, such as `serving` or `failed`.
     pub state: String,
+    /// The wire protocol it speaks, `MAJOR.MINOR`.
     pub protocol: String,
+    /// Its process id.
     pub pid: u32,
+    /// Seconds since it started. Absent for a kernel that isn't running; the
+    /// inner `None` is a start time that can't be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uptime_s: Option<Option<u64>>,
     #[serde(flatten)]
+    /// The owner this row is for.
     pub owner: Option<MountOwner>,
+    /// Why the owners could not be listed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Value>,
 }
@@ -29,8 +42,11 @@ pub struct Mount {
 /// The owner and its open graphs at a live address.
 #[derive(Debug, Serialize)]
 pub struct MountOwner {
+    /// The owner's name.
     pub owner: String,
+    /// Whether requests that name no owner go to it.
     pub default: bool,
+    /// The graphs it has open.
     pub graphs: Vec<String>,
 }
 
@@ -51,7 +67,8 @@ impl Mount {
     }
 }
 
-/// Lists live kernels, including non-live registry records when requested.
+/// Lists the kernels running under `root`, one row per owner. `all` adds the
+/// records of kernels that are not running.
 pub fn mounts(root: &Path, all: bool) -> Vec<Mount> {
     let mut rows = Vec::new();
     for entry in registry::list(root) {
@@ -147,14 +164,18 @@ fn parse_time(text: &str) -> Option<u64> {
     u64::try_from(days * 86400 + h * 3600 + min * 60 + s).ok()
 }
 
-/// A discovery card, or the choices at an unqualified multi-owner mount.
+/// What [`card`] answers.
 #[derive(Debug)]
 pub enum Card {
+    /// The `registry.discover` answer whose `card` member is the card.
     Discovery(Value),
+    /// The kernel has several owners and the address names none: each owner,
+    /// with the address to ask instead.
     Owners(Value),
 }
 
 impl Card {
+    /// The card as text; `None` for a list of owners.
     pub fn text(&self) -> Option<&str> {
         match self {
             Self::Discovery(result) => result["card"]["text"].as_str(),
@@ -162,6 +183,7 @@ impl Card {
         }
     }
 
+    /// The `registry.discover` result, or the list of owners.
     pub fn into_json(self) -> Value {
         match self {
             Self::Discovery(result) | Self::Owners(result) => result,
@@ -169,14 +191,16 @@ impl Card {
     }
 }
 
-/// Reads a kernel's card, optionally scoped to one module.
+/// Reads a kernel's card: a short description of what it offers. `module`
+/// limits it to one module.
 pub fn card(root: &Path, address: &Address, module: Option<&str>) -> Result<Card, Fail> {
     session_card(&mut Session::open(root, address)?, module)
 }
 
+/// [`card`] on an open session.
 pub fn session_card(s: &mut Session, module: Option<&str>) -> Result<Card, Fail> {
     // An unqualified multi-owner card enumerates destinations, even when
-    // the kernel declares a default owner (§5.4).
+    // the kernel declares a default owner (`docs/cardo-lattice-v1.md` §5.4).
     if s.addr.owner.is_none() && module.is_none() {
         let listed = s.read("owner.list", json!({}), None)?.result;
         if listed["owners"].as_array().is_some_and(|o| o.len() > 1) {
@@ -202,14 +226,17 @@ pub fn session_card(s: &mut Session, module: Option<&str>) -> Result<Card, Fail>
     Ok(Card::Discovery(result))
 }
 
-/// One operation or type and its full discovery envelope.
+/// What [`describe`] answers: the whole `registry.discover` result.
 #[derive(Debug)]
 pub enum Declaration {
+    /// The name is an operation.
     Operation(Value),
+    /// The name is a node type.
     Type(Value),
 }
 
 impl Declaration {
+    /// The whole `registry.discover` result.
     pub fn into_json(self) -> Value {
         match self {
             Self::Operation(result) | Self::Type(result) => result,
@@ -217,11 +244,12 @@ impl Declaration {
     }
 }
 
-/// Looks up an operation or type by name.
+/// Looks up an operation or node type by name.
 pub fn describe(root: &Path, address: &Address, name: &str) -> Result<Declaration, Fail> {
     session_describe(&mut Session::open(root, address)?, name)
 }
 
+/// [`describe`] on an open session.
 pub fn session_describe(s: &mut Session, name: &str) -> Result<Declaration, Fail> {
     let owner = s.addr.owner.clone();
     let first = s.read(
@@ -256,19 +284,24 @@ pub fn session_describe(s: &mut Session, name: &str) -> Result<Declaration, Fail
     }
 }
 
-/// A graph read, its scoped fence when present, and the addressed snapshot.
+/// What a graph read answers.
 #[derive(Debug)]
 pub struct GraphRead {
+    /// The rows of a query, or the node of a get.
     pub result: Value,
+    /// The fence to pass to a write that depends on this read.
     pub fence: Option<Fence>,
+    /// The snapshot it read: `{owner, graph, session, revision}`.
     pub at: Value,
 }
 
-/// Runs graph.query using the addressed graph and JSON query arguments.
+/// Runs `graph.query` on the addressed graph. `args` are its other arguments
+/// (`type`, `where`, `fields`, `order`, `limit`, `after`).
 pub fn query(root: &Path, address: &Address, args: Map<String, Value>) -> Result<GraphRead, Fail> {
     session_query(&mut Session::open(root, address)?, args)
 }
 
+/// [`query`] on an open session.
 pub fn session_query(s: &mut Session, mut args: Map<String, Value>) -> Result<GraphRead, Fail> {
     let owner = s.owner()?;
     let graph = s.graph()?;
@@ -287,11 +320,12 @@ fn at_of(owner: Option<&str>, wire: &Value) -> Value {
     json!({"owner": owner, "graph": wire["graph"], "session": wire["session"], "revision": wire["revision"]})
 }
 
-/// Reads one node, with a node-scoped fence.
+/// Reads one node by id. Its fence covers that node alone.
 pub fn get(root: &Path, address: &Address, id: &str) -> Result<GraphRead, Fail> {
     session_get(&mut Session::open(root, address)?, id)
 }
 
+/// [`get`] on an open session.
 pub fn session_get(s: &mut Session, id: &str) -> Result<GraphRead, Fail> {
     let owner = s.owner()?;
     let graph = s.graph()?;
@@ -349,7 +383,8 @@ pub fn session_get(s: &mut Session, id: &str) -> Result<GraphRead, Fail> {
     })
 }
 
-/// Reads the kernel status, or reports why a recorded kernel is no longer live.
+/// Reads `kernel.status`. A kernel that isn't running is
+/// [`Failure::NotLive`](crate::Failure::NotLive), with its recorded failure.
 pub fn status(root: &Path, addr: &Address) -> Result<Value, Fail> {
     let entry = match registry::read(root, &addr.mount) {
         None => return Err(registry::not_live(&addr.mount, None)),
@@ -429,6 +464,7 @@ pub fn log_path(root: &Path, entry: &Entry) -> PathBuf {
     .log
 }
 
+/// The paths a kernel uses under `root`.
 pub fn paths(root: &Path, app: &str, instance: Option<&str>) -> cardo_app::Paths {
     let args = cardo_app::Args {
         root: Some(root.to_path_buf()),
@@ -463,12 +499,16 @@ pub fn stop_kernel(root: &Path, addr: &Address, deadline: Instant) -> Result<Ent
     Ok(entry)
 }
 
-/// A stopped kernel whose registry lock has been released.
+/// A kernel that [`stop`] stopped.
 #[derive(Debug, Serialize)]
 pub struct Stopped {
+    /// The mount it held.
     pub mount: String,
+    /// Always true: a kernel that did not stop in time is a timeout.
     pub stopped: bool,
+    /// The process id it had.
     pub pid: u32,
+    /// The owner's incarnation, as the registry record gave it.
     pub incarnation: Value,
 }
 
@@ -483,14 +523,18 @@ pub fn stop(root: &Path, address: &Address, timeout: Duration) -> Result<Stopped
     })
 }
 
-/// A declared operation's reply and the owner that handled it.
+/// What [`call`] answers.
 #[derive(Debug)]
 pub struct CallResult {
+    /// The owner the call was sent to.
     pub owner: Option<String>,
+    /// The kernel's reply.
     pub reply: Reply,
 }
 
-/// Calls an operation by name with JSON arguments and an optional graph fence.
+/// Calls any operation the kernel declares, by name. A graph operation that
+/// writes needs `fence`, from a read of that graph; the graph comes from
+/// `args`, the address or the fence.
 pub fn call(
     root: &Path,
     address: &Address,
@@ -503,6 +547,7 @@ pub fn call(
     execute_call(&mut session, args, fence, call)
 }
 
+/// A call checked against the operation's declaration, ready to send.
 pub struct PreparedCall<'a> {
     name: &'a str,
     owner: Option<String>,
@@ -510,13 +555,15 @@ pub struct PreparedCall<'a> {
 }
 
 impl PreparedCall<'_> {
+    /// The declared output schema.
     pub fn output(&self) -> &Value {
         &self.declaration["output"]
     }
 }
 
-// The CLI validates its output path and decodes its shell token after
-// discovery and protocol checks, before sending the operation.
+/// Reads the operation's declaration and checks the call against it, sending
+/// nothing else. The CLI decodes its fence token between this and
+/// [`execute_call`].
 pub fn prepare_call<'a>(
     s: &mut Session,
     name: &'a str,
@@ -550,6 +597,7 @@ pub fn prepare_call<'a>(
     })
 }
 
+/// Sends a prepared call.
 pub fn execute_call(
     s: &mut Session,
     mut args: Map<String, Value>,

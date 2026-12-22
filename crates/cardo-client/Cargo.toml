@@ -1,6 +1,6 @@
 [package]
 name = "cardo-client"
-description = "Value-returning operations against a live cardo kernel"
+description = "Find running cardo kernels and call their operations from Rust"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

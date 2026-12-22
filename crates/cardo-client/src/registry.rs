@@ -1,4 +1,4 @@
-//! Reading the kernel registry (design `cardo-lattice-v1.md` §4) and the
+//! Reading the kernel registry (`docs/cardo-lattice-v1.md` §4) and the
 //! protocol check (§10).
 //!
 //! A record is read leniently: the CLI needs its name, socket, pid,
@@ -13,8 +13,8 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 
 /// The protocol this CLI speaks. `CARDO_CLI_PROTOCOL=MAJOR.MINOR` replaces
-/// it, so the version-skew gate can run a CLI that reports another minor
-/// against a real kernel (design §12 gate 1); nothing else reads it.
+/// it, so the version-skew test can run a CLI that reports another minor
+/// against a real kernel; nothing else reads it.
 fn cli_protocol() -> (u64, u64) {
     std::env::var("CARDO_CLI_PROTOCOL")
         .ok()
@@ -25,16 +25,24 @@ fn cli_protocol() -> (u64, u64) {
         .unwrap_or(cardo_runtime::wire3::PROTOCOL)
 }
 
+/// One registry record, and whether its kernel is running.
 #[derive(Clone, Debug)]
 pub struct Entry {
+    /// The record's file.
     pub path: PathBuf,
     /// The record as written, every member kept.
     pub raw: Value,
+    /// The kernel's mount: the record's `name`.
     pub mount: String,
+    /// The kernel's socket.
     pub socket: PathBuf,
+    /// The kernel's process id; 0 when the record names none.
     pub pid: u32,
+    /// The protocol it speaks, `(major, minor)`.
     pub protocol: Option<(u64, u64)>,
+    /// The recorded state.
     pub state: String,
+    /// Whether the process runs and holds its lock.
     pub live: bool,
 }
 
@@ -49,7 +57,7 @@ impl Entry {
             .map(|major| (major, raw["protocol"]["minor"].as_u64().unwrap_or(0)));
         let state = raw["state"].as_str().unwrap_or("serving").to_string();
         // Use the host record's liveness check when the record matches
-        // this pin. Keep accepting partial records and future state names.
+        // this version. Keep accepting partial records and future state names.
         let live = pid != 0
             && state != "failed"
             && serde_json::from_value::<Record>(raw.clone())
@@ -66,6 +74,7 @@ impl Entry {
         })
     }
 
+    /// The protocol as `MAJOR.MINOR`, or `unknown`.
     pub fn protocol_text(&self) -> String {
         self.protocol.map_or("unknown".into(), |(major, minor)| {
             format!("{major}.{minor}")
@@ -148,6 +157,7 @@ pub fn list(root: &Path) -> Vec<Entry> {
     listed
 }
 
+/// Whether `pid` runs and some process holds the lock beside `socket`.
 pub fn is_live(pid: u32, socket: &Path) -> bool {
     pid_runs(pid) && lock_held(socket)
 }

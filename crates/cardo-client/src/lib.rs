@@ -1,7 +1,36 @@
-//! The cardo developer CLI's live-kernel operations for Rust products.
+//! Find running cardo kernels and call their operations from Rust.
 //!
-//! Functions take an explicit registry root and address and return values
-//! without printing. Use exit_code only to adopt cardo's CLI codes.
+//! Use this crate when your program is a client of a kernel in another
+//! process: a product's own command line, a test, or a tool that lists the
+//! kernels on a machine. The `cardo` CLI is built on it. Code that runs inside
+//! a kernel doesn't need it: a handler or a service gets its graphs from
+//! `cardo-app`.
+//!
+//! Every function takes the root whose kernel registry it reads and the
+//! [`Address`] of a kernel, opens its own connection, and returns a value or a
+//! [`Failure`]. Nothing is printed. [`exit_code`] maps a failure to the `cardo`
+//! CLI's exit status, for a command line that wants the same codes.
+//!
+//! ```
+//! use cardo_client::{Address, Failure};
+//! use std::time::Duration;
+//!
+//! // A kernel to talk to, on a scratch root. Yours is already running.
+//! let kernel = cardo_app::test::start(cardo_app::App::new("notes")).ok().unwrap();
+//! let root = &kernel.paths.root;
+//!
+//! let notes = Address::parse("notes")?;
+//! assert_eq!(cardo_client::mounts(root, false)[0].mount, "notes");
+//! assert_eq!(cardo_client::status(root, &notes)?["live"], true);
+//!
+//! // `call` takes any operation the kernel declares; `describe` shows one.
+//! let health = cardo_client::call(root, &notes, "kernel.health", Default::default(), None)?;
+//! assert_eq!(health.reply.result["ok"], true);
+//!
+//! cardo_client::stop(root, &notes, Duration::from_secs(10))?;
+//! assert!(matches!(cardo_client::status(root, &notes), Err(Failure::NotLive { .. })));
+//! # Ok::<(), Failure>(())
+//! ```
 
 mod address;
 mod failure;
@@ -22,7 +51,7 @@ pub use wire::Reply;
 
 use session::Session;
 
-/// Shared implementation used by the cardo binary, including its other verbs.
+/// The pieces the `cardo` binary shares with this crate. Not a stable API.
 #[doc(hidden)]
 pub mod cli {
     pub use super::failure::{

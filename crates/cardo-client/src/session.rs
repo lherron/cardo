@@ -1,6 +1,6 @@
 //! One command against one mount: find its live record, check the
 //! protocol, connect, and resolve the owner and graph the command
-//! addresses (design `cardo-lattice-v1.md` §5.1, §5.4).
+//! addresses (`docs/cardo-lattice-v1.md` §5.1, §5.4).
 
 use crate::address::Address;
 use crate::failure::{Failure as Fail, refusal};
@@ -9,10 +9,15 @@ use crate::wire::{self, Conn, Lost, Reply};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
+/// An open connection to one kernel, for several requests.
 pub struct Session {
+    /// The root whose registry named the kernel.
     pub root: PathBuf,
+    /// The address it was opened with.
     pub addr: Address,
+    /// The kernel's registry record.
     pub entry: Entry,
+    /// The connection.
     pub conn: Conn,
     owner: Option<Option<String>>,
 }
@@ -125,6 +130,8 @@ impl Session {
         }
     }
 
+    /// Whether the kernel takes the fence beside `args` rather than in them
+    /// (protocol 3.2).
     pub fn envelope_fence(&self) -> bool {
         self.entry.protocol.is_some_and(|version| version >= (3, 2))
     }
@@ -171,6 +178,8 @@ impl Session {
         declaration["provider"] != "cardo" && declaration["input"]["fields"].get("target").is_some()
     }
 
+    /// Refuses an operation with its own `target` input on a kernel older than
+    /// protocol 3.2, which would read that input as the fence.
     pub fn check_target_input(&self, declaration: &Value) -> Result<(), Fail> {
         if !self.envelope_fence() && Self::target_input(declaration) {
             return Err(Fail::refused(refusal(
@@ -194,6 +203,8 @@ impl Session {
         self.call_target(op, args, owner, true, None)
     }
 
+    /// One request, with `target` as its fence. `writes` decides what a lost
+    /// reply means.
     pub fn call_target(
         &mut self,
         op: &str,

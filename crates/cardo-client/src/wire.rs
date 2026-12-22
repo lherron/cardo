@@ -9,6 +9,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// One connection to a kernel's socket.
 pub struct Conn {
     stream: LocalStream,
     reader: BufReader<LocalStream>,
@@ -46,15 +47,19 @@ pub enum Lost {
     Unanswered(io::Error),
 }
 
-/// What one reply carries.
+/// What one successful reply carries.
 #[derive(Debug)]
 pub struct Reply {
+    /// The operation's result.
     pub result: Value,
+    /// The receipt of the commit, when the call made one.
     pub receipt: Option<Value>,
+    /// The fence the reply carries beside its result, if any.
     pub fence: Option<Value>,
 }
 
 impl Conn {
+    /// Connects to the kernel listening on `socket`.
     pub fn open(socket: &Path) -> io::Result<Conn> {
         let stream = LocalStream::connect(socket)?;
         let reader = BufReader::new(stream.try_clone()?);
@@ -153,6 +158,7 @@ impl Conn {
         self.wait = wait;
     }
 
+    /// How long a request waits for its reply.
     pub fn wait(&self) -> Duration {
         self.wait
     }
@@ -163,6 +169,7 @@ impl Conn {
         self.call_target(op, args, owner, None)
     }
 
+    /// [`call`](Self::call) with `target` as the request's fence.
     pub fn call_target(
         &mut self,
         op: &str,
