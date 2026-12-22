@@ -592,6 +592,9 @@ where
         for (_, worker) in std::mem::take(&mut self.workers) {
             Self::retire_worker(worker);
         }
+        for (_, worker) in std::mem::take(&mut self.call_workers) {
+            Self::retire_worker(worker);
+        }
         Ok(vec![])
     }
 }

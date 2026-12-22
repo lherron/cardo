@@ -315,3 +315,26 @@ fn select_subscription_preserves_cursor_lag_close_and_caller_deadlines() {
     }
     assert_eq!(closed, 1);
 }
+
+/// A worker bound to one operation is ended with its owner, like a provider's.
+#[test]
+fn stopping_an_owner_ends_its_operation_workers() {
+    struct Worker(Sender<()>);
+    impl cardo_runtime::core_adapter::WorkerCall for Worker {
+        fn call(&mut self, _: &str, _: Value, _: Duration) -> Result<Value, DispatchFailure> {
+            Ok(json!({}))
+        }
+        fn shutdown(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    let (ended, wait) = crossbeam_channel::bounded(1);
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
+        |_| Ok(Vec::<CoreEdit>::new()),
+        Duration::from_secs(1),
+    );
+    adapter.call_worker("demo.alone".into(), Box::new(Worker(ended)));
+    start_adapter(adapter, 4, 4).join().expect("owner stops");
+    assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(()));
+}
