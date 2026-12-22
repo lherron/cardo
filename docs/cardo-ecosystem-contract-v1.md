@@ -1,127 +1,70 @@
 # Cardo ecosystem contract
 
-This contract defines how kernels, hosts and clients work together over
-[Cardo protocol 3](cardo-wire-v3.md). The lattice design defines addressing,
-discovery and composition. Its Loggia amendment puts the host's own commands on Loggia's
-own Cardo mount as unfenced operations. The original approval and amendments
-are recorded in [the ecosystem contract record](../architecture/contracts/cardo-ecosystem-v1.yaml)
-and [the lattice design](cardo-lattice-v1.md).
+This contract says how kernels, UI hosts and clients work together over [Cardo protocol 3](cardo-wire-v3.md). A UI host is a program that mounts kernels and draws their graphs for a person. [The lattice design](cardo-lattice-v1.md) defines the vocabulary, addressing, discovery and composition.
 
 ## 1. Kernels and mounts
 
-A kernel serves one or more graphs over a Unix socket. A host mounts kernels
-and renders their graphs. Each mount names a kernel socket and has a
-host-local attach generation. A mount may contain several owners. A graph
-address pairs the mount and graph and can name an owner as
-`<mount>@<owner>:<graph>`. Send the optional owner on each request. The
-owner is part of the address whenever the kernel has no default or the
-client is addressing a different owner.
-
-A kernel's registry record advertises its mount, socket and protocol.
-Loggia can discover mounts from that registry as well as from its
-configuration. Two mount names can refer to the same binary or socket.
-The mount table owns name uniqueness and the kernel owns graph identity,
-admission and revisions.
-
-Hosts and kernels have independent lifecycles. A host supervises a kernel
-it starts and reconnects to a resident it attaches to. On attach, `resync`
-supplies the owner's graph snapshots, cursor and `host_incarnation`. A
-client resumes the ring with `events.subscribe {after, incarnation}`.
-An empty kernel is a valid mount. Clients can open graphs with
-`graph.open` where the kernel permits it. Each open graph lane and the
-kernel lane retain up to the configured limits, which default to 4096
-events and 32 MiB per lane. A resume outside the retained ring or in a
-different incarnation refuses `lag`. To recover, subscribe without
-`after`, resync, then discard stream events at or before the snapshot
-cursor. A durable ledger source replays from its own cursor within its
-retained history. See [Wire v3 §§11–13](cardo-wire-v3.md#11-events-replay-and-resync-class-replay).
+- A kernel serves one or more graphs over a Unix socket. An empty kernel is a valid mount, and clients open graphs with `graph.open` where the kernel permits it.
+- A mount names a kernel's socket. A host gives each of its mounts an attach generation, which is local to that host.
+- A graph address pairs a mount and a graph: `<mount>/<graph>` on the command line. A mount may have several owners, and `<mount>@<owner>` names one. Send the owner on each request whenever the kernel has no default owner or the client addresses another one.
+- A kernel's registry record gives its mount, socket and protocol. A host can find mounts from that registry as well as from its own configuration.
+- Two mount names can refer to the same binary or the same socket. The host's mount table keeps names unique. The kernel owns graph identity, admission and revisions.
+- Hosts and kernels have independent lifecycles. A host supervises a kernel it starts, and reconnects to a resident kernel it attaches to.
+- On attach, `resync` gives the owner's graph snapshots, cursor and `host_incarnation`. The client then follows the event ring with `events.subscribe {after, incarnation}`.
+- A resume from outside the retained ring, or from another incarnation, refuses `lag`. To recover, subscribe without `after`, resync, then discard stream events at or before the resync cursor. The ring's bounds, and ledger sources that replay past it, are in [wire §§11–13](cardo-wire-v3.md#11-events-replay-and-resync-class-replay).
 
 ## 2. Operations and addresses
 
-Discovery describes an operation's input, output, effect and fence scope.
-The mount routes the request and the kernel validates the fence. The
-operation name identifies a declaration. The address identifies where the
-operation runs.
+Discovery describes an operation's input, output, effect and fence scope. The operation's name identifies its declaration, and the address says where it runs. The client routes the request to the mount, and the kernel checks the fence.
 
 | Use | Destination | Example |
 |---|---|---|
-| Domain operation | A mounted kernel and its graph when the operation needs one | `nonvisual.apply_batch` on the proof graph |
+| Domain operation | A mounted kernel, and its graph when the operation needs one | `nonvisual.apply_batch` on a graph of the proof kernel |
 | View operation | The host's UI graph on `cardo-ui` | `ui.apply_batch` on `ui` |
-| Host operation | Loggia's own mount, unfenced | Plugin reload, screenshot or evaluation |
+| Host operation | The host's own mount, unfenced | Reload a plugin, or take a screenshot |
 
-A graph write takes the fence from the read that informed it. A
-`whole_graph` fence carries `graph`, `session` and `revision`. A
-`node_scoped` fence combines the read's graph and session with predicates
-from the rows it used. Pass the fence under `target.fence` at the request
-top level on 3.2 and later. The bridge preserves the observed fence through
-dispatch. The kernel refuses stale revisions, reads and sessions. A down
-mount refuses the call without queuing it.
+**Fences.** A graph write takes the fence of the read that informed it.
 
-A field declared with `{"kind":"address","type":NAME}` carries
-`{mount, owner?, graph, id}`. The target type is optional. The schema
-checks the address shape and discovery lists the declared fields. The
-host owns the displayed liveness of a binding.
-`cardo <mount>/<graph> resolve ID FIELD` follows one populated address.
-`cardo <mount> check-addresses [TYPE]` distinguishes a missing
-destination from an unreachable mount. `cardo map` reports declared
-fields and application feed edges. Reference integrity and cascades
-are local to a graph.
+- A `whole_graph` fence carries `graph`, `session` and `revision`. A `node_scoped` fence carries the read's graph and session with predicates from the rows it used.
+- Send the fence as the request's top-level `target.fence` (protocol 3.2 and later).
+- A host that relays a call passes on the fence the caller observed. It never substitutes a newer one.
+- The kernel refuses stale revisions, reads and sessions.
+- A call to a mount that is down is refused, not queued.
+
+**Addresses.** A field declared `{"kind": "address", "type": NAME}` holds `{mount, owner?, graph, id}`, a reference to a node in any kernel.
+
+- `type`, the target's node type, is optional.
+- The schema checks the shape of the address, not that the target exists. Discovery lists the declared fields.
+- The host decides how to show whether a target is live.
+- `cardo <mount>/<graph> resolve ID FIELD` follows one populated address.
+- `cardo <mount> check-addresses [TYPE]` checks them all, and tells a missing target from a mount it cannot reach.
+- `cardo map` reports the declared address fields and the feeds between kernels.
+- Reference integrity and cascades stay within one graph.
 
 ## 3. Presentation
 
-A kernel declares types and optional hints such as `title_field`,
-`summary_fields`, `icon` and `sort`. The host chooses the layout and
-renderer. With no hints, generic renderers show the id and a one-line JSON
-summary, ordered by id. A kernel can ship a Loggia plugin for a custom
-view. Plugins can query and subscribe to graph data using the same
-declared operations as an agent or CLI client.
-
-The UI graph holds the tree and the persistent mount entries. Loggia
-keeps focus, geometry and plugin and command inventory as host state.
-The `ui` provider owns the pane law, enforced on edits to the UI graph.
-The on-disk UI payload keeps its existing field names, including
-`document_id` in a leaf binding and `documents` in a mount node.
-
-An attachable type declares a resource. `resource.attach` returns an
-unfenced descriptor for the current resource, or a structured refusal.
-The host handles the descriptor's transport and attachment lifecycle.
+- A kernel declares its types and optional display hints: `title_field`, `summary_fields`, `icon` and `sort`. The host chooses the layout and the renderer.
+- With no hints, a generic renderer shows each node's id and a one-line JSON summary, ordered by id.
+- A kernel can ship a plugin for a host that gives it a custom view. A plugin reads and subscribes through the same declared operations as any other client.
+- The UI graph holds the view tree and the persistent mount entries. Focus, geometry, and the plugin and command inventory are the host's own state.
+- The `ui` provider owns the pane law and enforces it on every edit of the UI graph ([wire §31](cardo-wire-v3.md#31-the-ui-domain-and-cardo-ui)).
+- The UI graph's payloads keep their field names under protocol 3, including `document_id` in a leaf's binding and `documents` in a mount node.
+- An attachable type declares a resource. `resource.attach` returns an unfenced descriptor of the current resource, or a structured refusal ([wire §29](cardo-wire-v3.md#29-resources-class-resources)). The host handles the descriptor's transport and the attachment's lifecycle.
 
 ## 4. Loggia
 
-Loggia is the generic macOS host. It runs or attaches to `cardo-ui` and
-mounts application kernels. The agent's edit loop is to read the
-discovered schema, edit a plugin, island or native-hot surface, reload it
-and verify the result in the live window. Loggia owns the UI presentation,
-the native-hot implementation, the help for its host operations and its
-installed guards. Kernel discovery and the Cardo mount carry the operation
-contracts and keep them visible to clients. Loggia reloads plugins,
-islands and native-hot code in its running process. Its agent-facing
-doors include graph reads, operations and subscriptions, plugin reload,
-native build and watch, and pane and window screenshots. The installed
-guards cover rendered pixels, reload receipts and visible contributions.
-A host that starts `cardo-ui` supervises it, and the UI graph restores
-the tree and mount entries together.
+Loggia is the generic macOS UI host this contract was written for. Any host that fills the same role follows the same rules:
+
+- It starts or attaches to `cardo-ui`, and supervises it when it starts it. The UI graph restores the view tree and the mount entries together.
+- It mounts application kernels.
+- Its own commands are unfenced operations on a Cardo mount of its own, so a client finds them through discovery like any kernel's. They cover graph reads, operations and subscriptions, plugin reload, native build and watch, and screenshots of a pane or the window.
+- It reloads plugins, islands (embedded views) and native code while it runs. An agent reads the discovered schema, edits one of these, reloads it and checks the result in the live window.
+- It owns its presentation, its reload implementation, the help for its own operations, and the checks on its installed build: rendered pixels, reload receipts and visible contributions.
 
 ## 5. Conformance
 
-[Wire v3](cardo-wire-v3.md) owns the transport and assertion classes.
-Cardo keeps the reference wire profiles for `cardo-proof` and
-`cardo-ui`. Products own their own conformance profiles and fixtures
-and use the suite at their pinned Cardo revision. The suite can import a
-profile file or be called by the product's own runner. `embed_suite`
-grades the kernel's registry record, standard operations, declared surface, log and
-applicable reload checks. The effect wire has its own
-[contract](cardo-agent-v1.md).
-
-`python3 conformance/wire_suite.py --target live --socket PATH --workdir DIR`
-(`just conformance-live PATH`) grades an installed kernel
-read-only through `conformance/live.py`. The socket is required; there
-is no default. It carries only the checks that hold for any kernel, and
-writes its report under `DIR`. Checks that hold for one product's
-kernel, such as the praesidium kernel's ingest-only refusal and seat
-diffs, live in that product's repo.
-
-Controlled activation, mutation, ring overflow, restart, terminal
-allocation and feed replay are graded by the served reference fixtures.
-The live projection probe observes settled state and naturally occurring
-updates. It does not manufacture these transitions on an installed kernel.
+- [The wire spec](cardo-wire-v3.md) owns the transport and the conformance classes. The effect wire has [its own contract](cardo-agent-v1.md).
+- Cardo keeps the reference profiles, for `cardo-proof` and `cardo-ui`. A product keeps its own profile and fixtures, and runs the suite at the Cardo revision it is pinned to. The suite can import a profile file, or the product's own runner can call it.
+- `conformance/embed_suite.py` grades a kernel's registry record, standard operations, declared surface, log and, where they apply, reloads.
+- `python3 conformance/wire_suite.py --target live --socket PATH --workdir DIR` (`just conformance-live PATH`) grades a running kernel without writing to it. `--socket` is required and has no default. It runs only the checks that hold for any kernel (`conformance/live.py`) and writes `live.json` under `DIR`. Checks that hold for one product's kernel belong in that product's repository.
+- A live run reads discovery and `kernel.status` and sends one unknown operation. Activation, mutation, ring overflow, restart, terminal allocation and feed replay are graded on the served reference fixtures.
