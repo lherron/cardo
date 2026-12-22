@@ -1,4 +1,5 @@
-//! `graph.open` over a file that already exists (wire v3 §8).
+//! `graph.open` over a file that already exists (wire v3 §8), and `graph.save`
+//! of a graph that is not open.
 
 use super::*;
 
@@ -173,4 +174,15 @@ fn a_replacement_keeps_its_own_file_only() {
     );
     let kept = client.snapshot().unwrap();
     assert_eq!(json!(kept.graphs["g"].session_token), fence["session"]);
+}
+
+/// A save of a graph that is not open answers as close and inspect do, with a
+/// fence or without one.
+#[test]
+fn save_of_a_graph_that_is_not_open_is_unknown() {
+    let (_owner, client, _dir) = kernel();
+    assert_eq!(
+        refusal_code(call(&client, "document.save", json!({"document_id": "g"}))),
+        "document_unknown"
+    );
 }

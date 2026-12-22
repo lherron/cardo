@@ -690,6 +690,7 @@ where
         let args: Save = serde_json::from_value(arguments)
             .map_err(|e| failure("invalid_input", &e.to_string()))?;
         let id = args.graph_id;
+        self.graph(&id)?;
         let Some(Backing {
             mode: Mode::ExplicitSave { destination, .. },
             ..
