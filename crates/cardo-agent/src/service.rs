@@ -27,9 +27,9 @@ const _: () = assert!(
 /// HOST_COMMAND_CAPACITY bounds total accepted nonterminal commands, queued
 /// plus active: `try_invoke` takes one permit without blocking and refuses
 /// `command_capacity` when none remain, even after workers drain the queue.
-/// The accepted command owns its permit until the service records or produces
-/// its terminal outcome, independently of whether any waiter remains. Exactly
-/// one release happens per terminal service outcome, so a later submit succeeds.
+/// The accepted command owns its permit until the service produces its terminal
+/// outcome, whether or not any waiter remains. The one release comes before the
+/// waiter gets the result, so a submit after that wait finds the capacity free.
 #[derive(Debug)]
 pub(super) struct PermitPool {
     pub(super) available: Mutex<usize>,
@@ -229,9 +229,9 @@ impl HostClient {
 /// supervisor touches an entry whose worker has exited.
 struct InflightCommand {
     response: SyncSender<HostResult<ActionRecord>>,
-    /// Kept with the accepted command through worker-loss resolution. The
-    /// supervisor dropping this record after an honest loss result is the
-    /// same single permit release as normal worker terminalization.
+    /// Kept with the accepted command until it finishes or its worker is
+    /// lost. Whoever takes this record out of the map releases the permit
+    /// once, just before it sends the result.
     permit: Permit,
 }
 
@@ -340,12 +340,12 @@ fn spawn_service_worker(
                     .remove(&id);
                 if let Some(completed) = completed {
                     let InflightCommand { response, permit } = completed;
-                    // A receiver may have disconnected, but that cannot
-                    // cancel accepted work or return its capacity early.
-                    // The command-owned permit drops after this
-                    // terminal result has been produced either way.
-                    let _ = response.send(result);
+                    // The command is finished, whether or not a receiver
+                    // still waits. Its permit is released before the result
+                    // is sent, so a caller that waits and then submits again
+                    // finds the capacity free.
                     drop(permit);
+                    let _ = response.send(result);
                 }
             }
         })
@@ -412,8 +412,9 @@ fn supervise_workers(
                     .remove(&id)
                 {
                     let InflightCommand { response, permit } = lost;
-                    let _ = response.try_send(Err(HostError::new("worker_lost", detail)));
+                    // Released before the send, as for a finished command.
                     drop(permit);
+                    let _ = response.try_send(Err(HostError::new("worker_lost", detail)));
                 }
                 if !shutting_down.load(Ordering::Acquire) {
                     *worker = spawn_service_worker(
