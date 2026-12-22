@@ -213,7 +213,7 @@ class Bridge:
     def _run(self):
         out = os.open(self.to_program, os.O_WRONLY)       # waits for the program's reader
         inp = os.open(self.from_program, os.O_RDONLY)     # waits for the program's writer
-        assert eventually(lambda: self.host.socket.exists(), 10), 'G4 setup: host socket'
+        assert eventually(self.host.listening, 10), 'G4 setup: host socket'
         up = socket.socket(socket.AF_UNIX)
         up.connect(str(self.host.socket))
         self.up, self.out = up, out

@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import discovery_suite as discovery
 import reload_suite as reloads
-from harness import Wire, Red, check, wait_for
+from harness import Wire, Red, check, listening, wait_for
 
 PROTOCOL_MINOR = 12
 
@@ -293,7 +293,7 @@ def prove_red(binary, cli, workdir, logdir=None):
                     proxy = subprocess.Popen([sys.executable, str(HERE / 'break_proxy.py'), '--listen', path,
                         '--upstream', str(profile.socket), '--protocol', '3', '--write-op', 'node.set', '--mode', mode],
                         stdout=output, stderr=output)
-                    wait_for(lambda: Path(path).exists(), profile.timeout, 'setup: break proxy serves')
+                    wait_for(lambda: listening(path), profile.timeout, 'setup: break proxy serves')
                 try:
                     if name == 'record':
                         value = json.loads(profile.record.read_text()); value['protocol']['major'] = 2

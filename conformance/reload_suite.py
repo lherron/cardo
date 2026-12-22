@@ -34,6 +34,8 @@ import sys
 import textwrap
 import time
 
+from harness import listening
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RED_CLAIM = "hot: a failed load leaves the running generation serving"
 
@@ -195,7 +197,7 @@ def run(binary, workdir, only, broken=False):
     try:
         path = os.path.join(root, "run", "cardo-proof", "kernel.sock")
         until = time.monotonic() + 20
-        while not os.path.exists(path):
+        while not listening(path):
             assert time.monotonic() < until, "the reference app did not serve"
             time.sleep(0.02)
         graded = path
@@ -205,7 +207,7 @@ def run(binary, workdir, only, broken=False):
                                       "--upstream", path, "--mode", "hot_replace", "--protocol", "3",
                                       "--write-op", "node.set"], stdout=err, stderr=err)
             until = time.monotonic() + 5
-            while not os.path.exists(graded):
+            while not listening(graded):
                 assert time.monotonic() < until, "the proxy did not start"
                 time.sleep(0.01)
         w = Wire(graded)

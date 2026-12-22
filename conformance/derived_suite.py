@@ -9,6 +9,8 @@ from pathlib import Path
 import json
 import socket
 
+from harness import listening
+
 
 class Wire:
     def __init__(self, path, timeout=30):
@@ -52,7 +54,7 @@ def run(binary, only, broken=False):
         stdout=err,stderr=err)
     path=root+'/proxy.sock'
     until=time.monotonic()+5
-    while not os.path.exists(path):
+    while not listening(path):
      assert time.monotonic()<until, 'proxy did not start'
      time.sleep(.01)
    w=Wire(path)

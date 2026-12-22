@@ -25,6 +25,17 @@ def check(holds, claim, evidence=None):
         raise Red(f"{claim}; evidence: {json.dumps(evidence, sort_keys=True, default=str)[:900]}")
 
 
+def listening(path):
+    """The server at `path` accepts connections. A socket file exists from
+    bind, before listen, and a connect in between is refused."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.connect(str(path))
+        return True
+    except OSError:
+        return False
+
+
 def wait_for(probe, timeout, claim, evidence=None):
     """Poll probe() until it answers truthy; red after timeout seconds."""
     deadline = time.time() + timeout

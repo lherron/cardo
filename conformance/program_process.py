@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 
+from harness import listening
 from program_sources import CALL_PROGRAM, WIRE_PROGRAM, WORKER_PROGRAM
 
 
@@ -70,16 +71,7 @@ class Host:
         assert self.child.poll() is None, self.dir.joinpath('stderr.log').read_text()
 
     def listening(self):
-        """The host accepts connections. Its socket file exists from bind,
-        before listen, and a connect in between is refused."""
-        if not self.socket.exists():
-            return False
-        try:
-            with socket.socket(socket.AF_UNIX) as sock:
-                sock.connect(str(self.socket))
-            return True
-        except OSError:
-            return False
+        return listening(self.socket)
 
     def status(self):
         with socket.socket(socket.AF_UNIX) as sock:
