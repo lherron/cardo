@@ -54,7 +54,7 @@ pub struct Applied { pub edits: Vec<Value>, pub handled: usize }
 
 `LedgerIngest::new(operation, source, projector)` reads with filter `{}`, 200 rows at a time. `.filter(..)`, `.batch(..)` and `.idle_every(..)` change that. `apply` must handle at least one row and at most all of them; anything else is the error `projector_result_invalid`. With cardo's own ledger, `Ledger::position(conn)` reads `{incarnation, head}` inside the caller's transaction, which is what a bootstrap's `at` needs.
 
-The stored cursor is `{"bootstrap": {"at": Cursor, "page": Value}}` while bootstrapping, and `{"incarnation", "seq"}` afterwards. Any other stored value is the run error `cursor_invalid`, which is retried with backoff and does not reset the feed. Each call answers as follows:
+The stored cursor is `{"bootstrap": {"at": Cursor, "page": Value}}` while bootstrapping, and `{"incarnation", "seq"}` afterwards. Any other stored value, such as one an earlier version wrote, answers a reset (§3). Each call answers as follows:
 
 | Cursor | What the call does |
 |---|---|
@@ -101,7 +101,7 @@ A pass started after the last unread delete repairs the missing key or removes t
 
 What a reset removes is in ingest §3.2. `ingest_reset_loop` refuses a second reset right after one.
 
-`LedgerIngest` answers `{"reset": true, "reason": "<reason>"}` when `next_step` returns `Reset` or `Fail`. The reason is `incarnation_changed`, `below_floor` or `ahead_of_head`. A projector cannot choose what a reset does: it is always a rebuild from state. `ingest.status` reports the reason as `last_reset_reason` (ingest §7).
+`LedgerIngest` answers `{"reset": true, "reason": "<reason>"}` when `next_step` returns `Reset` or `Fail`, with the reason `incarnation_changed`, `below_floor` or `ahead_of_head`. It also does so for a stored cursor it cannot read, with the reason `cursor_invalid`. A projector cannot choose what a reset does: it is always a rebuild from state. `ingest.status` reports the reason as `last_reset_reason` (ingest §7).
 
 ## 4. Live-set sweeps
 

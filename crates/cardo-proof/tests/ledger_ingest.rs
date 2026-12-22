@@ -6,8 +6,8 @@
 //! stays visible in status. It lives here, not in cardo-runtime, because the
 //! runtime links no SQLite.
 
-use cardo_core::Refusal;
 use cardo_core::graph::{CoreEdit, CoreRules};
+use cardo_core::{Format, Refusal};
 use cardo_runtime::core_adapter::{CoreAdapter, WorkerCall};
 use cardo_runtime::ingest::{
     Applied, BootstrapPage, LedgerIngest, Projector, ProjectorError, forward_wake,
@@ -307,7 +307,8 @@ fn start(store: &Store, pause_ms: Arc<AtomicU64>) -> (RuntimeOwner, KernelClient
         || CoreRules,
         |_| Ok::<_, Refusal>(Vec::<CoreEdit>::new()),
         TIMEOUT,
-    );
+    )
+    .with_format(Format::new("facts", 1));
     let source = store.source();
     let path = store.path.clone();
     adapter.in_process_worker("facts", move || {
@@ -608,12 +609,73 @@ fn ledger_ingest_cursor_values_and_the_idle_advance() {
         answer(&mut ingest, cursor),
         json!({"reset": true, "reason": "incarnation_changed"})
     );
-    let refused = ingest
-        .call(
-            "facts.project",
-            json!({"cursor": {"seq": 1}, "config": {}, "limit": 10}),
-            TIMEOUT,
-        )
-        .expect_err("a malformed cursor");
-    assert_eq!(refused.code, "cursor_invalid");
+    // A cursor no version of this worker reads is a reset too, so a changed
+    // cursor format rebuilds instead of failing forever (ingest §3.1).
+    for unreadable in [
+        json!({"seq": 1}),
+        json!("old format"),
+        json!({"bootstrap": {"page": 1}}),
+    ] {
+        assert_eq!(
+            answer(&mut ingest, unreadable),
+            json!({"reset": true, "reason": "cursor_invalid"})
+        );
+    }
+}
+
+/// A saved graph whose cursor an earlier version wrote in another format: the
+/// feed resumes on it, resets, and rebuilds from the product's state.
+#[test]
+fn an_unreadable_stored_cursor_resets_the_feed() {
+    const OLD: &str = "old";
+    let store = Store::new("unreadable");
+    store.write("a", Some("1"));
+    let (_owner, client) = start(&store, Arc::new(AtomicU64::new(0)));
+    let node = |id: &str, type_name: &str, provider: &str, payload: Value, domain: Value| {
+        json!({"id": id, "type": type_name, "schema_version": 1, "provider": provider,
+               "created_revision": 1, "updated_revision": 1, "hierarchies": {},
+               "domain_attributes": domain, "payload": payload})
+    };
+    ok(
+        &client,
+        "document.open",
+        json!({"document_id": OLD, "durability": {"mode": "explicit_save"}, "initial": {
+        "cardo_doms": 1, "format": "facts", "format_version": 1,
+        "document_id": OLD, "revision": 1, "nodes": [
+            node("facts.fact-1", "facts.fact", "facts",
+                 json!({"key": "stale", "value": "0"}), json!({"source": BINDING})),
+            node("ingest-cursor:facts", "cardo.ingest_cursor", "cardo",
+                 json!({"binding": BINDING, "operation": "facts.project", "config": {},
+                        "cursor": {"offset": 12}}), json!({})),
+        ]}}),
+    );
+    let attached = ok(
+        &client,
+        "ingest.attach",
+        json!({"document_id": OLD, "binding": BINDING, "operation": "facts.project",
+               "config": {}, "interval_ms": 60_000}),
+    );
+    assert_eq!(attached["resumed"], json!(true), "{attached}");
+    let status =
+        || ok(&client, "ingest.status", json!({"document_id": OLD}))["bindings"][0].clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while status()["cursor"]["seq"] != json!(store.head()) {
+        assert!(
+            Instant::now() < deadline,
+            "the feed never recovers from its cursor: {}",
+            status()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(status()["last_reset_reason"], json!("cursor_invalid"));
+    let snapshot = client.snapshot().expect("snapshot");
+    let authored = snapshot.graphs[OLD].authored.clone().expect("authored");
+    let keys: Vec<_> = authored["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .filter(|node| node["type"] == "facts.fact")
+        .map(|node| node["payload"]["key"].clone())
+        .collect();
+    assert_eq!(keys, [json!("a")], "the reset dropped the stale fact");
 }

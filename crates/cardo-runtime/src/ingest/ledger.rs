@@ -160,7 +160,9 @@ impl<S: LedgerSource, P: Projector> LedgerIngest<S, P> {
                 .map_err(projector)?;
             return Ok(json!({"edits": page.edits, "next": page.next}));
         }
-        match stored(&input["cursor"])? {
+        match stored(&input["cursor"]) {
+            // Another version's format, or nobody's: rebuild (ingest §3.1).
+            Stored::Unreadable => Ok(json!({"reset": true, "reason": "cursor_invalid"})),
             Stored::None => {
                 let page = self.projector.bootstrap(None, limit).map_err(projector)?;
                 Ok(self.paged(page.edits, page.at, page.next))
@@ -359,27 +361,26 @@ enum Stored {
     None,
     Bootstrap { at: Cursor, page: Value },
     Ledger(Cursor),
+    Unreadable,
 }
 
-fn stored(cursor: &Value) -> Result<Stored, DispatchFailure> {
+fn stored(cursor: &Value) -> Stored {
     if cursor.is_null() {
-        return Ok(Stored::None);
+        return Stored::None;
     }
     if let Some(bootstrap) = cursor.get("bootstrap") {
         let at = bootstrap.get("at").and_then(parse_cursor);
         return match (at, bootstrap.get("page")) {
             (Some(at), Some(page)) if bootstrap.as_object().is_some_and(|b| b.len() == 2) => {
-                Ok(Stored::Bootstrap {
+                Stored::Bootstrap {
                     at,
                     page: page.clone(),
-                })
+                }
             }
-            _ => Err(cursor_invalid(cursor)),
+            _ => Stored::Unreadable,
         };
     }
-    parse_cursor(cursor)
-        .map(Stored::Ledger)
-        .ok_or_else(|| cursor_invalid(cursor))
+    parse_cursor(cursor).map_or(Stored::Unreadable, Stored::Ledger)
 }
 
 fn parse_cursor(value: &Value) -> Option<Cursor> {
@@ -395,13 +396,6 @@ fn parse_cursor(value: &Value) -> Option<Cursor> {
 
 fn cursor_json(cursor: &Cursor) -> Value {
     json!({"incarnation": cursor.incarnation, "seq": cursor.seq})
-}
-
-fn cursor_invalid(cursor: &Value) -> DispatchFailure {
-    failure(
-        "cursor_invalid",
-        &format!("{cursor} is not a ledger ingest cursor"),
-    )
 }
 
 fn projector(error: ProjectorError) -> DispatchFailure {
