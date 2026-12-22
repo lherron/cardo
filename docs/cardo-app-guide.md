@@ -525,7 +525,7 @@ Derived work is a slow computation over a committed graph, such as a layout or a
 | `jobs.result(job_id, allow_stale)` | A shared `Arc<Value>`, through the same authority as the wire. |
 | `jobs.status(job_id)` | The metadata, without serializing the result. |
 | `jobs.invalidate(reason, which)` | Asks for invalidation in this operation's change set. `which` is `Which::Job(id)`, `Which::Graph(name)` or `Which::All`. |
-| `jobs.keep_for_inspection(reason, which)` | Marks a succeeded job obsolete but keeps its result. Call it once: a second call releases the result. |
+| `jobs.keep_for_inspection(reason, which)` | Marks a succeeded job obsolete but keeps its result. Calling it again changes nothing. |
 
 **Jobs on the wire.** `job.status {job_id}` reports the stored state, diagnostics, invalidation, late facts, finished status and retained payload bytes. `job.result {job_id, allow_stale: true}` still fetches a result kept for inspection, until its binding moves, a newer job succeeds for the same binding, or it is invalidated again. `job.cancel {job_id}` signals cancellation and prevents a pending publication. `resync` includes `jobs` rows with one state field and no `current` flag.
 

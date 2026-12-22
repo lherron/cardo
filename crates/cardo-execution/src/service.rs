@@ -185,7 +185,8 @@ impl JobAuthority {
     /// cancel, and returns `{job_id, previous_state, reason}` for each.
     ///
     /// Its result is released, unless `keep_for_inspection` is set and the job had
-    /// succeeded. A selected job that was already kept for inspection is released.
+    /// succeeded. A selected job that was already kept for inspection stays as it is
+    /// when `keep_for_inspection` is set, and is released otherwise.
     pub fn invalidate_jobs<F>(
         &self,
         reason: &str,
@@ -206,6 +207,9 @@ impl JobAuthority {
                 continue;
             }
             if job.inspection_retained {
+                if keep_for_inspection {
+                    continue;
+                }
                 job.release(reason, now, None);
                 changes.push(job.status());
                 continue;

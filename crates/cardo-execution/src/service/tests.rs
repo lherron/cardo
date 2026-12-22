@@ -389,6 +389,28 @@ fn invalidation_marks_every_non_current_job_with_its_reason() {
     assert!(kept.is_empty());
 }
 
+/// Asking twice to keep a result keeps it. Ordinary invalidation of a kept
+/// job still releases it.
+#[test]
+fn keeping_a_result_for_inspection_twice_keeps_it() {
+    let mut service = start_service(None, composed());
+    let receipt = submit_simple(&mut service, 1);
+    assert_eq!(
+        wait_until_terminal(&mut service, &receipt.job_id),
+        JobState::Succeeded
+    );
+    let kept = |service: &EvaluationService<GatedDomain>| {
+        let jobs = service.jobs();
+        jobs.get(&receipt.job_id).expect("present").result.is_some()
+    };
+    for attempt in 1..=2 {
+        service.invalidate_with_retention("looking", json!({}), true, |_| false);
+        assert!(kept(&service), "attempt {attempt} released the kept result");
+    }
+    service.invalidate("revision_changed", json!({}), |_| false);
+    assert!(!kept(&service), "an ordinary invalidation releases it");
+}
+
 #[test]
 fn a_failed_job_keeps_its_outcome_through_later_invalidation() {
     let mut service = EvaluationService::new(GatedDomain {
