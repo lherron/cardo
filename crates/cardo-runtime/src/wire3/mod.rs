@@ -321,7 +321,19 @@ impl Owners {
             return Ok(cached.index.clone());
         }
 
-        let catalog = self.catalog(endpoint)?;
+        let catalog = match self.catalog(endpoint) {
+            // A provider that took a host operation's name leaves the owner no
+            // catalogue. The operations that repair it are still admitted.
+            Err(failure)
+                if failure.code == "duplicate_operation"
+                    && matches!(op, Some("registry.disable" | "registry.reload")) =>
+            {
+                let index = Arc::new(AdmissionIndex::new(&self.owner_catalog(endpoint)?));
+                index.admit(op, &Value::Null)?;
+                return Ok(index);
+            }
+            catalog => catalog?,
+        };
         let index = Arc::new(AdmissionIndex::new(&catalog));
         if let Some(generation) = generation
             && catalog["generation"].as_u64() == Some(generation)
@@ -336,10 +348,18 @@ impl Owners {
         Ok(index)
     }
 
-    /// The owner's discovery with the router's host operations merged in,
-    /// in the owner's protocol 2 names, with the card's inputs (`guides`,
-    /// `graphs`) where the owner gives them.
+    /// The owner's discovery with the router's host operations merged in.
     fn catalog(&self, endpoint: &Endpoint) -> Result<Value, Refusal> {
+        let catalog = self.owner_catalog(endpoint)?;
+        let Kind::Routed { router, operations } = &self.kind else {
+            return Ok(catalog);
+        };
+        self.merge_host(catalog, router.as_ref(), operations)
+    }
+
+    /// The owner's own discovery, in its protocol 2 names, with the card's
+    /// inputs (`guides`, `graphs`) where the owner gives them.
+    fn owner_catalog(&self, endpoint: &Endpoint) -> Result<Value, Refusal> {
         let discover = |args: Value| {
             transport::dispatch(
                 &endpoint.client,
@@ -366,12 +386,9 @@ impl Owners {
                 }),
             );
         }
-        let catalog = reply["result"].clone();
-        let Kind::Routed { router, operations } = &self.kind else {
-            return Ok(catalog);
-        };
-        self.merge_host(catalog, router.as_ref(), operations)
+        Ok(reply["result"].take())
     }
+
     fn app_catalog(&self) -> Result<Option<Value>, Refusal> {
         let Kind::Routed { router, operations } = &self.kind else {
             return Ok(None);

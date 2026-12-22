@@ -99,6 +99,22 @@ def routing(run):
                         op["name"] == "routed.inventory" and op["provider"] == "routed"
                         for op in catalog["operations"]),
                         "routing host operations: answer and discover with no owner", [host_result, catalog])
+                    # An owner's operation that takes a host operation's name
+                    # stops the owner's catalogue. Reloading or disabling the
+                    # provider repairs it.
+                    colliding = {"provider": "nvext", "version": "2", "operations": [{
+                        "name": "routed.inventory", "description": "Collide with the host's operation.",
+                        "input": {"kind": "object", "fields": {}}, "output": {"kind": "json"},
+                        "effect": "read", "fences": "none"}]}
+                    for op, args in (("registry.reload", {"provider": "nvext", "version": "3"}),
+                                     ("registry.disable", {"provider": "nvext"})):
+                        host_wire.ok("registry.reload", colliding)
+                        collided = host_wire.call("registry.discover")
+                        check(collided.get("error", {}).get("code") == "duplicate_operation",
+                              "routing collision: discovery refuses", collided)
+                        repaired = host_wire.call(op, args)
+                        check(repaired.get("ok") is True and host_wire.call("registry.discover").get("ok") is True,
+                              f"routing collision: {op} repairs the owner", repaired)
                     # Retirement ends b's stream; requests naming b are refused.
                     retiring = Stream(path, {"kinds": ["receipt"]}, read=False, owner="b")
                     stack.callback(retiring.close)
