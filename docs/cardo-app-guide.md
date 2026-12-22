@@ -319,7 +319,7 @@ Every opening is optional. [Lattice §9.2](cardo-lattice-v1.md#92-the-openings) 
 | Build identity | `.build("1.2.3+abc")` | §3.8. |
 | Stop policy | `.stop_unsupported(fix)` | Refuses `kernel.stop` with your fix, for a kernel whose lifecycle something else owns. |
 | Shutdown bound | `.watchdog(Duration)` | 10 s by default. |
-| Clock | `.clock(Clock)` | The clock that ingest and `live_until` read, for tests. Log and record times always use the system clock. |
+| Clock | `.clock(Clock)` | The clock that ingest and `live_until` read, for tests. The default is the system clock. Log and record times always use the system clock. |
 | Limits | `.limits(Limits { … , ..Limits::default() })` | Sizes of the owner queue, subscriber queues, tombstones and event ring, and the idle poll. Also the worker-call bound (3 s), `long_calls` (8), `ingest_slow_run` and `ingest_slow_cpu` (wall and CPU warning bounds, 250 ms and 100 ms) and `batch_seconds`, the deadline of one `graph.batch` (30 s, `batch_seconds_max` in discovery, wire v3 §7.1). |
 
 ### 3.3 Graphs
@@ -1065,7 +1065,7 @@ The shape is `{generation, providers: {identity: {identity, version, metadata, t
 
 ### Reloading
 
-A kernel watches its modules and reloads a changed one. Filesystem notifications wake the watcher. It polls when they are unavailable, and always on Windows. A reload waits for the tree to stop changing. For interactive editing, shorten the wait with `App::module_watch_interval(Duration::from_millis(250))` or the same option on `ModulesConfig`. The default is one second. An idle watch checks for lost notifications at a slower pace of its own.
+A kernel watches its modules and reloads a changed one. Filesystem notifications wake the watcher. It polls when they are unavailable, and always on Windows. A reload waits for the tree to stop changing. For interactive editing, shorten the wait with `App::module_watch_interval(Duration::from_millis(250))` or the same option on `ModulesConfig`. The default is one second. It also sets how often a waiting module is retried. An idle watch checks for lost notifications at a slower pace of its own.
 
 `kernel.reload {name?}` reloads now, after §9.6's fixed quiet check. It reports `{changed: false}`, with the outcome `unchanged` for each module whose files didn't change.
 

@@ -1,6 +1,6 @@
 # Code mode
 
-`cardo run task.py` runs a Python script against live kernels. The script makes as many calls as it needs in one step, and only what it prints comes back. It runs in your shell, as a client: it reaches the same declared operations as the `cardo` command, under the same fences and refusals, and it sends no code to a kernel. The design is [`cardo-lattice-v1.md`](cardo-lattice-v1.md) §5.6 and §5.7.
+`cardo run task.py` runs a Python script against live kernels. The script makes as many calls as it needs in one step, and only what it prints comes back. It runs in your shell, as a client: it reaches the same declared operations as the `cardo` command, under the same fences and refusals, and it sends no code to a kernel. No kernel needs a helper library of its own for this. The design is [`cardo-lattice-v1.md`](cardo-lattice-v1.md) §5.6 and §5.7.
 
 For one call from the shell, use `cardo <mount> op NAME 'ARGS-JSON'` instead.
 
