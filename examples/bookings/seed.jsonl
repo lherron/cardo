@@ -1,0 +1,15 @@
+{"op": "node.set", "args": {"id": "ash", "type": "bookings.room", "payload": {"name": "Ash", "seats": 4, "floor": 1}}}
+{"op": "node.set", "args": {"id": "birch", "type": "bookings.room", "payload": {"name": "Birch", "seats": 6, "floor": 1}}}
+{"op": "node.set", "args": {"id": "elm", "type": "bookings.room", "payload": {"name": "Elm", "seats": 8, "floor": 2}}}
+{"op": "node.set", "args": {"id": "oak", "type": "bookings.room", "payload": {"name": "Oak", "seats": 12, "floor": 2}}}
+{"op": "node.set", "args": {"id": "pine", "type": "bookings.room", "payload": {"name": "Pine", "seats": 12, "floor": 3}}}
+{"op": "node.set", "args": {"id": "willow", "type": "bookings.room", "payload": {"name": "Willow", "seats": 20, "floor": 3}}}
+{"op": "node.set", "args": {"id": "design-review-tue", "type": "bookings.booking", "payload": {"title": "Design review", "room": "elm", "date": "2027-03-02", "start": "14:00", "end": "15:00", "people": 7}}}
+{"op": "node.set", "args": {"id": "design-review-thu", "type": "bookings.booking", "payload": {"title": "Design review", "room": "elm", "date": "2027-03-04", "start": "14:00", "end": "15:00", "people": 7}}}
+{"op": "node.set", "args": {"id": "standup-thu", "type": "bookings.booking", "payload": {"title": "Platform standup", "room": "birch", "date": "2027-03-04", "start": "09:30", "end": "09:45", "people": 6}}}
+{"op": "node.set", "args": {"id": "hiring-panel", "type": "bookings.booking", "payload": {"title": "Hiring panel", "room": "ash", "date": "2027-03-04", "start": "13:00", "end": "15:00", "people": 4}}}
+{"op": "node.set", "args": {"id": "board-prep", "type": "bookings.booking", "payload": {"title": "Board prep", "room": "oak", "date": "2027-03-04", "start": "13:30", "end": "15:30", "people": 10}}}
+{"op": "node.set", "args": {"id": "customer-call", "type": "bookings.booking", "payload": {"title": "Customer call", "room": "pine", "date": "2027-03-04", "start": "14:30", "end": "15:00", "people": 9}}}
+{"op": "node.set", "args": {"id": "all-hands", "type": "bookings.booking", "payload": {"title": "All hands", "room": "willow", "date": "2027-03-04", "start": "16:00", "end": "17:00", "people": 20}}}
+{"op": "node.set", "args": {"id": "retro", "type": "bookings.booking", "payload": {"title": "Team retro", "room": "pine", "date": "2027-03-05", "start": "11:00", "end": "12:00", "people": 8}}}
+{"op": "node.set", "args": {"id": "budget-review", "type": "bookings.booking", "payload": {"title": "Budget review", "room": "birch", "date": "2027-03-05", "start": "10:00", "end": "11:00", "people": 5}}}

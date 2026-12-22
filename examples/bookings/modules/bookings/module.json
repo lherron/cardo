@@ -1,0 +1,7 @@
+{
+  "name": "bookings",
+  "version": "0.1.0",
+  "protocol": 3,
+  "graphs": [{"graph": "bookings"}],
+  "python": {"minimum": "3.11"}
+}

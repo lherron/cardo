@@ -1,0 +1,13 @@
+{
+  "name": "bookings.room",
+  "description": "A meeting room.",
+  "payload": {
+    "kind": "object",
+    "fields": {
+      "name": {"kind": "string", "description": "The room's name."},
+      "seats": {"kind": "integer", "minimum": 1, "description": "How many people fit."},
+      "floor": {"kind": "integer", "description": "The floor the room is on."}
+    },
+    "required": ["name", "seats", "floor"]
+  }
+}

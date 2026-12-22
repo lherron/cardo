@@ -1,0 +1,19 @@
+{
+  "name": "catering.order",
+  "description": "Food for one booking. Cancelling the booking removes its orders.",
+  "payload": {
+    "kind": "object",
+    "fields": {
+      "booking": {
+        "kind": "reference",
+        "targets": {"types": ["bookings.booking"]},
+        "on_delete": "cascade",
+        "description": "The id of the booking the food is for."
+      },
+      "menu": {"kind": "enum", "values": ["coffee", "breakfast", "lunch"], "description": "What to serve."},
+      "portions": {"kind": "integer", "minimum": 1, "description": "How many people to feed."},
+      "vegetarian": {"kind": "integer", "minimum": 0, "description": "How many of the portions are vegetarian."}
+    },
+    "required": ["booking", "menu", "portions", "vegetarian"]
+  }
+}

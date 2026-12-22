@@ -1,0 +1,6 @@
+{
+  "name": "catering",
+  "version": "0.1.0",
+  "protocol": 3,
+  "python": {"minimum": "3.11"}
+}
