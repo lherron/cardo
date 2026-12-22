@@ -107,16 +107,64 @@ class CommandCapacity(Refused):
     code = 'command_capacity'
 
 
+class CommandExecutableRelative(Refused):
+    "a command binding's executable is not an absolute path after substitution"
+
+    code = 'command_executable_relative'
+
+
+class CommandFailed(Refused):
+    'the command exited outside its ok and refuse lists, or died by a signal; inspect its effect before retrying'
+
+    code = 'command_failed'
+
+
+class CommandGraphOperation(Refused):
+    'a command binding implements an operation that takes a graph; a command takes fences: none'
+
+    code = 'command_graph_operation'
+
+
+class CommandOutputInvalid(Refused):
+    "the command's stdout was not the JSON its exit code requires; inspect its effect before retrying"
+
+    code = 'command_output_invalid'
+
+
+class CommandTemplateInvalid(Refused):
+    "a command binding's argv, flags, options, exit lists or timeout are not valid for its operation"
+
+    code = 'command_template_invalid'
+
+
+class CommandVarUnknown(Refused):
+    'a command binding names a kernel variable this kernel does not supply'
+
+    code = 'command_var_unknown'
+
+
 class ConnectionSubscribed(Refused):
     'this connection already streams a subscription; use another connection for commands'
 
     code = 'connection_subscribed'
 
 
+class CredentialUnknown(Refused):
+    'the credential matches no running module process at this kernel'
+
+    code = 'credential_unknown'
+
+
 class CrossGraphBatch(Refused):
     'the batch addresses more than one graph; split it into one batch per graph'
 
     code = 'cross_graph_batch'
+
+
+class DefinitionMismatch(Refused):
+    'a Python handler declares a field that differs from its interface definition'
+
+    code = 'definition_mismatch'
 
 
 class DeleteHasChild(Refused):
@@ -413,6 +461,12 @@ class NotRebuildable(Refused):
     code = 'not_rebuildable'
 
 
+class OperationUnimplemented(Refused):
+    'an interface file defines an operation that nothing in its module implements'
+
+    code = 'operation_unimplemented'
+
+
 class OrderBounds(Refused):
     'the requested order bounds leave no valid position; read the current sibling order again'
 
@@ -489,6 +543,12 @@ class PortMissing(Refused):
     'the reference names a port its target does not declare; use a declared port'
 
     code = 'port_missing'
+
+
+class ProgramUnavailable(Refused):
+    'the module program is unavailable; inspect details.effect'
+
+    code = 'program_unavailable'
 
 
 class ProjectionReadOnly(Refused):
@@ -659,6 +719,12 @@ class StoreWriteFailed(Refused):
     code = 'store_write_failed'
 
 
+class SymlinkRefused(Refused):
+    'a modules-directory module contains a symlink'
+
+    code = 'symlink_refused'
+
+
 class TargetRequired(Refused):
     'a write presents no fence'
 
@@ -744,8 +810,16 @@ ERRORS = {
     'check_missing': CheckMissing,
     'codec_invalid': CodecInvalid,
     'command_capacity': CommandCapacity,
+    'command_executable_relative': CommandExecutableRelative,
+    'command_failed': CommandFailed,
+    'command_graph_operation': CommandGraphOperation,
+    'command_output_invalid': CommandOutputInvalid,
+    'command_template_invalid': CommandTemplateInvalid,
+    'command_var_unknown': CommandVarUnknown,
     'connection_subscribed': ConnectionSubscribed,
+    'credential_unknown': CredentialUnknown,
     'cross_graph_batch': CrossGraphBatch,
+    'definition_mismatch': DefinitionMismatch,
     'delete_has_child': DeleteHasChild,
     'delete_refused': DeleteRefused,
     'directory_unloading': DirectoryUnloading,
@@ -795,6 +869,7 @@ ERRORS = {
     'node_unavailable': NodeUnavailable,
     'not_attachable': NotAttachable,
     'not_rebuildable': NotRebuildable,
+    'operation_unimplemented': OperationUnimplemented,
     'order_bounds': OrderBounds,
     'order_key': OrderKey,
     'order_missing': OrderMissing,
@@ -808,6 +883,7 @@ ERRORS = {
     'parent_not_allowed': ParentNotAllowed,
     'parent_type': ParentType,
     'port_missing': PortMissing,
+    'program_unavailable': ProgramUnavailable,
     'projection_read_only': ProjectionReadOnly,
     'provider_mismatch': ProviderMismatch,
     'reference_missing': ReferenceMissing,
@@ -836,6 +912,7 @@ ERRORS = {
     'stale_target': StaleTarget,
     'stop_unsupported': StopUnsupported,
     'store_write_failed': StoreWriteFailed,
+    'symlink_refused': SymlinkRefused,
     'target_required': TargetRequired,
     'unavailable': Unavailable,
     'unexpected_outcome': UnexpectedOutcome,

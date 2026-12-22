@@ -883,3 +883,44 @@ fn schema_out(schema: &mut Value) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ERRORS;
+    use std::collections::BTreeSet;
+
+    /// `cardo.operations` is the Python package's copy of the base refusal
+    /// codes: each needs a named class and a row in its `ERRORS`.
+    #[test]
+    fn the_python_package_names_every_base_refusal_code() {
+        let table = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../cardo-execution/python/cardo/operations.py"
+        ))
+        .expect("cardo.operations");
+        let quoted = |line: &str| line.split('\'').nth(1).map(str::to_owned);
+        let classes: BTreeSet<_> = table
+            .lines()
+            .filter(|line| line.starts_with("    code = '"))
+            .filter_map(quoted)
+            .collect();
+        let rows: BTreeSet<_> = table
+            .lines()
+            .skip_while(|line| !line.starts_with("ERRORS = {"))
+            .filter(|line| line.starts_with("    '"))
+            .filter_map(quoted)
+            .collect();
+        let kernel: BTreeSet<_> = ERRORS.iter().map(|(code, _)| code.clone()).collect();
+        for (part, python) in [("classes", &classes), ("ERRORS", &rows)] {
+            assert_eq!(
+                (
+                    kernel.difference(python).collect::<Vec<_>>(),
+                    python.difference(&kernel).collect::<Vec<_>>()
+                ),
+                (vec![], vec![]),
+                "cardo.operations {part}: (missing, not in the kernel); edit \
+                 crates/cardo-execution/python/cardo/operations.py to match"
+            );
+        }
+    }
+}
