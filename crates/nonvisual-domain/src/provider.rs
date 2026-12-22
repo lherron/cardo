@@ -377,6 +377,10 @@ pub fn contribution() -> ProviderDeclarations {
             "nonvisual.import could not read its file as a JSON array of records",
         ),
         (
+            "nonvisual.file_unwritable",
+            "nonvisual.export could not write its file",
+        ),
+        (
             "nonvisual.admission_failed",
             "a provider response missed its submit-time ports",
         ),
@@ -547,10 +551,10 @@ pub fn bindings() -> Vec<GraphHandler<NonvisualRules>> {
             let text = serde_json::to_string_pretty(&records).expect("records serialise");
             std::fs::write(&path, text + "\n").map_err(|error| {
                 Refusal::invalid_fix(
-                    "nonvisual.file_unreadable",
+                    "nonvisual.file_unwritable",
                     "",
                     format!("could not write {}: {error}", path.display()),
-                    "free space in the kernel's temporary directory, then export again",
+                    "make the kernel's temporary directory writable, with free space, then export again",
                 )
             })?;
             Ok(OperationResult::read(
