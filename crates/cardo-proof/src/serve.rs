@@ -40,7 +40,7 @@ fn enable(client: &cardo_runtime::service::KernelClient) {
 }
 
 /// The routed fixture: owners `a` and `b`, retired and revived through its
-/// host operations (wire v3 §5).
+/// host operations (wire v3 §3).
 pub struct ProofRouter {
     owners: std::sync::Mutex<
         std::collections::BTreeMap<
