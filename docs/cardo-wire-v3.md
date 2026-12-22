@@ -134,7 +134,7 @@ python3 conformance/discovery_suite.py --target cardo --socket PATH --workdir DI
 | `subscriptions` | §17 | `subscriptions` | drops dormant entries and their fences |
 | `cause` | §18 | `cause` | strips every cause in both directions |
 | `ingest` | §19 | `ingest` | swallows `ingest.wake` and drops `ingest.settled` |
-| `ingest_ledger` | §20 | `drop_cursor_write` | drops an ingest run's cursor write |
+| `ingest_ledger` | §20 | `drop_cursor_write` | strips the ingest cursor from a saved file before it is opened again |
 | `rebuild_live` | §21 | `skip_sweep` (host), `no_resync`, `snapshot_pages` (host) | each fails one leg of §21 |
 | `bootstrapping` | §22 | `more_means_caught_up` (host) | clears the flag on `more: false` |
 | `keyed_one_batch` | §23 | none | |
@@ -321,7 +321,7 @@ The class runs on `cardo-proof serve --routed`, whose router declares `routed.in
 - `effect` is `read` or `write`. A declaration that does not say is `write`.
 - `fences_on` is `graph` or `none`: a kind, not an id. A declaration that does not say is `graph`.
   - `graph` means the operation is addressed to a graph. A write presents a fence on it, and a read names it as `graph` in its arguments.
-  - `none` means the operation is addressed to the owner alone and takes no fence. A fence refuses `invalid_target` or, on `registry.discover`, `resync`, `perf.snapshot`, `events.subscribe` and host operations, `invalid_argument`.
+  - `none` means the operation is addressed to the owner alone and takes no fence. A fence refuses `invalid_target` or, on `registry.discover`, `resync`, `perf.snapshot`, `events.subscribe` and host operations, `invalid_argument`. One exception: an unfenced operation that a Rust host maps to a graph's current state (`App::current`) is held to a fence if the client sends one.
 - An operation that a provider declares needs a fence exactly when `fences_on == graph && effect == write && kind != ingest`. Built-ins follow this table:
 
   | built-in | fences_on | effect | fence |
@@ -351,7 +351,7 @@ The class runs on `cardo-proof serve --routed`, whose router declares `routed.in
 - `edits` is `generic` or `domain_only`, the default (§14). `live_until` is in §21 and `attachable` in §29. `metadata` and `validate` (§4.5) and `attachable` are absent when not declared.
 - `hints` is a closed object: `{title_field?, summary_fields?, icon?, sort?: {field, dir: asc | desc}}`. Field names are dotted paths into `payload`, or `domain.<field>`. `registry.enable` and `registry.reload` refuse a hint that names an undeclared field (`activation_refused`, rule `hint_field`). Nothing in the kernel reads hints.
 - `address_fields` is computed ([below](#kernel-source-discovery-lattice-71)).
-- `errors` lists every code cardo itself can refuse with, whether or not this kernel uses it.
+- `errors` lists the codes that cardo and the providers declare. Cardo's own are the same on every kernel. `handler_panicked` (§15) can be refused and is not in the list, so treat an unlisted code as a plain refusal.
 
 **Schemas.** The content model (`crates/cardo-core/src/schema.rs`) is what appears under `payload`, `input`, `output`, `schema` and `domain_attributes`. Its kinds are `number`, `integer`, `boolean`, `string`, `enum`, `object`, `array`, `reference`, `reference_or_literal`, `port_reference`, `address`, `json`, `map`, `file_in` and `file_out`. Every schema node may carry `description`, served only when it is non-empty. A `json` value is never null.
 
@@ -573,432 +573,632 @@ A write commits whole or not at all. When one edit in an operation's edit list i
 
 ## 8. Persistence and sessions (class `persistence`)
 
-- `graph.save` writes cardo's saved-graph file (semantics §8.1). Its on-disk format is unchanged by protocol 3: exactly the keys `{cardo_doms: 1, format, format_version: 1, document_id, revision, nodes}`, nodes in id order, then a trailing newline, `revision` the core revision. Arris natives and Loggia's UI state are saved in it.
-- Load restores the saved revision and nodes and mints a new session, whose token starts with `s-`. A write fenced by the session from before the load is refused as stale.
-- A file with another `format_version`, `cardo_doms` or `format` is refused `format_unsupported`, and the open graph is untouched.
-- `graph.open {graph, history?, source?, initial?, durability, rebuildable?, ingest_only?}` answers the new graph's fence `{kind: "whole_graph", graph, session, revision}`. `durability` is `{"mode": "explicit_save", "path"?}`, `{"mode": "per_commit", "path"}` or `{"mode": "none"}`. A `source` with `explicit_save` and no `path` becomes the save path. It refuses `graph_open` (already open), `format_required` (a `source`, `initial` or `per_commit` on a kernel composed with no format) and `graph_name_mismatch` (the file's graph differs from the argument). `rebuildable: true` and `durability: {"mode": "none"}` open a rebuildable graph: `none` without `rebuildable` refuses `not_rebuildable`, `none` with a `source` refuses `invalid_argument`, and a `none` graph cannot be saved (`save_mode`). Without `source` or `initial` it opens empty. A rebuildable graph refuses `not_rebuildable` for a type that is not `observation: true` (or `cardo.ingest_cursor`). `ingest_only` is §22's. Since protocol 3.3, `initial` supplies a complete native JSON document in the owner's declared format, mutually exclusive with `source` (`invalid_argument` before file access). It enters the existing native decoder and saved-graph admission path, retaining native numbers, format/id/revision, schema, migrations and rules. All durability modes retain their admission restrictions; inline observation content may initialize `none`. Source-free `none` and pathless `explicit_save` acquire/create no file lock or backing file. Actual source/configured durability paths and managed persisted graphs retain their locks. Inline content is never a fallback save path; later explicit `graph.save` semantics are unchanged.
-- `graph.save {graph, path?}` answers `{graph, path}` and remembers `path` as the save path. `graph.close {graph}` answers `{graph}`, or refuses `graph_unknown`.
-- Open and close refuse an outer fence (`invalid_target`); since 3.6 save accepts an optional whole-graph outer fence (§8.2). All three refuse unknown fields (`invalid_input`). Protocol 3.5 adds the lifecycle members and rules in §8.1; those rules supersede the unconditional close and already-open refusal only when their optional guards are present.
+**The saved file.** `graph.save` writes one graph as a JSON file. It has exactly the keys `{cardo_doms: 1, format, format_version, document_id, revision, nodes}`, nodes in id order, then a trailing newline. `format` and `format_version` are the kernel's own, `document_id` is the graph's name, and `revision` is the core revision. The format is the same for every protocol version (core semantics §8.1).
 
-**Class assertions** are the rules above. Break: `--mode persistence` rewrites a saved file's revision after the kernel wrote it.
+**Loading** is `graph.open` with `source`. It restores the saved nodes and revision and starts a new session, whose token starts with `s-`. A migration run at open is a commit, so it adds one revision. A write fenced by a session from before the load is refused as stale. A file with another `cardo_doms`, `format` or `format_version` refuses `format_unsupported`, and one that does not parse refuses `codec_invalid`. Either leaves an open graph untouched.
+
+**`graph.open {graph, durability, history?, source?, initial?, rebuildable?, ingest_only?, replace?, discard?}`** answers the new graph's fence, `{kind: "whole_graph", graph, session, revision}`.
+
+- **`durability`** is one of:
+
+  | value | meaning |
+  |---|---|
+  | `{"mode": "explicit_save", "path"?}` | saved when a client calls `graph.save`. With no `path`, a `source` becomes the save path. |
+  | `{"mode": "per_commit", "path"}` | every commit is written to `path` before it is acknowledged |
+  | `{"mode": "none"}` | never saved: `graph.save` refuses `save_mode` |
+
+- **A `per_commit` open does not read `path`.** To continue from an existing file, name it as `source` too. Without `source` or `initial` the graph opens empty, and its first commit overwrites the file.
+- **`history`** is `"full"` (the default), `{"bounded": n}` or `"none"` (§6.1).
+- **`source`** is a file to load. **`initial`** (since 3.3) is a complete saved document sent inline, in the same form as the file. They exclude each other: `invalid_argument`, before any file is read. `initial` passes the same decoding and admission as a file: format, id, revision, schema, migrations and rules. It is never a fallback save path. With neither, the graph opens empty.
+- **`rebuildable: true`** marks a graph that can be rebuilt from its source. It refuses `not_rebuildable` for a node whose type is not `observation: true`, other than `cardo.ingest_cursor`. `durability: none` requires it (`not_rebuildable`) and takes no `source` (`invalid_argument`), but it may take `initial`.
+- **`ingest_only`** is in §22. **`replace`** and **`discard`** are in §8.1.4.
+- **Locks.** An open with a `source` or a durability path locks those files (§8.1.2). A kernel with a directory for managed graphs also locks the graph's file there. A `none` or pathless `explicit_save` open with no `source` takes no lock and creates no file.
+- **Other refusals.** `graph_open`: the graph is already open, or a file is locked by another owner. `format_required`: a `source`, `initial` or `per_commit` on a kernel with no format. `graph_name_mismatch`: the document's graph is not the one named.
+
+**`graph.save {graph, path?, copy?}`** answers `{graph, path}` and remembers `path` as the save path. With no path given or remembered, it refuses `save_path_required`. Only an `explicit_save` graph can be saved (`save_mode`). An unfenced save of a graph that is not open also refuses `save_mode`, where a fenced one refuses `graph_unknown`.
+
+**`graph.close {graph, expected?, discard?}`** answers `{graph}`, or refuses `graph_unknown`.
+
+Open and close refuse an outer fence with `invalid_target`, and save accepts one (§8.2). All three refuse unknown fields with `invalid_input`. A graph that the application itself writes refuses all three, `graph_read_only`.
 
 ## 8.1. Explicit-save lifecycle (protocol 3.5)
 
-Approved by Daedalus, T-13695 revision 1, EN-57162, on Mable-for-Lance scope ruling EN-57143. This completes Cardo's existing explicit-save mode for every socket, Python, CLI and native `App` client. Python-module long-call authors calling their kernel share that authority. Same-id replacement is the smallest product-sized addition for the confirmed Arris Python, GUI and resident consumers; no different-id replacement is specified. Products retain path selection and dialog policy. These are approved requirements pending implementation and independent acceptance, not a claim that protocol 3.4 already supplies them.
+These rules let several clients share a graph that is saved on request, without losing each other's work. They are the same for every client: socket, Python, CLI, a module's long call, and a native Rust client. A native client uses the owner's names, `document.open`, `document.save` and `document.close` with `document_id`.
 
 ### 8.1.1. Per-graph authoritative persistence
 
-Extend existing graph.inspect and each resync graph readback with optional `persistence`. CoreAdapter supplies it for every owned graph. Exact wire object:
+`graph.inspect`, each available graph in `resync`, and the `readback` of a graph's events carry `persistence`:
 
-- explicit save: `{mode: "explicit_save", active_destination: string|null, saved_revision: integer|null, dirty: boolean}`.
-- per commit: `{mode: "per_commit", active_destination: string}`; no explicit-save dirty or saved_revision claim.
+- explicit save: `{mode: "explicit_save", active_destination: string|null, saved_revision: integer|null, dirty: boolean}`;
+- per commit: `{mode: "per_commit", active_destination: string}`, with no claim about `dirty` or `saved_revision`;
 - none: `{mode: "none"}`.
 
-Native GraphReadback gains optional PersistenceReadback per graph, carrying the same facts. Adapt the existing PersistenceReadback type to this mode-specific projection and remove its unproduced saved_authored/current_authored fields and unscoped singleton persistence slots from AdapterSnapshot/ServiceSnapshot/AdapterChange. The actual confirmed baseline remains private owner state. Update all workspace consumers/struct literals. Downstream source adaptations are real and must be named; do not claim Rust struct-literal compatibility. PersistenceIntent is unrelated unused command intent: no new interpretation or general save/copy/load framework; leave it unused unless removing its obsolete contract is necessary for a compiling direct consumer migration and reported explicitly.
+**`dirty`** says whether the graph's authored content differs from what was last confirmed saved. It compares content, not revisions, and does not read the disk. The content is node ids, types, schema versions, providers, hierarchies and order, domain attributes and payloads. Revisions, sessions, caches and derived state are left out. So undoing back to the saved content reads clean, at a higher revision.
 
-Explicit-save dirty compares current authored nodes to last confirmed saved authored content, not current-vs-saved revision and not disk reads. Compare stable node ids, types, schema versions, provider, hierarchies/order, domain attributes and payload; exclude graph revision, per-node created_revision/updated_revision, session, caches and derived state. No nodes or baseline are exposed twice. Undo to saved authored content is clean even at a higher revision. A graph with no confirmed saved content is dirty, including empty/pathless/inline initial graphs. saved_revision remains the actual revision last confirmed saved, not the current revision after undo.
+**`saved_revision`** is the revision last confirmed saved, not the current one after an undo.
 
-Source open with implicit save path, or explicit destination naming that same source, captures the decoded source's authored content and saved revision before migrations as its confirmed baseline; successful migrations may therefore make it dirty. If an explicit destination differs from source, it has no confirmed baseline for that destination and is dirty with saved_revision null. A configured path without a source is not evidence a file was read: baseline null until successful save. A graph opened with no source (fresh, or from `initial` content) is compared with its own content at open until its first save: it reads `dirty: false` with `saved_revision: null` until its first authored change, so closing or replacing an untouched graph needs no discard. A graph read from a source other than its destination stays dirty until saved there. Startup GraphSpec restore and dynamic graph.open must provide the same truthful facts; initial content remains unsaved. Existing GraphSpec chooses an actual restore source, so capture from that real admission path, not a synthetic client guess. Source/destination equality follows the same normalized path identity used for owned locks.
+| the graph was opened | `saved_revision` | `dirty` at open |
+|---|---|---|
+| from a `source` that is also its save path | the file's | false, unless a migration changed it |
+| from a `source` saved elsewhere | null | true, until it is saved at its destination |
+| with no `source` | null | false, until its content first changes. A migration of `initial` counts as a change |
 
-On acknowledged explicit save, active_destination becomes the successful destination; baseline and saved_revision capture exactly the graph content/revision written. Save changes no session, revision, undo history or authored receipt. Recompute/project dirty on commit/undo/redo/migration and replacement from the owner. Include persistence in native snapshots and graph-specific changes; save-only persistence updates must be observable through the existing subscription/change facility without an authored receipt or fabricated revision (a persistence-only change kind is permitted, not a new operation). Wire inspect/resync and native snapshots agree at the same owner state; query result schemas need no persistence members. Preserve existing nonpersistence read members.
+A save path with no `source` is no evidence that a file was read, so `saved_revision` stays null until a save succeeds. A graph that a kernel opens at start reports the same facts as one opened by `graph.open`.
+
+A successful save sets `active_destination`, `saved_revision` and the saved content to exactly what was written. It changes no session, revision, history or receipt. It is announced as a `persistence.changed` event, with no receipt. Query results carry no `persistence`.
 
 ### 8.1.2. Save destination ownership
 
-Every graph.save destination must be locked before writing, including a first pathless save and save-as. Replace opaque graph_files Vec-only accounting with normalized path→owned handle accounting sufficient to reuse an overlapping lock owned by that graph, retain source/destination identity and reject conflicts with any other owner/graph. Use the existing cooperating sidecar lock primitive, not the saved file inode (rename replaces it). Normalize absolute path identity consistently, resolving existing parent/path aliases as supported locally; no new confinement policy or promise against noncooperating external writers.
-
-Retain the old backing handles through candidate destination lock acquisition and write. Failure to acquire the destination refuses `graph_open` with destination context and no write; existing lock failure code may remain, no invented success. Pre-rename failure preserves old graph, baseline, active destination, old locks and destination bytes; release newly acquired uncommitted handles. On successful save, exchange the backing set for the new active destination (and only any independently required managed-store lock), release obsolete source/destination locks, and retain overlapping handles. Saving to the same destination must not self-conflict. Baseline/destination publication follows durable success, never precedes it.
-
-Post-rename directory-sync failure is explicitly uncertain: preserve last confirmed baseline/revision/active destination; report write failure with `details.effect: "unknown"` and `details.persistence_uncertain: true`, never effect none/unchanged bytes. Retain ownership of both old and attempted destination locks until a subsequent acknowledged save or close resolves/releases them, preventing accidental second-writer admission. No recovery action, recovery log or automatic retry. A small internal write-stage distinction in the existing durable writer is allowed to make this truthful; ordinary pre-rename failure remains the existing store_write_failed with absent/none effect as appropriate. Update core semantics §8.1's overly broad failure sentence to distinguish before/after rename; no stronger per-commit guarantee is introduced.
+- Every save locks its destination before it writes, a first save and a save-as included. A lock the graph already holds is reused, so saving to the same path never conflicts with itself.
+- A lock is a separate file, by default in the user's cardo lock directory, and not the saved file, which each save replaces by rename. Locks work between cooperating processes. They do not protect against other programs that write the file.
+- Paths are compared as absolute paths with existing aliases and symlinks resolved. The file is written at the resolved path.
+- If the destination cannot be locked, the save refuses `graph_open`, with the path in `details`, and writes nothing.
+- The old locks are held until the save is acknowledged. A success keeps the destination's lock, and the managed file's if there is one, and releases the rest.
+- **A failure before the rename** refuses `store_write_failed`, with no `effect` in `details`. The graph, its saved facts, its locks and the destination's bytes are as they were. A destination whose directory does not exist fails this way: save does not create directories, though open does.
+- **A failure after the rename** (a directory sync that fails) is uncertain. It has the same code, with `details.effect: "unknown"` and `details.persistence_uncertain: true`. The saved facts stay as last confirmed. After an uncertain save-as, the old and the attempted destination both stay locked until a later save is acknowledged or the graph is closed. The kernel does not retry.
 
 ### 8.1.2.1. Native copy through save (revision 2)
 
-Approved by Daedalus, EN-57186, under Mable-for-Lance authority EN-57176. Revision 1 remains approved; this optional behavior stays in protocol 3.5.
+`graph.save {graph, path, copy: true}` writes a copy and leaves the graph as it was. `copy` is a boolean, false by default, and anything else refuses `invalid_input`.
 
-Existing wire `graph.save {graph, path?, copy?: boolean}` and native `document.save {document_id, path?, copy?: boolean}` add only optional boolean copy. Absent/false keeps the approved save/save-as behavior. copy:true requires an explicit path (not fallback); otherwise refuse invalid_argument before writing. Normalize destination using the same identity as lock accounting. A copy to the graph's own active destination refuses invalid_argument with details.fix saying "use a plain save". Existing save_mode restriction to explicit-save graphs and format/graph existence checks remain. Malformed/nonboolean copy uses existing invalid_input. Python/CLI generic routes and any existing save helpers forward it without implementing their own native producer.
-
-Copy writes current graph native bytes, retaining the graph's native identity, through the same codec, durable writer and destination-lock acquisition as save-as. The destination lock covers the write only and is released when the copy outcome settles; a borrowed preexisting handle remains owned for its original purpose. Old active-destination/other retained locks are untouched. Refused acquisition writes nothing. Copy success/failure never changes active_destination, confirmed saved baseline, saved_revision, dirty, session, revision, history or receipts; it emits no persistence-state change because none occurred. After a post-rename failure, report the same unknown effect/persistence_uncertain boundary but release the copy-only lock; unlike save-as no new active-destination ownership is being retained. No automatic retry or recovery machinery. Existing owned uncertainty locks are never dropped by a copy.
-
-This completes existing explicit-save behavior for every author, socket/Python/native client and CLI user; it avoids an Arris-native producer outside Cardo's lock discipline. It is not another replacement capability and remains in protocol3.5.
+- It needs an explicit `path`, and that path may not be the graph's own active destination. Either refuses `invalid_argument` before writing. For the second, the fix says to use a plain save.
+- The copy keeps the graph's identity. It goes through the same format, writer and destination lock as a save-as. A lock taken for the copy is released when the copy ends, uncertain or not. Locks the graph already held stay.
+- Whether it succeeds or fails, it changes none of `active_destination`, `saved_revision`, `dirty`, session, revision, history or receipts, and it emits no event.
+- A failure after the rename is reported as in §8.1.2.
 
 ### 8.1.3. Guarded close — existing operation
 
-Wire `graph.close {graph, expected?: {session, revision}, discard?: boolean}`; native `document.close` uses document_id with identical optional members. expected is a closed object, both members required, session string and revision nonnegative integer. discard defaults false. Only literal true authorizes unsaved discard. Unknown fields/malformed guards refuse invalid_input. Supplied top-level target/fence remains invalid_target; expected is the optional lifecycle guard, not an ordinary graph write target.
+`graph.close {graph, expected: {session, revision}, discard?: boolean}` closes only the state the client saw.
 
-Owner order: graph existence → expected session → expected revision → dirty admission → action. Reuse existing stale_session/stale_revision codes. With expected, explicit-save dirty refuses `unsaved_changes` unless discard true. No expected retains today's unconditional close, with or without discard, for compatibility. Per-commit and none have no explicit-save dirty refusal. On refusal, graph/session/history/baseline/locks remain intact. On admitted close use existing detach/stop/clear/GraphClosed behavior, including lock release. Do not introduce a client read-then-act authority.
+- `expected` is closed, with both members required: a string and a non-negative integer. `discard` is false by default, and only a literal `true` allows unsaved changes to be dropped.
+- Refusals are checked in this order: `invalid_target` (an outer fence), `invalid_input`, `graph_unknown`, `stale_session`, `stale_revision`, `unsaved_changes`. The last is for an `explicit_save` graph that is dirty, without `discard`. A refusal leaves the graph, its session, history, saved facts and locks as they were.
+- **Without `expected`, close is unconditional**, and drops unsaved changes with or without `discard`.
 
 ### 8.1.4. Same-id admitted replacement — product-sized existing open extension
 
-Wire `graph.open` retains every current member and adds optional `replace: {session, revision}` and `discard?: boolean`; native document.open uses the same fields and native document_id. replace is closed with both members required, types matching expected above. discard defaults false and true without replace refuses invalid_argument; unknown/malformed input uses existing invalid_input. Ordinary open without replace keeps existing graph_open behavior and all existing source/initial/durability restrictions. No different-id selector or temporary graph name. Requested graph must already exist for replace, else graph_unknown. Native file id still must equal requested id; graph_name_mismatch remains.
+`graph.open {…, replace: {session, revision}, discard?: boolean}` replaces an open graph with another document under the same name, in one step.
 
-Owner checks old graph existence, old session/revision, dirty/discard rule before incoming I/O/admission. Then prepare complete candidate privately using the existing native decoder, exact numbers/format checks, migration/provider/schema/rule admission and history policy. New graph gets fresh session and loaded revision; migrations retain existing receipt semantics. Do not overwrite old graph-related maps or invalidate old pending work as preparation; source/initial ambiguity still refuses before file access. A replacement request with neither source nor initial deliberately prepares a new empty graph, following existing open semantics.
+- `replace` has the shape of `expected` in §8.1.3. `discard: true` without `replace` refuses `invalid_argument`. Without `replace`, an open graph refuses `graph_open`.
+- The graph must be open, else `graph_unknown`. The document's own graph name must still match. There is no replacement under another name.
+- With neither `source` nor `initial`, the replacement is a new empty graph.
+- **Order.** The guard comes before any file is read: `invalid_target`, `invalid_input`, `invalid_argument`, `graph_unknown`, `stale_session`, `stale_revision`, `unsaved_changes`. Then come the durability rules, the locks (`graph_open`), `format_required`, decoding, `graph_name_mismatch`, and migration, schema and rules.
+- **Refusal.** The replacement is prepared aside. Until it is complete the old graph is untouched: a refusal leaves its content, session, history, saved facts and locks as they were, and releases only the locks newly taken. Locks that both need are reused, never dropped.
+- **Success.** The new graph appears at once, with a fresh session, the loaded revision, and its own history, saved facts and locks. Nothing of the old session survives in it: not its redo steps, its reserved ids or its staged work. Old fences refuse `stale_session`. Idempotency records do survive (§16).
+- **Events.** The stream gets one `graph.replaced`, not a close and an open. It is followed by a receipt only if a migration committed. Subscriptions stay attached, and a `query.subscribe` gets a `reset` line with the new rows and fence (§10).
+- **Ingest and jobs.** The old graph's ingest bindings are detached and its sources stopped, and a client attaches them again. `rebuildable` and `ingest_only` follow the request and are not inherited. Derived jobs of the old session become obsolete.
 
-Acquire new backing locks before candidate read/admission, borrowing/reusing overlapping owned locks without dropping them. Admission/migration/refused write failures leave old Graph, session, history, baseline and lock ownership unchanged; release only new attempted handles. Migration writes, if required by existing per-commit semantics, finish before replacement publication. Reuse admitted candidate logic, not a mutate-old-then-restore scheme. Registry admission checks remain current at owner publication; no new registry expected-generation guard. Existing owner serialization, fence admission and file locks define concurrency scope; no extra race promises.
-
-On success atomically publish candidate and its persistence baseline/destination/locks, retire old session state and release obsolete old locks. Existing GraphReplaced reducers receive one replacement transition, no artificial close/open pair and no authored receipt invented for load itself. Graph history/redo and old id reservations do not leak into new session. Invalidate old batch prefixes/stages/pending checks/writes so no old-session work can land in the new graph. Stop/detach old ingest/source ownership through existing mechanisms; new graph follows requested ingest_only/rebuildable state. Derived jobs are invalidated/cancelled via GraphReplaced; old results cannot be current in new session. Preserve existing call effect/reconciliation records rather than falsely converting a running write into known-none or erasing idempotency history.
-
-Subscriptions themselves remain attached to the owner: dispose old-session projections by resetting to replacement rows/fence, using existing GraphReplaced wire reset reducer and native observations. No need for caller resubscribe on ordinary replacement. New fence has new session; old fences refuse stale_session. No source/provider subprocess or subscription engine duplication.
-
-Python and CLI existing operation routes forward these members and expose persistence from the existing reads. Helper signatures may forward the same members; no client shadow baseline or new wrapper authority. Feature use requires protocol 3.5; an unsupported guarded request must never silently retry as unconditional open/close. Native uses the same owner semantics with its document vocabulary. Existing P2 requests and unconditional close remain compatible; there is no new P2 negotiation system. No disk codec version changes.
+These members need protocol 3.5. A client must not retry a guarded request as an unguarded one when the kernel is older.
 
 ## 8.2. Observed-state save (protocol 3.6)
 
-A fence means the state observed. Every concurrent editor, including Python-module long-call authors saving through `ctx.app`, socket Python, CLI and native `App` clients, can bind save/save-as/copy to that state through the existing optional whole-graph outer fence. Arris is the first confirmed consumer. No new save member, expected-state field, operation or writer is introduced.
+`graph.save` accepts a whole-graph fence, as top-level `target`, for a save, a save-as and a copy. The save then writes exactly the state the client saw, or refuses.
 
-At owner execution in the existing graph lane, a supplied fence must agree with the argument graph and contain graph, session and revision. Existing target extraction and stale checks run before any destination resolution, lock or write effect. Unknown graph and argument/fence disagreement retain existing refusals; stale session/revision refuses `stale_session`/`stale_revision` with current-field guidance. Refusal changes no graph/persistence/locks and creates no file or sidecar. Missing fields retain existing guard refusal semantics; node-scoped/read-predicate guards refuse `invalid_target`, because they do not bind a revision.
-
-A current fence saves exactly that current graph state through the existing normalized destination lock, codec and durable writer. Copy keeps its existing unchanged live persistence state. No receipt, revision, retry or recovery machinery is added; post-rename uncertainty remains §8.1's. Every successful unfenced request keeps its existing meaning: current named graph at execution. Open/close's outer-fence refusals and separate lifecycle guards are unchanged. `PersistenceIntent` remains unused.
-
-Native `CommandRequest::Guarded` and wire/Python outer `target.fence` reach this same owner admission. A module's handler can use `ctx.app.call("graph.save", {"graph": name, "path": path, "fence": observed_fence})`; public Python uses the same call, and CLI uses `op graph.save … --fence TOKEN`. New CLI/Python clients require minor >= 6 for a fenced save and never downgrade to an unfenced retry. A raw fenced save to a 3.5 host still fails safely with `invalid_target`. Unfenced copy requires only its original 3.5 support.
-
-Protocol 2 retains its fenced `document.save` refusal: after the existing target parser and before owner submission, the P2 wire returns `invalid_target`. Preserve parser errors and successful unfenced P2 behavior. This policy is at the wire boundary; the shared owner never conditions native admission on a protocol/connection flag. Protocol-3.5's immutable tag remains unchanged; protocol-3.6 tags the independently installed graded revision.
+- `graph` is required in the arguments as well as in the fence. If they differ, the save refuses `cross_graph_batch`.
+- The fence is checked before the arguments, the destination, any lock and any write. A graph that is not open refuses `graph_unknown`. A stale fence refuses `stale_session` or `stale_revision`, and names the current value. A missing member refuses `invalid_target`, and so does a node-scoped fence, because it does not name a revision. A refusal changes nothing and creates no file.
+- An unfenced save writes the graph as it is when the save runs.
+- In a module's handler or a Python client, this is `ctx.app.call("graph.save", {"graph": name, "path": path, "fence": observed_fence})`. On the command line it is `cardo <mount> op graph.save … --fence TOKEN`. Rust sends `CommandRequest::Guarded`.
+- The CLI and Python clients need a kernel at 3.6 or later for a fenced save, and never fall back to an unfenced one. A 3.5 kernel refuses the fence with `invalid_target`.
 
 ## 9. Registry generation (class `generation`)
 
-Owner-bound replies carry top-level `generation`, observed after the answer, including refusals and held replies. A live Python client whose reply moves it reads `registry.discover {since}` before its next call (lattice v1 §7). Replies without a resolved owner (for example malformed input or `owner_required`) cannot name a registry generation.
-
-Disabling a provider removes its declarations from discovery; enabling it again restores them. Each change answers a generation strictly higher than the one before. `registry.enable` and `registry.reload` (a provider's declarations) and `registry.disable {provider}` take no fence (`invalid_target`) and answer `{generation}`. A declaration's operation spells `fences` as `graph` or `none` (§1). Break: `--mode generation` answers every registry change with generation 1.
+- The registry generation counts changes to what a kernel declares. Every reply from an owner carries it as top-level `generation`, refusals and held replies included, read after the answer was made. A reply that reached no owner, such as `malformed_request` or `owner_required`, has none. The kernel-wide catalogue of §2 carries its own.
+- A client that sees it move reads `registry.discover {since}` before its next call. Python's live client does this itself (lattice §7).
+- `registry.enable` and `registry.reload` take a provider's declarations, and `registry.disable` takes `{provider}`. They take no fence (`invalid_target`) and answer `{generation}`, one higher than before. A refused change does not move it.
+- Disabling a provider removes its declarations from discovery, and enabling it again restores them. Enabling one that is already enabled refuses `activation_refused`; use `registry.reload`.
+- An operation's declaration spells its scope `fences: "graph"` or `"none"`, which discovery serves as `fences_on`.
 
 ## 10. Queries (class `query`)
 
-Both are answered by the wire from an owner snapshot, not as registry operations, so every owner has them.
+The wire answers both of these from an owner snapshot, not as registry operations, so every owner has them.
 
-**`graph.query`**: a read, `fences_on: graph`, no fence (`invalid_target` if present). Arguments, closed: `graph`; `type` (one node type name); `where` (equality on dotted paths into payload, or `domain.<attr>`; every pair must hold); `fields` (payload projection, dotted paths; absent or `[]` is the whole payload); `order` (`[{field, dir}]`, fields `id`, `revision` or a dotted payload path; default `[{field: "id", dir: "asc"}]`); `limit` (default 200, max 5000; above refuses `invalid_argument`); `after` (the previous page's `next`).
+**`graph.query`** is a read and takes no fence (`invalid_target`). An unknown argument refuses `invalid_argument`.
 
-Result: `{"fence": {"kind": "whole_graph", "graph", "session", "revision"}, "cursor", "rows": [...], "next"}`.
-- `fence` is the whole-graph fence the rows were read at, from the same owner snapshot as `rows` and `cursor`; `cursor` is the event cursor of that snapshot, the number `events.subscribe {after: cursor}` continues from.
-- A row is `{id, type, revision, payload, domain, links}`: `revision` is the node's `updated_revision` (what a node read predicate compares), `payload` whole or projected (a projected path a row lacks is omitted from it), `domain` its family attributes (`{}` when none), `links` one `{parent, order}` per registered hierarchy.
-- `where` compares by JSON equality. Ordering compares numbers as numbers, strings as strings, `null`/absent last, ties by `id` ascending; mixed types compare by JSON type rank (`null < bool < number < string < array < object`) then value.
-- Paging: when more rows match than `limit`, `next` is an opaque token. Passing it as `after` with the same `type`, `where`, `fields`, `order` and `limit` returns the next page under the same fence if the graph has not moved, else refuses `stale_page` with `details: {fence}`. A token with another filter, or `after` with no prior page, refuses `invalid_argument`.
-- An unknown graph refuses `graph_unknown`; an undeclared `type` refuses `unknown_declaration`; a path no declared type has is not refused and matches nothing. An unavailable graph refuses with that graph's error. Where the graph has the flag, the result carries `bootstrapping` (§22).
+| argument | value |
+|---|---|
+| `graph` | the graph's name, required |
+| `type` | one node type's name |
+| `where` | `{path: value}`: equality on dotted paths into the payload, or `domain.<attr>`. Every pair must hold |
+| `fields` | dotted payload paths to return. Absent or `[]` returns the whole payload |
+| `order` | `[{field, dir?}]`: `field` is `id`, `revision`, a dotted payload path or `domain.<attr>`; `dir` is `asc` (the default) or `desc`. The default order is `id` ascending |
+| `limit` | 1 to 5000, default 200. Anything else refuses `invalid_argument` |
+| `after` | the previous page's `next` |
 
-**`query.subscribe`**: the first request on its connection (§11), with `owner` once; later lines refuse `connection_subscribed`. Arguments are `graph`, `type`, `where`, `fields` as `graph.query`; `order`, `limit` or `after` refuse `invalid_argument`. The reply is `{fence, cursor, rows}`, the whole matching set (more than 5000 rows refuses `invalid_argument`, rule `subscribe_too_wide`). Then:
-- `{"diff": {"cursor", "receipt_id", "cause", "fence", "upsert": [row], "remove": [id]}}` for every commit, undo or redo whose effect changes the filtered set; `fence` is the graph's fence after that commit; diffs are in cursor order. A commit that changes nothing in the set emits nothing.
-- On a close or reopen (`graph.closed`, `graph.opened`, a load): `{"diff": {"cursor", "reset": true, "fence": <new fence or null when closed>, "rows": [...]}}`; the client replaces its set.
-- Overflow emits `{"event": {"kind": "lag"}}` and closes; a re-subscribe is a fresh snapshot. The query queue charges both the event and any old nodes needed to compute the diff against its byte limit (app guide §6).
-- A graph that is not open refuses `graph_unknown`.
+The result is `{"fence", "cursor", "rows": [...], "next"}`.
 
-**Class assertions.**
-1. `graph.query` with no filter on a graph of three committed nodes returns three rows by id with the six keys, a `fence` equal to `graph.inspect`'s `fence`, and a `cursor` equal to a fresh `resync`'s when nothing moved.
-2. `type`, nested `where`, `fields`, numeric `order` desc (10 before 9) and paging with `limit: 1` (every row once); a commit between pages refuses `stale_page`.
-3. A row's `revision` as a node read predicate commits; after a commit touching that row the same predicate refuses `stale_read`.
-4. `query.subscribe` replies with the snapshot; a matching create yields one diff whose `receipt_id` is the commit's and `fence.revision` its `revision_after`; a non-matching commit yields no diff within 500 ms; a delete, and a change that leaves the filter, yield `remove`.
-5. Undo yields a diff restoring the row; closing the graph yields a reset with `fence: null`.
-6. A fence on `graph.query` refuses `invalid_target`; `order` on `query.subscribe` refuses `invalid_argument`; a second request on a subscribed connection refuses `connection_subscribed`.
+- `fence` is the whole-graph fence the rows were read at. `cursor` is the event cursor of the same snapshot, where `events.subscribe {after: cursor}` continues.
+- A row is `{id, type, revision, payload, domain, links}`. `revision` is the node's `updated_revision`, the value a node-scoped read compares. A projected path that the payload lacks is left out. `domain` holds the domain attributes, `{}` when there are none. `links` has one `{parent, order}` per registered hierarchy.
+- **`where`** compares by JSON equality.
+- **Order.** Numbers compare as numbers and strings as strings. Mixed types compare by type first: `bool < number < string < array < object`. Null and absent values come last in both directions. Ties break by `id`, ascending.
+- **Paging.** `next` is an opaque token when more rows match, and null on the last page. Send it as `after` with the same `graph`, `type`, `where`, `fields`, `order` and `limit`. The next page is read under the same fence, or refuses `stale_page` with `details: {fence}`, the current fence, if the graph has moved. A token used with another filter, or one that no page gave, refuses `invalid_argument`.
+- **Refusals.** A graph that is not open refuses `graph_unknown`, and an undeclared `type` refuses `unknown_declaration`. A path that no type declares is not refused and matches nothing. A graph that the kernel's adapter reports as unavailable refuses with that graph's own error.
+- Where the graph has the flag, the result carries `bootstrapping` (§22).
 
-Break: `--mode query` drops every `diff` line (check 4 red).
+**`query.subscribe`** must be the first request on its connection. It takes `graph`, `type`, `where` and `fields` as above; `order`, `limit` and `after` refuse `invalid_argument`. It answers `{fence, cursor, rows}`, the whole matching set. More than 5000 rows refuses `invalid_argument` with rule `subscribe_too_wide`, and a graph that is not open refuses `graph_unknown`. A refusal uses up the connection's first request. Later request lines refuse `connection_subscribed`, except `owner.list`. Then the kernel sends:
+
+- **A diff**, `{"diff": {"cursor", "receipt_id", "cause", "fence", "upsert": [row], "remove": [id]}}`, for each commit, undo or redo that changes the set. `fence` is the graph's fence after that commit. Diffs come in cursor order, and a commit that changes nothing in the set sends none. A row includes its revision, so any write to a matching node sends an upsert.
+- **A reset**, `{"diff": {"cursor", "reset": true, "fence", "rows"}}`, when the graph is closed, opened or replaced. The client replaces its set. After a close, `fence` is null and `rows` is empty, and the subscription stays.
+- **Overflow**, `{"event": {"kind": "lag", "after"}}`, after the lines already queued. The connection then closes. Subscribe again for a fresh snapshot. Each event counts against the queue's byte limit, and so do any old nodes needed to work out the diff (app guide §6).
+
+`cause` here and on event lines is the id of the kernel command, not the request's `cause` (§18).
+
+**Checks.** The class numbers its assertions:
+
+1. `graph.query` with no filter on three committed nodes returns three rows by id with the six members, `graph.inspect`'s fence, and a cursor equal to a fresh `resync`'s.
+2. `type`, a nested `where`, `fields`, a numeric `order` descending (10 before 9), and paging with `limit: 1` that visits each row once. A commit between pages refuses `stale_page`.
+3. A row's `revision` as a node-scoped read commits. After a commit that touches the row, the same read refuses `stale_read`.
+4. `query.subscribe` answers the snapshot. A matching create sends one diff with the commit's `receipt_id` and revision. A commit that does not match sends none within 500 ms. A delete, and a change that leaves the filter, send `remove`.
+5. An undo sends a diff that restores the row. Closing the graph sends a reset with `fence: null`.
+6. The refusals of a fence, of `order` on a subscribe, and of a second request on a subscribed connection.
 
 ## 11. Events, replay and resync (class `replay`)
 
-**The ring.** Each owner keeps a ring of the event lines it emitted, as a set of lanes: one per open graph plus one kernel lane, each bounded by `RuntimeConfig.ring_events` (default 4096) and `ring_bytes` (default 33554432), whichever is hit first, oldest line evicted. A line's graph is its event body's `graph`; it goes to that graph's lane when the lane exists, otherwise to the kernel lane. `result.settled` carries `graph` too, the graph its command addressed (the fence's graph, else a string `args.graph`), omitted when the command named none. The kernel lane holds lines with no `graph` (`registry.changed`, `availability.changed`, `actor.reset`, settlements of commands that name no graph) and the lines of graphs with no lane. A `graph.opened` line creates its graph's lane, with `retired_through` as its floor, and is its first line; a `graph.closed` line is its last, and then the lane is dropped and its cursor becomes the owner's `retired_through`. Each lane records its floor, the cursor of the newest line it evicted. The ring holds the serialised `{"event": …}` body of every change, so a replayed line equals the live one. Cursors are the owner's sequence: strictly increasing, not dense, unique per owner incarnation; a restart starts again from zero with a new `host_incarnation` (§12).
+**The ring.** Each owner keeps the event lines it sent, so that a client that lost its connection can catch up.
 
-**`events.subscribe`** turns its connection into an event stream. It is the first request on the connection; anywhere else it refuses `invalid_argument` and the connection continues as a request connection. Its arguments are all optional: `graphs` and `kinds` (arrays of strings), `after` (a non-negative integer), `incarnation` (§12), and `source` and `filter` (§13). An unknown key or kind refuses `invalid_argument`, which spends the connection. The accepted `kinds` are `receipt`, `result.settled`, `ingest.settled`, `ingest.source`, `registry.reloaded` and `program.restarted`.
+- It is a set of lanes: one per open graph and one for the kernel. Each lane is bounded by `RuntimeConfig.ring_events` (default 4096) and `ring_bytes` (default 33554432), whichever is reached first. The oldest line goes first.
+- An event about a graph goes to that graph's lane. The kernel lane holds events that name no graph (`registry.changed`, `availability.changed`, `actor.reset`, and settlements of commands that name none), and those of a graph that has no lane.
+- `graph.opened` creates a graph's lane and is its first line. `graph.closed` is its last, and then the lane is dropped.
+- Each lane has a floor: the cursor of the newest line it dropped. A closed graph leaves its last cursor as the owner's retired floor, and a new lane starts with that floor.
+- A replayed line equals the live one.
+- **Cursors** are strictly increasing but not dense, and unique within one owner incarnation. After a restart they start again from zero with a new `host_incarnation` (§12).
 
-The reply is `{"id", "ok": true, "result": {"cursor", "host_incarnation"[, "replayed"]}}`. Then the connection emits `{"event": {"cursor", "kind", "cause", "host_incarnation", "graph"?, ...}}` lines: the change's fields, including `detail`; a change that carries a graph readback carries it as `readback`, with `graph` in place of `document_id`. Kinds are `receipt`, `result.settled`, `ingest.settled`, `ingest.source`, `registry.reloaded` and `program.restarted` (a loaded module's hot reload and a program's warm restart, design §3.6; their `detail` is in `docs/cardo-app-guide.md` §11, and their `registry_generation` is the generation serving after the change), `graph.opened`, `graph.closed`, `graph.replaced`, `graph.bootstrapping`, `registry.changed`, `availability.changed`, `actor.reset`, `authored.committed`, `persistence.changed`, `job.changed`, `currentness.changed`, `lag` and `closed`. A receipt's `detail` is the receipt (§18), with `graph`, `operation` and `fence` (`whole_graph`, `node_scoped` or `current`). `graphs` drops an event only when it names a graph outside the list; `kinds` drops events outside the list; `lag` passes both. Every later request line gets an in-order `connection_subscribed` refusal, except `owner.list`, which is answered. Event and refusal lines are serialised on the socket.
+**`events.subscribe`** turns its connection into an event stream. It must be the first request on the connection, or it refuses `invalid_argument` and the connection goes on taking requests. All its arguments are optional:
 
-- **Resume on the ring.** With `after` and `graphs`, the resume consults the kernel lane and each named graph's lane (or `retired_through` for a named graph with no lane); without `graphs`, every lane and `retired_through`. `after` is on the ring iff `after ≤ newest` and `after ≥` every consulted floor. Then the reply is `{cursor: <newest>, replayed: <n>}` and, before any live event, every consulted retained line with `cursor > after`, merged in cursor order and filtered by `kinds`; live events follow with no gap, because the subscription is taken in the same owner turn as the ring read. `after == newest` replays nothing.
-- **Off the ring** (older than a consulted floor, or greater than `newest`): refuses `{"code": "lag", "details": {"after", "oldest", "newest"}}`, where `oldest` is the oldest retained consulted line above the highest consulted floor. The connection stays open and unsubscribed: the client resyncs on another connection and subscribes again.
-- No `after`: live events only.
-- **Overflow** of a live subscriber: the stream emits the events already queued, then `{"event": {"kind": "lag", "after": <last delivered cursor>}}`, and closes. `events.subscribe {after}` with that cursor resumes without a resync when the gap is on the ring.
-- A close makes older cursors lag: a resume whose cursor predates the newest close refuses `lag` unless it names only graphs whose lanes predate the close.
+| argument | value |
+|---|---|
+| `graphs` | array of names. Drops an event only if it names a graph that is not listed |
+| `kinds` | array of kinds. Only `receipt`, `result.settled`, `ingest.settled`, `ingest.source`, `registry.reloaded` and `program.restarted` are accepted. For any other kind, leave `kinds` out |
+| `after` | non-negative integer: resume after this cursor |
+| `incarnation` | the incarnation `after` belongs to (§12) |
+| `source`, `filter` | a ledger source (§13) |
 
-**Settlements** (T-14644, 2026-11-25). A `result.settled` event's `detail` is the command's outcome. A command is a read when the effect discovery advertises for its operation is `read`, cardo's built-ins (such as `ingest.status`) included; the owner decides this when it admits the command and keeps it until the command settles. A successful read's `detail` omits `value`: `{"Command": {"Read": {"fence": {…}}}}` for a fenced read and `{"Command": {"Succeeded": {}}}` for an unfenced one, and a same-key replay of a completed keyed read settles the same way. A read that is refused, cancelled, uncertain or unavailable keeps its whole `failure`. A write keeps its `value`, and so does a command whose operation discovery does not advertise. The reply to the caller still carries the result, and the settlement is still captured before the reply. A read's result is not recoverable from the event stream: a client that lost the reply repeats the read.
+An unknown argument or kind refuses `invalid_argument`, and the connection cannot subscribe any more.
 
-**`resync`** takes no arguments (`invalid_argument` otherwise) and answers `{cursor, host_incarnation, graphs}` from one owner snapshot. `graphs` is keyed by graph name; each available entry is `graph.inspect`'s result `{graph, session, revision, fence, registry_generation, nodes}` plus `bootstrapping` where the graph has the flag and the optional `persistence` and `history` (§6.1); an unavailable entry has the identity and revision fields and `error: {code, message, details}` in place of `nodes`, and `graph.inspect` refuses that graph with the same error. To recover without a cursor on the ring: subscribe, resync, then discard stream events at or before the resync cursor.
+The answer is `{"cursor", "host_incarnation"[, "replayed"]}`. Then the kernel sends lines of `{"event": {"cursor", "kind", "cause", "host_incarnation", "graph"?, "detail"?, "readback", "registry_generation", "job"}}`. The last three are null when they do not apply.
 
-**`graph.inspect {graph}`** is the readback: `{graph, session, revision, fence, registry_generation, nodes}`, plus `persistence` (§8.1.1) and, since 3.7, `history` (§6.1) where the owner supplies them; it takes exactly `graph` (`invalid_input` otherwise) and refuses `graph_unknown` for a graph that is not open.
+| kind | `detail` or meaning |
+|---|---|
+| `receipt` | the receipt (§18), with `graph`, `operation` and `fence` (`whole_graph`, `node_scoped` or `current`) |
+| `result.settled` | a command's outcome (below) |
+| `ingest.settled`, `ingest.source` | §18, §19 |
+| `registry.reloaded` | a loaded module's hot reload, accepted or refused |
+| `program.restarted` | a program's restart. For this kind and the one above, `registry_generation` is the one serving afterwards, and the app guide §11 has `detail` |
+| `graph.opened`, `graph.closed`, `graph.replaced` | a graph's lifecycle |
+| `graph.bootstrapping` | §22 |
+| `persistence.changed` | a save (§8.1.1) |
+| `registry.changed`, `availability.changed`, `actor.reset` | the registry changed, the owner is closing, or the owner was reset |
+| `job.changed` | derived work ([below](#34-deferred)) |
+| `call.started`, `call.progress`, `call.ended` | §28.1; their members are on the event itself, not in `detail` |
+| `lag` | the stream fell behind and closes. Every filter lets it pass |
+| `closed` | the owner was retired (§3) |
 
-**Class assertions.**
-1. Subscribe, read `c0`; commit three times elsewhere; close. `{after: c0, kinds: ["receipt"]}` replays exactly 3, equal as parsed JSON to the lines the first stream saw, in order, with `cursor ≥` the third receipt's; a fourth commit arrives live.
-2. `{after: <r2's cursor>}` replays exactly r3; `{after: newest}` replays nothing and still delivers the next live event.
-3. `{after: newest + 1_000_000}` refuses `lag` with `after/oldest/newest`, and the same connection then accepts `events.subscribe {}`.
-4. `ring` in discovery equals the bound the kernel was composed with, `per: graph`. Eviction and lane isolation are `cardo-runtime` unit tests at a small bound.
-5. A reader that stops reading past `subscription_capacity` ends with `lag` carrying `after`, and `events.subscribe {after}` resumes with no missing receipt.
-6. A successful write's `result.settled` carries `value`; a successful `ingest.status` on the same graph settles with no `value`.
+`authored.committed` and `currentness.changed` are reserved, and nothing sends them today. A change that carries a graph's state has it in `readback`, in the shape of §32. Every later request line refuses `connection_subscribed`, in order, except `owner.list`, which is answered. Event lines and refusals never interleave within a line.
 
-Break: `--mode replay` answers every subscribe carrying `after` with a plausible `lag` (checks 1, 2, 5 red). `--mode read_settlement_value` gives every successful settlement without a `value` a `value` of null (check 6 red).
+**Resuming.** With `after`, the kernel looks at the kernel lane and either the lanes of the `graphs` named (the retired floor stands in for a graph with no lane) or, without `graphs`, every lane and the retired floor.
+
+- Every resume looks at the kernel lane. So when that lane drops a line, older cursors lag even for a graph that was quiet.
+- **On the ring:** `after` is not above the newest cursor and not below any of those floors. The answer is `{cursor: <newest>, replayed: <n>}`. Then come the kept lines after `after`, in cursor order and filtered, and then live events with no gap. If `after` is the newest cursor, nothing is replayed.
+- **Off the ring:** the subscribe refuses `lag` with `details: {after, oldest, newest}`. `oldest` is the oldest line still kept above the highest of those floors. The connection stays open and may subscribe again.
+- **After a close:** a cursor from before the newest close refuses `lag`, unless the request names only graphs whose lanes are older than that close.
+- **Without `after`:** live events only.
+- **Overflow of a live subscriber:** the stream sends what is queued, then `{"event": {"kind": "lag", "after": <cursor>}}`, and closes. Subscribing with that `after` loses nothing if the gap is still on the ring. Every owner event counts against the queue, whatever the filters.
+- **To recover without a cursor on the ring:** subscribe, call `resync` on another connection, then discard stream events at or before the resync cursor.
+
+**Settlements.** `result.settled` says how a command ended. Its `detail` is `{"Command": {<outcome>: …}}`, and its `graph` is the one the command addressed, omitted when it named none.
+
+- A successful read has no value. It is `{"Command": {"Read": {"fence": {…}}}}` for a fenced read and `{"Command": {"Succeeded": {}}}` for an unfenced one. A read is a command whose `effect` discovery says is `read`, built-ins included. The owner decides this when it admits the command. A replay of a finished keyed read settles the same way.
+- A write keeps its `value`, and so does a command whose operation discovery does not list. A refused, cancelled, uncertain or unavailable command keeps its whole `failure`.
+- The fence and value inside a settlement use the owner's own names, such as `document_id` and `whole_document`. Do not send that fence back.
+- The caller's own reply still carries the result, and the settlement is recorded before that reply. A read's result cannot be recovered from the stream, so a client that lost the reply repeats the read.
+
+**`resync`** takes no arguments (`invalid_argument`) and answers `{cursor, host_incarnation, graphs, jobs}` from one owner snapshot. `graphs` is keyed by name, and each entry is what `graph.inspect` answers. An unavailable graph has its identity, its revision and `error: {code, message, details}` in place of `nodes`. `jobs` is in [§34](#34-deferred), and is `[]` on a kernel without derived work.
+
+**`graph.inspect {graph}`** answers `{graph, session, revision, fence, registry_generation, nodes}`, with `persistence` (§8.1.1), `history` (§6.1) and `bootstrapping` (§22) where the graph has them. It takes exactly `graph` (`invalid_input`), and refuses `graph_unknown` for a graph that is not open.
 
 ## 12. The restart is visible (class `restart`)
 
-- The owner mints `host_incarnation` once, at `RuntimeOwner::start`: wall-clock microseconds since the Unix epoch, below 2^53 so a client reading numbers as doubles holds it exactly. It is not persisted or configured.
-- `resync` and the `events.subscribe` reply carry it.
-- `events.subscribe` accepts `incarnation` (non-negative integer) beside `after`; `incarnation` without `after` refuses `invalid_argument`. When it differs from the current one, the subscribe refuses `{"code": "lag", "details": {"after", "incarnation", "current_incarnation"}}` whatever the ring holds, and the connection stays open and unsubscribed. The wire compares it before resuming.
-- A write from before a restart is refused `stale_session` by the new session.
+- An owner makes a `host_incarnation` once, when it starts: microseconds since the Unix epoch, below 2^53 so that a client reading numbers as doubles holds it exactly. It is not saved or configured.
+- `resync` and the answer to `events.subscribe` carry it, and so does every event.
+- `events.subscribe` accepts `incarnation`, a non-negative integer, beside `after`. Without `after` it refuses `invalid_argument`. If it is not the current one, the subscribe refuses `lag` with `details: {after, incarnation, current_incarnation}`, whatever the ring holds. The connection stays open and may subscribe again.
+- Send `incarnation` with every resume. After a restart, a new process can reach an old cursor, and `after` alone cannot tell them apart.
+- A write from before a restart refuses `stale_session` once the graph is open again.
 
-**Class assertions.** The class starts its own host from `target/debug/<host_binary>` on a private socket with `--protocol 3`.
-1. After a commit, `resync` carries an integer `host_incarnation`, and `{after: <cursor>, incarnation: <it>}` resumes with the same `host_incarnation`.
-2. After a stop and start on the same socket and state, the new process commits until its cursor reaches the old cursor `c`, and repeats check 1 with a different incarnation.
-3. `{after: c, incarnation: <old>}` refuses `lag` with exactly `{after, incarnation, current_incarnation}`; on the same connection `{after: c, incarnation: <new>}` resumes.
-4. `{incarnation}` without `after` refuses `invalid_argument`.
+**Checks.** The class numbers its assertions. It starts its own host.
 
-Break: `--mode restart` strips `incarnation` from every subscribe (check 3 red). The break sits in front of the class's own host and dials it per connection, so it spans the restart.
+1. After a commit, `resync` carries an integer `host_incarnation`, and a resume with it and the cursor succeeds and answers the same one.
+2. After a restart on the same socket and state, the new process commits until it reaches the old cursor, and check 1 holds with another incarnation.
+3. The old cursor with the old incarnation refuses `lag` with those details. On the same connection, the cursor with the new incarnation resumes.
+4. `incarnation` without `after` refuses `invalid_argument`.
 
 ## 13. Ledger sources replay past the ring (class `durable`)
 
-A product that keeps its events in a durable ledger (S1 `LedgerSource`, `cardo-subscriptions-v1.md`) serves it as a ledger source, and a client resumes from that ledger instead of resyncing.
+A kernel that keeps its events in a durable ledger can serve it as a source. A client then resumes from the ledger, not the ring, even after a kernel restart.
 
-- **Sources.** An `events.subscribe` connection follows one source. `kernel` is the owner's own stream (§11), durability `ring`. A product registers ledger sources at composition, each an S1 `LedgerSource` under a nonblank unique name (`kernel` is reserved), with a filter schema and a retention description, in one `LedgerSources` value it hands to the adapter (which declares it) and to the wire (which serves it). The set is fixed for the process; `registry.*` never changes it. A graph is never a ledger source.
-- **Discovery.** Optional `sources`, sorted by `name`, one entry per source including `kernel`: `{name, durability: ring | ledger, retention, filter?}`. A `ring` source's `retention` is its ring bound and equals `ring`; a `ledger` source's is `{description}`. `filter` is the source's filter schema (`{"kind": "json"}` when none); `kernel` has none. `errors` has `source_unknown` and `source_unavailable`.
-- **The cursor** of a ledger source is the ledger's own `{incarnation (string), seq (integer)}`, independent of `host_incarnation`, so it survives a kernel restart.
-- **`events.subscribe {source, filter?, after?, incarnation?}`** for a ledger source: `after` and `incarnation` come together (either alone refuses `invalid_argument`); `graphs`, `kinds`, and `filter` on `kernel`, refuse `invalid_argument`; a filter the source rejects refuses `invalid_argument` with `details: {rule: "filter"}`; these spend the connection. An unknown name refuses `source_unknown`; a source that cannot answer refuses `source_unavailable`; these leave the connection open and unsubscribed. Admission with `after` reads one batch `b`: another incarnation refuses `lag` with `{source, after, incarnation, current_incarnation}`; `after < b.floor` refuses `lag` with `{source, after, floor}`; a cursor past the head (read at or after `b`'s snapshot, within the same incarnation, restarting admission at most three times) refuses `lag` with `{source, after, head}`. Otherwise the reply is `{source, incarnation, cursor: after, floor, host_incarnation}`. Without `after`, the stream starts after the head and the reply's `cursor` is it.
-- **Lines** are `{"event": {"kind": "ledger.row", "source", "incarnation", "cursor", "row": {kind, identity, payload}}}` in seq order, and once, at the first read that returns no rows, `{"event": {"kind": "caught_up", "source", "incarnation", "cursor"}}`. The connection pumps `read_after` from its cursor and moves it to `max(cursor, scanned_through)`; a batch with rows is followed by another read at once, an empty one by a wait for the source's wake or 250 ms. Replay and live are one loop, so nothing is lost or repeated at a seam, and a slow client slows only its own pump. A stream ends with one `lag` line and a close when its cursor stops being valid: `{kind: lag, source, after, incarnation, current_incarnation}` after a replacement, `{kind: lag, source, after, floor}` when retention passed it. `source_unavailable` reads retry with backoff from 250 ms to 5 s.
-- The `kernel` source keeps §11's refusal for an off-ring cursor, as does an owner with no `sources` key.
+- **Sources.** One `events.subscribe` connection follows one source. `kernel` is the owner's own stream (§11), and is the default. A ledger source is a `LedgerSource` ([`cardo-subscriptions-v1.md`](cardo-subscriptions-v1.md)) with a unique, nonblank name other than `kernel`, a filter schema and a description of its retention. A Rust host registers its own in one `LedgerSources` value, which it gives to the adapter, which declares it, and to the wire, which serves it. A module's ledgers are added when it loads and removed when it unloads. `registry.*` never changes the set. A graph is not a ledger source.
+- **Discovery.** `sources` has one entry per source, `kernel` included, sorted by name: `{name, durability: ring | ledger, retention, filter?}`. The `ring` source's `retention` equals `ring`. A ledger source's is `{description}`, and its `filter` is the filter's schema. `kernel` has none.
+- **The cursor** is the ledger's own `{incarnation (string), seq (integer)}`. It has nothing to do with `host_incarnation`.
 
-**Class assertions.** The class serves its own host, `cardo-proof serve --socket S --ledger L --protocol 3`, whose ledger source is `proof`, written from another process by `cardo-proof ledger --ledger L append | delete | prune`; N/A where the suite serves no ledger (cardo-ui).
-1. `sources` has `kernel` (`ring`, retention equal to `ring`) and `proof` (`ledger`, a string `retention.description`, an object `filter`).
-2. From c0 taken without `after`, after `ring.events + 64` appends and one interior delete, `{source, after: c0, incarnation}` streams every surviving row once, in order, then `caught_up`, and a new row arrives live.
-3. A resume after the i-th row replays exactly the rows after it.
-4. After a host restart, the c0 resume replays the same rows.
-5. Another incarnation, an `after` past the head, and (after `prune`) an `after` below the floor each refuse `lag` with exactly their details, and each connection subscribes again; `after` without `incarnation` and `graphs` on a ledger source refuse `invalid_argument`; an unknown source refuses `source_unknown`.
-6. `{source: "kernel", after: newest + 1_000_000}` refuses `lag` with §11's details.
+**`events.subscribe {source, filter?, after?, incarnation?}`** follows a ledger source.
 
-Rust tests (`crates/cardo-proof/tests/ledger_wire.rs`) cover a hub-announced append, a mid-stream replacement and a prune ahead of a stalled reader. Break: `--mode durable` answers every ledger subscribe with `after` with a plausible `lag` (check 2 red).
+- `after` and `incarnation` go together.
+- These refuse `invalid_argument` and use up the connection's first request: either of those two alone; `graphs` or `kinds`; `filter` on `kernel`; and a filter the source rejects, with `details.rule: "filter"`.
+- An unknown name refuses `source_unknown`, and a source that cannot answer refuses `source_unavailable`. The connection stays open and may subscribe again.
+- With `after`, these refuse `lag`, and the connection may subscribe again:
+
+  | the cursor | `details` |
+  |---|---|
+  | is from another incarnation | `{source, after, incarnation, current_incarnation}` |
+  | is below the ledger's floor | `{source, after, floor}` |
+  | is past the head | `{source, after, head}` |
+
+- If the ledger is replaced while the kernel is checking the cursor, it starts again. After three attempts it refuses `source_unavailable`.
+- Otherwise the answer is `{source, incarnation, cursor: after, floor, host_incarnation}`. Without `after`, the stream starts after the head, and `cursor` is the head.
+
+**The stream.**
+
+- A row is `{"event": {"kind": "ledger.row", "source", "incarnation", "cursor", "row": {kind, identity, payload}}}`. Rows come in `seq` order.
+- At the first read that finds no rows, the stream sends one `{"event": {"kind": "caught_up", "source", "incarnation", "cursor"}}`. That cursor also covers rows the filter left out.
+- Replay and live rows come from one loop, so no row is lost or repeated between them. After an empty read the kernel waits for the source to wake it, or 250 ms. A slow client slows only its own stream.
+- When the cursor stops being valid, the stream sends one `lag` line and closes: `{kind: lag, source, after, incarnation, current_incarnation}` after the ledger was replaced, or `{kind: lag, source, after, floor}` when retention passed the cursor.
+- If the source becomes unavailable mid-stream, the kernel retries, waiting from 250 ms up to 5 s between tries, and sends nothing.
+- Following a ledger this way does not protect its rows from pruning. A consumer that must see every row registers a must-see subscription ([`cardo-subscriptions-v1.md`](cardo-subscriptions-v1.md)).
+
+The class serves its own host, `cardo-proof serve --ledger PATH`, whose source `proof` another process writes with `cardo-proof ledger --ledger PATH`. It is N/A where the suite can serve no ledger.
 
 ## 14. Generic node operations (class `node_verbs`)
 
-Five built-in writes under provider `cardo`, `fences_on: graph`, `effect: write`, each taking a whole-graph or node-scoped fence in `args.target`, staging core edits on the candidate and committing through the owning provider's rules like any edit, so a provider that refuses, refuses (`core_adapter/node_verbs.rs`, `node_verbs::edits`):
+These five built-ins write nodes of any type that allows it, so a kernel needs no operation of its own for simple edits. Each takes a whole-graph or node-scoped fence (§5). Each edit goes through the owning provider's rules, so what a rule refuses is refused here too.
 
-| op | args (closed) | semantics | refusals beyond the kernel's |
+| op | args (closed) | what it does | refusals of its own |
 |---|---|---|---|
-| `node.set` | `{graph, id, type, payload, domain?, links?}` | create the node, or replace its payload and domain layers whole; `links` is `{hierarchy: {parent, order}}`; on create the node is a root in every hierarchy `links` omits, on replace an omitted hierarchy keeps its link; an omitted `domain` keeps the current layer (`{}` on create) | `edit_refused`, `node_type_mismatch` |
-| `node.patch` | `{graph, id, set?: {path: value}, unset?: [path]}` | set and remove dotted payload paths; at least one of `set`/`unset` | `edit_refused`, `node_missing` |
-| `node.link` | `{graph, id, hierarchy, parent, order?}` | put the node under `parent` | `edit_refused`, `node_missing`, `parent_missing`, `parent_not_allowed`, `parent_type`, `order_missing`, `order_on_unordered`, `hierarchy_cycle` |
-| `node.unlink` | `{graph, id, hierarchy}` | make it a root | `edit_refused`, `node_missing`, `root_not_allowed` |
-| `node.remove` | `{graph, id}` | delete; children follow the hierarchy's `on_delete` | `edit_refused`, `node_missing`, `delete_has_child` |
+| `node.set` | `{graph, id, type, payload, domain?, links?}` | creates the node, or replaces its payload and domain attributes whole. `links` is `{hierarchy: {parent, order?}}` | `edit_refused`, `node_type_mismatch`, and those of `node.link` for its `links` |
+| `node.patch` | `{graph, id, set?: {path: value}, unset?: [path]}` | sets, then removes, dotted payload paths. At least one of the two is required | `edit_refused`, `node_missing` |
+| `node.link` | `{graph, id, hierarchy, parent, order?}` | puts the node under `parent`. Leaving out `order` drops the old one | `edit_refused`, `node_missing`, `parent_missing`, `parent_not_allowed`, `parent_type`, `order_missing`, `order_on_unordered`, `hierarchy_cycle` |
+| `node.unlink` | `{graph, id, hierarchy}` | makes the node a root | `edit_refused`, `node_missing`, `root_not_allowed` |
+| `node.remove` | `{graph, id}` | deletes the node. Children follow the hierarchy's `on_delete`, and a cascade deletes children of any type | `edit_refused`, `node_missing`, `delete_has_child`, `delete_refused` (a reference that refuses the delete) |
 
-- They act on a type declared `edits: generic`. Any other type refuses `edit_refused` with `details: {type, edits: "domain_only"}` before staging, so nothing changes; a type the registry does not know refuses `unknown_declaration`.
-- `node.set` on a keyed type goes through the upsert key checks; `node.patch` of a key field, and a `node.set` changing an existing node's key, refuse `natural_key_mismatch`.
-- Observation and `cardo.*` types are `domain_only` regardless; `registry.enable` refuses `edits: generic` on them (`activation_refused`, rule `generic_edits_reserved`).
-- A receipt is issued as for any commit, with the operation's name as `operation`; query diffs follow.
-- The reference domain declares `metric` and `ledger` generic and `signal` and `memo` `domain_only`; `ui` declares `leaf` and `mount` generic.
+- In `node.set`, a hierarchy that `links` omits makes a new node a root there and leaves an existing node's link alone. An omitted `domain` keeps the current attributes, and is `{}` for a new node.
+- They act only on a type declared `edits: generic`. Any other type refuses `edit_refused` with `details: {type, edits: "domain_only"}` before anything is staged. An undeclared type refuses `unknown_declaration`.
+- A `node.patch` of a key field, or a `node.set` that changes an existing node's key, refuses `natural_key_mismatch`. Creating a node of a keyed type checks its key as any write does (§5).
+- An observation type cannot be `generic`: `registry.enable` refuses it (`activation_refused`, rule `generic_edits_reserved`). A provider cannot declare a `cardo.*` type at all (§5).
+- A commit gives a receipt as any other does, with the operation's name as `operation`, and query diffs follow. An identical `node.set` changes no node but still commits a revision.
+- On the reference hosts, `metric`, `ledger`, `leaf` and `mount` are generic, and `signal` and `memo` are `domain_only`.
 
-**Class assertions.** 1. `node.set` creates a `metric` (receipt `created`) and replaces it (`touched`). 2. `node.patch` `set` and `unset` change only those paths; a missing node refuses `node_missing` and changes nothing. 3. `node.link`/`node.unlink` on the `wiresuite` probe's hierarchies; an ordered hierarchy refuses `order_missing` without an order; unlinking a `root: false` type refuses `root_not_allowed` (N/A where the host declares hierarchies of its own, since the probe's `root: false` type would need a parent in each; cardo-ui proves it on its own tree). 4. `node.remove` deletes; `on_delete: refuse` with a child refuses `delete_has_child`; `cascade` deletes children in one receipt. 5. Every node operation on a `domain_only` type refuses `edit_refused` with `details.type` and changes nothing. 6. A stale node read on `node.patch` refuses `stale_read`; a stale whole-graph fence refuses `stale_revision`. 7. Provider rules still apply: on cardo-ui an island leaf without `binding.pane` refuses `edit_rejected` (`pane_law/island_binding`), a leaf patched to `resource` refuses `pane_law/resource_binding`, removing one of a container's two leaves refuses `pane_law/container_arity`. 8. `registry.enable` refuses an observation type with `edits: generic`. N/A where discovery declares no generic type, the probe aside. Break: `--mode node_verbs` answers `edit_refused` as success (check 5 red).
+The class is N/A where discovery declares no generic type.
 
 ## 15. One refusal shape (class `refusal_detail`)
 
-A refusal whose cause has violations carries `details: {"violations": [{path, rule, message, fix}]}`:
+Every refusal carries `details: {"violations": [{path, rule, message, fix}, …]}`, with at least one violation. `details` may hold other members beside it, which the section that owns the code describes. A refusal with no violations of its own gets one, with `path: ""` and the refusal's code as its `rule`.
 
-- `path` is a dotted path to the offending value relative to the request's `args` (`edits[1].value.n`, `target.fence.revision`, `payload.title`, `graph`, `owner`), or `""` for the whole request.
-- `rule` is the rule name (`schema/type`, `schema/required`, `schema/enum`, `natural_key_conflict`, `hierarchy_cycle`, `pane_law/one_main`, …).
-- `message` is the sentence for that one violation. A provider never puts structured data in it (design §8). The wire checks this on protocol 3 replies as they leave the owner (`cardo-runtime` `wire3/names.rs`, logged as `provider_contract_violation`). A refusal that leaves through cardo-agent's host (`cardo-agent-v1.md`) is not checked there.
-- `fix` is a required string: one sentence that says what to send instead (design §6.2). Every violation cardo raises has one, built from what core knows: `stale_revision` names the current revision (`present revision 12 from a fresh read of the graph`), `stale_session` the current session, a schema rule the expected kind or values, `natural_key_conflict` the existing node's id and key, `owner_required`/`owner_unknown` an owner to name. A violation a provider raises with no fix is answered `fix: ""`, and the kernel logs `provider_contract_violation` (component `wire`). A provider gives one with `Refusal::invalid_fix(rule, path, message, fix)` or `Violation::with_fix(Value::String(fix))`. A provider may not carry structured data in `message` (design §6.2): a refusal or violation message that is a JSON object or array is served as written and logged `provider_contract_violation` with reason `a provider put structured data in message`; a product's own codes belong in discovery's `errors`.
+- **`code`** says what kind of refusal it is. Branch on it. Discovery's `errors` lists the declared ones.
+- **`message`** is a sentence. For `input_schema`, `output_schema`, `target_required` and `stale_revision` the kernel writes its own in place of the raiser's.
+- **`path`** is a dotted path to the offending value, relative to the request's `args`: `edits[1].value.n`, `target.fence.revision`, `payload.title`, `graph`, `owner`. It is `""` for the whole request. Some refusals point elsewhere:
+  - `natural_key_conflict`, and schema refusals from `node.*` and upserts, start with the node's id. So do rules that supply a node id.
+  - `output_schema` starts with `output.`, and the input of an unfenced operation with `input.`
+  - A node-payload path is rewritten to the edit that wrote the node (`edits[1].payload.title`) when that edit has the node's `id`. A violation in a domain attribute is placed under `payload` too, which is a known imprecision.
+- **`rule`** is the rule's name: `schema/type`, `schema/required`, `schema/enum`, `natural_key_conflict`, `hierarchy_cycle`, `pane_law/one_main`. An unfenced operation's input refuses `invalid_input` with the bare schema rule, such as `type`, where a graph operation refuses `input_schema` with `schema/type`.
+- **`message`** in a violation is the sentence for that one violation.
+- **`fix`** is one sentence that says what to send instead. It is always there and never empty. `stale_revision` names the current revision (`present revision 12 from a fresh read of the graph`), `stale_session` the current session, a schema rule the expected kind or values, `natural_key_conflict` the existing node's id and key, and `owner_required` and `owner_unknown` an owner to name.
 
-A refusal keeps `code` and `message`; a refusal with no violations keeps whatever `details` it has (`{}` for `malformed_request` and `connection_subscribed`; §11's `lag` details). `activation_refused` carries one violation per rejected declaration with `path` into the declarations (`node_types[i]…`, a hint names its key, `hints.title_field`). `edit_rejected` from a provider's rules carries `{path: "", rule: <the provider's rule>, message}` unless the provider supplies paths (`ui` supplies the offending node id for the pane law). Node-payload paths are re-rooted to the edit that wrote the node (`edits[1].payload.title`); a domain-attribute violation re-roots under `payload`, a known imprecision.
+**For a provider's author**
 
-**Class assertions.** 1. A schema violation in the write op's edit refuses `schema_refused` with `violations[0].path` naming the edit and field, `rule` starting `schema/` and a fix naming the expected kind. 2. Two violations in one batch are both listed in edit order (edit-kind schema violations refuse `input_schema` at `edits[i].<field>`). 3. `stale_revision` carries `{path: "target.fence.revision", rule: "stale_revision"}` and a fix containing the current revision. 4. `natural_key_conflict`'s fix contains the existing node id. 5. `activation_refused` on a bad hint carries the hint's path. 6. On cardo-ui a pane-law refusal carries `path` = the node id and `rule` = `pane_law/<name>`. 7. Every violation's `fix` is a string, non-empty for cardo's rules. 8. Refusals with nothing to say carry `details: {}`, and `envelope` and `fence` re-run green after this class. Client-write class; N/A where discovery's `errors` lacks `schema_refused` or `edit_refused`. Break: `--mode refusal_detail` blanks every `details` (checks 1–6 red).
+- Give each violation a fix, with `Refusal::invalid_fix(rule, path, message, fix)` or `Violation::with_fix(Value::String(fix))`. Without one the kernel sends a general sentence and logs `provider_contract_violation` (component `wire`).
+- Never put structured data in a message. A message that is a JSON object or array is served as written, and logged `provider_contract_violation` with the reason `a provider put structured data in message`. Put your own codes in discovery's `errors`. Refusals that leave through the agent host ([`cardo-agent-v1.md`](cardo-agent-v1.md)) are not checked for this.
+- `edit_rejected` from a provider's rules has one violation with an empty path and the code as its rule, unless the provider supplies violations of its own.
+- `activation_refused` has a violation for each broken rule, with paths into the declarations: `node_types[i]…`, and for a hint its member, `hints.title_field`.
 
-**A panicked handler.** A panic in a Rust handler, or in an owner's rules while they apply or validate a call's candidate (including the re-run when commit rebases a node-scoped stage), refuses that call `handler_panicked`, and the kernel keeps serving (`crates/cardo-runtime/src/guard.rs`). Its details carry `panic: {payload, location}`, where `location` is `file:line:column` or null, and `effect`. A declared-write handler panic or output-schema failure is always `unknown`, including when no tracked mutation occurred: its key remains uncertain and a repeat answers `idempotency_uncertain` without invoking again. Unfenced handler panics also remain `unknown`. Other candidate-rule panics retain managed-effect accounting: `none` releases the key only when no effect may have landed. An ordinary returned refusal without tracked effects still releases its key. A panic in commit code after the rules passed ends the process. A restarted process exposes the new incarnation described in §12. Undo and redo restore history and run no product rules, so a product rules panic cannot reach them.
+Violations in one batch of edits are all listed, in edit order. The class is a client-write class, and is N/A where `errors` lacks `schema_refused` or `edit_refused`. The class `refusal_shape` checks the shape of every refusal that the whole run saw, on every target.
+
+**A panicked handler.** A panic in a Rust handler refuses that call `handler_panicked`, and the kernel keeps serving. So does a panic in an owner's rules while they apply or check a call's candidate, including when a commit repeats them for a rebased write.
+
+- `details` carries `panic: {payload, location}`, where `location` is `file:line:column` or null, and `effect`, which is `none` or `unknown`.
+- A declared write that panics in its handler, or whose output fails its schema, is always `unknown`, even when nothing was seen to change. If it was keyed (§16), its key stays uncertain, and a repeat refuses `idempotency_uncertain` without running it again. An unfenced handler that panics is `unknown` too.
+- Any other panic in the rules is `none`, and releases the key, only when no effect can have landed. An ordinary refusal with no tracked effect also releases its key.
+- A panic in commit code, after the rules passed, ends the process. So does one in an ingest provider or in the rules during an ingest commit. The restarted process shows a new incarnation (§12).
+- Undo and redo restore history and run no rules of the product, so a panic in them cannot happen there.
 
 ## 16. Idempotent operations (class `idempotency`)
 
-- **Declaration.** An operation declaration may carry `idempotency: {field, horizon_s?}`: `field` a top-level string field of its input, `horizon_s` ≥ 1, default 3600. `registry.enable`/`reload` refuse `activation_refused` with rule `idempotency_field` when `field` is not such a field, and `idempotency_kind` for an `ingest` operation. The field stays in the arguments.
-- **Discovery.** Every operation entry carries `idempotency`: `null` or `{field, horizon_s}`; built-ins are `null`. `errors` lists `idempotency_in_flight` and `idempotency_uncertain`.
-- **Dedupe.** A command whose arguments carry `field` as a string is claimed under `(operation, key)` before dispatch, ahead of every fence, session and schema check. No row, or a released one: dispatched, now in flight. In flight: refused `idempotency_in_flight {operation, key}`. Done: answered with the stored result verbatim, with no `receipt` key and nothing dispatched. Uncertain: refused `idempotency_uncertain {operation, key}`. A succeeded command makes the row done; refused and unavailable release it only when no effect may have landed; uncertain or a refusal carrying `effect: unknown` makes it uncertain.
-- **Where the table lives.** In the managed store (`cardo-store-v1.md` §3), shared by owner and unfenced calls. A kernel declaring idempotency gets a database automatically. Claims commit before dispatch and successful outcomes persist before answering. Finished calls replay after restart; unfinished calls become uncertain and repeat as `idempotency_uncertain`, never dispatching again. Done rows expire `horizon_s` after settlement; in-flight and uncertain rows are never pruned. Refusals release a claim only when no effect landed. A graph handler or rules panic after a managed write attempt has `effect: unknown` and retains its uncertain claim. Store and graph commits remain separate transactions. Protocol 2 embedders that supply no managed key table retain their incarnation-local keys.
+An operation can let a client name a request, so that sending it twice runs it once.
 
-**Class assertions.** On cardo-proof the operation is `nvext.stamp {target, id, request_id, tally?, marker?, hold_ms?}`. 1. Discovery reports `{field: "request_id", horizon_s: 3600}` for it and `null` for every built-in. 2. A held call cut off by a `registry.reload` of `nvext` refuses `registry_generation_moved` and changes nothing. 3. The same request lands once. 4. A resend under the same key with a refreshed fence lands nothing more and answers step 3's result with no receipt; so does the original request. 5. While a held call is live under a fresh key, the same request elsewhere refuses `idempotency_in_flight {operation, key}`. 6. With `horizon_s: 1`, a resend more than a second later lands again. N/A where no operation declares `idempotency`. Break: `--mode idempotency` strips each operation's declared field from later requests (red on "the call landed once").
+- **Declaration.** `idempotency: {field, horizon_s?}`. `field` is a top-level string field of the operation's input. `horizon_s` is at least 1, and 3600 by default. The field stays in the arguments. `registry.enable` and `registry.reload` refuse `activation_refused`, with rule `idempotency_field` when `field` is not such a field and `idempotency_kind` on an `ingest` operation.
+- **Discovery.** Each operation has `idempotency`, which is `null` or `{field, horizon_s}`. Built-ins are `null`.
+- **What happens to a key.** A call that has the field as a string claims `(operation, key)` before it is dispatched. A call without the field runs as if the operation were not keyed.
 
-**Product profiles (`cardo.wire-shared-profiles-v1`).** The assertions above are the reference case (`CardoProfile.keyed_cases`, `ReferenceStamp`). A product target supplies one keyed case per declared keyed operation (`Profile.keyed_cases`), read through its declared key field. Cutoff codes and key eligibility are observed, never stipulated; replays equal the complete first result with no receipt. A product horizon is never mutated: retention is its declaration plus a retained replay, and the expiry mechanics are a separately attributed neutral row. A missing case or hook is red, never N/A.
+  | the key is | the call |
+  |---|---|
+  | new, or released | runs |
+  | in flight | refuses `idempotency_in_flight`, with `details: {operation, key}` |
+  | done | answers the stored result verbatim, with no `receipt`, and runs nothing |
+  | uncertain | refuses `idempotency_uncertain`, with `details: {operation, key}` |
 
-The additional class `durable-idempotency` (`conformance/store_suite.py`) starts
-`cardo-proof store-fixture`, performs an unfenced keyed write, stops and starts
-the process on the same root, and checks the repeat answers the stored result
-while its durable effect count stays one. `forget_call_rows`, available only in
-the reference redproof build through `CARDO_STORE_BREAK`, deletes wire-call
-rows at open. The same replay assertion then fails because the handler runs
-again; `just conformance` requires both the green run and this red proof.
+- **The arguments are not compared.** The same key with other arguments answers the first result.
+- **Order.** The claim comes before the fence's session and revision and a graph operation's input schema are checked, so a resend under a new fence still answers the first result. A malformed fence, and an unfenced operation's input schema, are refused before the claim.
+- **How it ends.** A success makes the key done. A refusal or an unavailable worker releases it only when no effect can have landed. An uncertain end, or a refusal with `effect: unknown`, makes it uncertain. The kernel cannot see an effect outside its own store and graphs. A handler that had one before it refused must say `effect: unknown` in the refusal's `details`, or the key is released and a repeat runs again.
+- **Where keys are kept.** In the managed store ([`cardo-store-v1.md`](cardo-store-v1.md) §3), shared by graph and unfenced calls. A `cardo-app` kernel that declares a keyed operation gets that database by itself. A claim is stored before dispatch, and a success before it is answered. After a restart a finished call still replays, and an unfinished one is uncertain and never runs again by itself. A host that supplies no managed key table keeps keys in memory, for one incarnation.
+- **How long.** Done keys expire `horizon_s` after they settle. In-flight and uncertain ones are never pruned, and there is no wire operation to clear one.
+- **Not one transaction.** The store and the graph commit separately. A handler or rules panic after an attempted write to the managed store is `effect: unknown`, and its key stays uncertain.
+
+The reference case is `cardo-proof`'s `nvext.stamp`, keyed by `request_id`. A held call that a `registry.reload` cuts off refuses `registry_generation_moved` and changes nothing. The class is N/A where no operation declares `idempotency`.
+
+**A product's own profile** supplies one keyed case per keyed operation it declares (`Profile.keyed_cases`), read through the declared field. The suite observes when a call cuts off and which keys are eligible, and does not assume either. A replay must equal the whole first result, with no receipt. The suite never changes a product's horizon: it checks the declaration and one kept replay, and grades expiry on the reference host as a separate row. A missing case is red, never N/A.
+
+**`durable-idempotency`** is a further class, in `conformance/store_suite.py`. It makes an unfenced keyed write on `cardo-proof store-fixture`, restarts the process on the same root, and requires the repeat to answer the stored result with the effect still counted once. Its break, `forget_call_rows`, deletes the stored calls at open. It exists only in the red-proof build, through `CARDO_STORE_BREAK`.
 
 ## 17. Subscriptions in discovery and `subscriptions.status` (class `subscriptions`)
 
-An owner has these only when the product composes a `cardo_store::subscribe::SubscriptionRegistry` with `CoreAdapter::subscriptions(registry)`; `cardo-subscriptions-v1.md` §7 owns the semantics.
+These show the kernel's own durable consumers of its ledgers. An owner has them only with a `SubscriptionRegistry`: `CoreAdapter::subscriptions(registry)`, or a `cardo-app` kernel that has a managed store at start. [`cardo-subscriptions-v1.md`](cardo-subscriptions-v1.md) §7 owns the meaning.
 
-- **Discovery** `subscriptions`: one `{consumer, class: "cursored", source, filter, must_see, mode: db | external}` per running cursored subscription, sorted by source then consumer, then one `{class: "live", count}` with the number of live subscribers (every kernel `events.subscribe` and `query.subscribe`).
-- **`subscriptions.status {consumer?}`**, `fences_on: none`, `effect: read`, answers `{subscriptions: [entry], fences: {source: fence}}`. Every entry carries `consumer, class, source, filter, must_see, mode, state, cursor, head, floor, behind, catch_up_target, last_batch_at, last_error, retries, resets, uncertain, holds_fence, failure, updated_at`. A running entry's `state` is `catching_up | running | waiting | backoff | failed | stopped`; a dormant entry (a C3 row of a watched source with no running subscription) has `state: dormant`, `mode: null` and the row's cursor and `updated_at`. A fence is `{incarnation, seq, holder, holder_state: running | dormant, as_of}`. Times are UTC `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+- **Discovery's `subscriptions`** has one `{consumer, class: "cursored", source, filter, must_see, mode: db | external}` per running cursored subscription, sorted by source and then consumer. Then comes one `{class: "live", count}`, the number of live subscribers of the owner (`events.subscribe` on `kernel` and `query.subscribe`).
+- **`subscriptions.status {consumer?}`** is an unfenced read. It answers `{subscriptions: [entry], fences: {source: fence}}`.
+  - Every entry has `consumer, class, source, filter, must_see, mode, state, cursor, head, floor, behind, catch_up_target, last_batch_at, last_error, retries, resets, uncertain, holds_fence, failure, updated_at`.
+  - The `state` of a running entry is `catching_up`, `running`, `waiting`, `backoff`, `failed` or `stopped`.
+  - A dormant entry is a stored cursor on a watched source that no running subscription owns. It has `state: dormant`, `mode: null`, and the stored cursor and `updated_at`.
+  - A fence is `{incarnation, seq, holder, holder_state: running | dormant, as_of}`. It is how far a source may be pruned.
+  - Times are UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 
-**Class assertions.** The class serves `cardo-proof serve --ledger PATH --subscriptions --protocol 3` (consumers `proof.mirror` and `proof.stall`; `cardo-proof ledger --ledger PATH register NAME` writes a dormant must-see row); N/A where the suite serves no ledger. 1. Discovery lists both consumers with the six keys and one live entry, and opening a kernel stream raises `count` by one (closing it is not graded: that check flaked under load and was deleted, T-11440). 2. After 40 appends both report `cursor.seq == head`, `behind: 0`, `state: waiting`; the mirror holds the fence, `holder_state: running`. 3. After a poison row and 5 more, the mirror reaches the head and `proof.stall` reports `backoff`, `last_error {code: proof_stalled}`, `retries ≥ 2`, a cursor one below the poison row, `behind == head - seq`. 4. After `register proof.audit`, it is listed dormant with `holds_fence: true` and the fence names it `holder_state: dormant`; `{consumer: "proof.audit"}` answers it alone. Break: `--mode subscriptions` drops dormant entries and their fences (red on "listed dormant").
+The class serves `cardo-proof serve --ledger PATH --subscriptions`, and is N/A where the suite can serve no ledger.
 
 ## 18. Cause on receipts (class `cause`)
 
-- **The value.** A cause is a JSON object the kernel carries verbatim and never interprets: the ledger form `{source, incarnation, seq}` or a product form such as `{envelope_id}` or `{action_id}`.
-- **Where it is supplied.** On the wire as the envelope field `cause` (§1); it is not an argument and never meets an input schema. A non-object cause refuses `malformed_request`, and so does any cause on a first-request subscribe. In process, `KernelCommand.cause`.
-- **Where it is carried.** A receipt carries `cause` only when its command had one: in the receipt event's `detail`, in the reply's `receipt`, and in the `result` of an operation whose result is its receipt. Every receipt a command produces carries it: a commit, a worker operation's commit, a node operation, `graph.undo` and `graph.redo` (the undo command's own cause). A command that commits nothing carries it nowhere, and an idempotent replay has none. The event line's top-level `cause` stays the kernel command id.
-- **Ingest.** An ingest result may carry `cause`; a committed run's receipt and its `ingest.settled` carry it (`{graph, binding, result, receipt_id?, edits, cursor_changed, quarantined?, cause?, error?}`). `LedgerIngest` fills it with the ledger form of the newest row the commit applied.
-- **S3 fills it in.** A handler's `perform` runs inside a cause scope, the ledger form of its row, and `KernelClient::request` fills an absent cause from it; an explicit cause wins. `cardo_store::subscribe::cause(source, &Cursor)` builds the form.
-- Receipts are not persisted, so a cause lives where its receipt does: the reply, the stream and the ring.
+A cause lets a client find its own work in the event stream.
 
-**Class assertions.** The class serves `cardo-proof serve --ledger PATH --subscriptions --protocol 3`, whose `proof.cause` consumer creates `cause-<seq>` in the graph a row names through its `KernelClient`, passing no cause. 1. A write with cause `{source: "proof", incarnation, seq: r}` answers a receipt with that cause, and its receipt event carries it under `detail`, reading back to row r. 2. `{envelope_id}` on a write and `{action_id}` on `graph.undo` come back on their receipts; no cause, no key; `cause: "x"` refuses `malformed_request`. 3. After `ledger cause G`, a receipt event that created `cause-s` carries `detail.cause == {source: "proof", incarnation, seq: s}`. 4. After `cardo-proof seats --ledger PATH put`, the `proofseat` binding's committed `ingest.settled` and its receipt carry `{source: "seats", incarnation, seq: h}`. Break: `--mode cause` strips every cause in both directions (check 1 red).
+- **The value** is a JSON object that the kernel carries verbatim and never interprets. The form for a ledger row is `{source, incarnation, seq}`. A product may use its own, such as `{action_id}`.
+- **Supplying it.** On the wire it is the request's `cause` (§1). It is not an argument and no input schema sees it. A cause that is not an object refuses `malformed_request`, and so does any cause on a subscribe. In process it is `KernelCommand.cause`.
+- **Where it appears.** On the receipt of the command that had one, and nowhere if it had none: in the receipt event's `detail`, in the reply's `receipt`, and in the `result` of an operation that answers its receipt. That covers commits, worker operations, node operations, batches, and `graph.undo` and `graph.redo`, which carry the undo's own cause. The reset receipt of an `ingest.attach` and the receipts of migrations do not carry it. A command that commits nothing carries it nowhere, and an idempotent replay has none.
+- The event line's top-level `cause` is something else: the id of the kernel command.
+- **Ingest.** An ingest result may carry `cause`. The run's receipt and its `ingest.settled` then carry it. The `detail` of `ingest.settled` is `{graph, binding, result, receipt_id?, edits, cursor_changed, quarantined?, cause?, error?}`. `LedgerIngest` fills it with the ledger form of the newest row that the commit applied.
+- **Consumers.** When a subscription's handler works on a ledger row in its `perform` step, `KernelClient::request` fills an absent cause with that row's ledger form. This holds on the thread that runs `perform`, and a handler that only writes the database has no such step. An explicit cause wins. `cardo_store::subscribe::cause(source, &Cursor)` builds the form.
+- Receipts are not saved, so a cause lives where its receipt does: in the reply, the stream and the ring.
+
+The class serves `cardo-proof serve --ledger PATH --subscriptions`.
 
 ## 19. Ingest operations (class `ingest`)
 
-`ingest.attach`, `ingest.detach`, `ingest.wake` and `ingest.status` are ordinary request lines with the shapes and results in `cardo-ingest-v1.md` §3.2, §4 and §7, where the graph is named `graph`. They take no `args.target`: a fence refuses `invalid_target`, an unknown argument `invalid_input`. An attach that resets returns its reset receipt's id as `receipt_id`. Calling an ingest operation directly refuses `invalid_argument` (`fence_required` first if it carries `"current"`). Settled runs reach `events.subscribe` as `ingest.settled`; source restarts and protocol violations as `ingest.source`. `ingest.status` reports, per binding, its `graph`, the nested source state, restart count, live pid, remaining backoff and last source error, `caught_up`, `catch_up_target`, `live_until_next_ms`, `resync`, `quarantine` and `quarantined` (§22). `ingest.attach {…, resync_every_ms}` (at least 1000) runs a resync pass every interval (projections v1 §2.1). A source gets its config on its first stdin line; stdin stays open, and it exits on EOF so a killed host leaves no watcher.
+`ingest.attach`, `ingest.detach`, `ingest.wake` and `ingest.status` are ordinary requests. Their arguments and results are in [`cardo-ingest-v1.md`](cardo-ingest-v1.md) §3.2, §4 and §7, where the wire's name for `document_id` is `graph`.
 
-The reference host enables the toy provider `nvingest` with `source: {"entry": "nvingest_source"}`: `nvingest.tail {path, page_size?, pause_ms?}` tails an append-only file of `{"op": "upsert", "key", "value"?, "type"?}` / `{"op": "remove", "key", "type"?}` lines into `nvingest.fact` observations (root, natural key `key`, payload `{key, value?}`, domain `{source}`). The cursor is a byte offset; bootstrap folds the file to its end `C0` and lists facts in key order, a split listing carries `{listing_after, then: C0}`, and an unreadable or past-end cursor answers `{reset: true}`.
+- They take no fence (`invalid_target`), although discovery lists the first three as `fences_on: graph` writes. An unknown argument refuses `invalid_input`.
+- An attach that resets the binding answers the reset's receipt id as `receipt_id`.
+- An operation declared `kind: ingest` cannot be called directly. With a good fence it refuses `invalid_argument`, and `"current"` refuses `fence_required` first.
+- A settled run is an `ingest.settled` event (§18). A source's restarts and protocol violations are `ingest.source`.
+- `ingest.status` reports, for each binding, its `graph`; its source's state, restart count, pid, remaining backoff and last error; and `caught_up`, `catch_up_target`, `live_until_next_ms`, `resync`, `quarantine` and `quarantined` (§22).
+- `ingest.attach {…, resync_every_ms}`, at least 1000, runs a resync pass every interval (projections §2.1).
+- A source process gets its config as the first line on stdin. Stdin then stays open, and the source must exit when it closes, so that a killed kernel leaves no watcher behind.
 
-**Class assertions** (cardo-proof only, one named check per `cardo-ingest-v1.md` §12 bullet): split bootstrap with an append mid-listing, with and without a source; reset vs resume; pipelined requests after subscribe; wake → commit with latency; burst coalescing; the scheduler tick with no wake; `ingest.wake` refusals; reload catch-up with and without a live source; `none` rebuild; line removal; undeclared type; key conflict; coherent status mid-run; stream order; lag and recovery on a quiet host; source kill with no fact lost; append → commit with no manual wake. `rebased: true` is recorded `unreachable_over_wire`, because the lane serialises an ingest run's stage and commit. Each run writes `var/ingest-e2e/<UTC timestamp>.json` with each check's status and the recorded latencies, never thresholded. Break: `--mode ingest` eats `ingest.wake` with a plausible ok and drops `ingest.settled` from streams.
+The reference host's provider `nvingest`, with `source: {"entry": "nvingest_source"}`, is there to try this. `nvingest.tail {path, page_size?, pause_ms?}` follows an append-only file of `{"op": "upsert", "key", "value"?, "type"?}` and `{"op": "remove", "key", "type"?}` lines. It writes `nvingest.fact` observations: roots with natural key `key`, payload `{key, value?}` and domain `{source}`. Its cursor is a byte offset. Its bootstrap folds the file to its end, `C0`, and lists facts in key order. A listing split over pages carries `{listing_after, then: C0}`. A cursor that cannot be read, or is past the end, answers `{reset: true}`.
+
+The class runs on `cardo-proof`, with one check per bullet of `cardo-ingest-v1.md` §12. Each run writes `var/ingest-e2e/<UTC timestamp>.json` with each check's status and the latencies it saw, which are not graded. `rebased: true` is recorded as `unreachable_over_wire`, because an ingest run's stage and commit are never interleaved with another write.
 
 ## 20. A Rust feed resumes after a restart (class `ingest_ledger`)
 
-`cardo-projections-v1.md` §8 owns the claim: a Rust feed (`LedgerIngest` over an S2 ledger) that resumes after a restart loses no fact, and resumes rather than resets. The class serves its own host, `cardo-proof serve --ledger PATH --protocol 3`, with the `proofseat` binding (projections v1 §9), restarts it mid-feed and compares the projection with the ledger. The runtime-level test is `crates/cardo-proof/tests/ledger_ingest.rs`. Break: `--mode drop_cursor_write` drops the run's cursor write.
+A feed written in Rust (`LedgerIngest`) that resumes after a restart loses no fact, and resumes rather than resets. [`cardo-projections-v1.md`](cardo-projections-v1.md) §8 owns that claim. The class restarts `cardo-proof serve --ledger PATH`, with its `proofseat` binding, in the middle of a feed, and compares the projection with the ledger.
 
-**Host breaks.** `skip_sweep`, `snapshot_pages`, `more_means_caught_up` (§21, §22) and `no_span` (§27) are breaks inside the host: the class serves `target/debug/cardo-proof-redproof`, built with cardo-proof's `redproof` feature, with `CARDO_RUNTIME_BREAK` and `CARDO_PROOF_BREAK` naming the mode, and `break_proxy.py` forwards unchanged.
+**Host breaks.** `skip_sweep`, `snapshot_pages`, `more_means_caught_up` and `no_span` are breaks inside the host. The class serves `target/debug/cardo-proof-redproof`, which is `cardo-proof` built with its `redproof` feature, with `CARDO_RUNTIME_BREAK` and `CARDO_PROOF_BREAK` naming the mode. `break_proxy.py` then forwards everything unchanged. The three breaks of §28.1 use the same build and `CARDO_RUNTIME_BREAK` only.
 
 ## 21. Rebuilt projections equal the live one (class `rebuild_live`)
 
-`cardo-projections-v1.md` owns the semantics (F2). The class serves `cardo-proof serve --ledger PATH [--clock FILE] --protocol 3`; `--clock FILE` reads the runtime's and the projector's now from FILE, an RFC 3339 time the class rewrites. Three legs each drive the live `ingest_only` projection, snapshot its observation nodes by `(type, natural key)` with payload and domain attributes, restart the host (durability `none`), rebuild to the same head and require an empty diff: the main leg (appends, interior deletes of read rows, compaction, a prune, `live_until` expiry by time and by an expired upsert); the deleted-unread leg (a key's only row deleted before ingest reads it, graded after a resync pass that started after the deletes); the interleaving leg (a key updated between a pass's pages). N/A where the suite serves no ledger. Breaks, each red on its leg: `skip_sweep` (host), `no_resync` (the proxy strips `resync_every_ms`), `snapshot_pages` (host).
+A projection that is thrown away and rebuilt from its ledger equals the one that was kept up live. [`cardo-projections-v1.md`](cardo-projections-v1.md) owns the semantics (claim F2).
 
-**Node type `live_until: "<attribute>"`.** An observation type may name one of its family's string domain attributes holding an RFC 3339 time, or `null` for live until removed. Activation refuses `live_until_attribute` otherwise. Every discovery node type carries `live_until`. An unparseable value refuses the batch `ingest_edit_refused`.
+The class serves `cardo-proof serve --ledger PATH [--clock FILE]`. With `--clock`, the runtime and the projector read the time from FILE, an RFC 3339 time that the class rewrites. Each of three legs drives a live `ingest_only` projection, records its observation nodes by type and natural key, restarts the host, rebuilds to the same head, and requires no difference:
+
+- the main leg: appends, deletes of rows already read, compaction, a prune, and `live_until` expiry both by time and by an upsert that has already expired (break `skip_sweep`);
+- the deleted-unread leg: a key whose only row was deleted before ingest read it, graded after a resync pass that started after the delete (break `no_resync`, which strips `resync_every_ms`);
+- the interleaving leg: a key updated between the pages of a pass (break `snapshot_pages`).
+
+It is N/A where the suite can serve no ledger.
+
+**Node type `live_until: "<attribute>"`.** An observation type may name one of its family's string domain attributes. It holds an RFC 3339 time, or null for a node that lives until it is removed. Any other declaration refuses `activation_refused`, rule `live_until_attribute`. Every node type in discovery has `live_until`, null when not declared. A value that does not parse refuses the whole ingest batch, `ingest_edit_refused`.
 
 ## 22. `bootstrapping` (class `bootstrapping`)
 
-- **`graph.open {…, ingest_only: true}`** requires `rebuildable: true` (`not_rebuildable` without it). Only the graph's ingest runs commit to it; every other write (a write operation, a node operation, `graph.undo`, `graph.redo`) refuses `projection_read_only` before it stages. Reads and `ids.provision` still answer.
-- **`reports_catch_up: true`** may be declared only by an ingest operation (`operation_reports_catch_up` otherwise); every discovery operation carries it. The ingest call carries `catch_up: {target}` until the binding has caught up since its attach or reset, the result `caught_up: bool` (required) and optionally `catch_up_target: {incarnation, seq}`, the first of which the runtime keeps until the next attach or reset.
-- **The flag.** Where it exists (projections v1 §5), `graph.query`, `graph.inspect` and the graph's `resync` entry carry `bootstrapping`; a graph without the flag carries no key. Every change of it in either direction is a `graph.bootstrapping` event with `detail: {graph, bootstrapping}`, including at the open of an `ingest_only` graph, at an attach that turns a ready graph back, and at a reset.
-- **Quarantine** (`cardo.ingest-unit-isolation-v1`, ingest v1 §3.3): each binding status has `quarantine` (from the committed cursor node, or `[]`; at most 1,024) and `quarantined`; an entry is `{type, key, error: {code, message}, since_ms, last_ms, attempts}`. `ingest.settled` carries `quarantined` when non-zero; `edits` counts committed edits only.
+The `bootstrapping` flag tells a reader whether a projection has caught up with its source yet.
 
-**Class assertions.** `graph.query` reads `true` from the open and during a slow bootstrap; an `ingest_only` graph refuses a domain upsert `projection_read_only`; the events are `{true}` at the open and then one `{false}`; a re-attached binding resumes behind a backlog and samples its target; with a writer that outpaces ingest, the flag clears once the cursor reaches the target; a second binding's attach emits `{true}` at once. Break: `more_means_caught_up` (host; the flag clears on `more: false`), red on "the flag clears once the cursor reaches the catch-up target".
+- **`graph.open {…, ingest_only: true}`** opens a graph that only its ingest runs write. It requires `rebuildable: true` (`not_rebuildable`). Every other write refuses `projection_read_only` before it stages: provider operations, node operations, batches, `graph.undo` and `graph.redo`. Reads and `ids.provision` still answer.
+- **`reports_catch_up: true`** may be declared only by an ingest operation (`activation_refused`, rule `operation_reports_catch_up`). Every operation in discovery has the member. The ingest call then carries `catch_up: {target}` until the binding has caught up since its last attach or reset. Its result must have `caught_up: bool`, and may have `catch_up_target: {incarnation, seq}`. The runtime keeps the first target it gets until the next attach or reset.
+- **The flag.** Projections §5 says which graphs have it. On those, `graph.query`, `graph.inspect` and the `resync` entry carry `bootstrapping`. On others the key is absent. Every change, in either direction, is a `graph.bootstrapping` event with `detail: {graph, bootstrapping}`. That includes the open of an `ingest_only` graph, an attach that turns a ready graph back, and a reset. `events.subscribe` cannot name this kind in `kinds` (§11).
+- **Quarantine** (ingest §3.3). A unit of ingest that is refused does not stop the rest. Each binding in `ingest.status` has `quarantine`, read from the committed cursor node, `[]` when empty and at most 1,024 entries, and the count `quarantined`. An entry is `{type, key, error: {code, message}, since_ms, last_ms, attempts}`. `ingest.settled` carries `quarantined` when it is not zero, and its `edits` counts committed edits only.
 
 ## 23. One batch creates seats and their runtimes (class `keyed_one_batch`)
 
-Key-addressed targets in `upsert` (ingest v1 §2.1.1). On the `proofseat` model: one bootstrap run's receipt creates the seats and their runtimes, each runtime under its seat in `proofseat.lineage` with `seat_ref` holding the seat's id; re-naming a seat whose state is unchanged commits a run that touches only the cursor node, and a `query.subscribe` on either type gets no diff. No break.
+This class and the next three grade `upsert` with parents and references named by key (ingest §2.1.1). They use `cardo-proof`'s `proofseat` model, in which a seat has runtimes under it in the hierarchy `proofseat.lineage`, and a runtime's `seat_ref` holds its seat's id.
+
+One bootstrap run creates seats and their runtimes in a single receipt, each runtime under its seat and with that seat's id in `seat_ref`. Naming a seat again without changing it commits a run that touches only the cursor node, and a `query.subscribe` on either type gets no diff.
 
 ## 24. An absent target is refused at its edit (class `keyed_unknown_target`)
 
-A runtime whose seat is absent refuses `unknown_target` at `edits[1].hierarchies.proofseat.lineage.parent` and commits once the seat exists; `seats runtime-first` emits a child before its parent and is refused at `edits[0]`. No break.
+A runtime whose seat is absent refuses `unknown_target` at `edits[1].hierarchies.proofseat.lineage.parent`, and commits once the seat exists. A child sent before its parent in the same batch is refused at `edits[0]`: edits apply in order.
 
 ## 25. A removed seat takes its runtimes (class `keyed_cascade`)
 
-`seats remove` appends one row naming the seat, and the seat's runtimes leave through `seat_ref`'s `on_delete: cascade`. No break.
+Removing a seat takes one edit that names the seat. Its runtimes go with it, through `seat_ref`'s `on_delete: cascade`.
 
 ## 26. Re-upserting under another parent moves the node (class `keyed_relink`)
 
-Re-upserting a runtime under another seat moves it and keeps its id. No break.
+Upserting a runtime again under another seat moves it and keeps its id.
 
 ## 27. `perf.snapshot`, a kernel's own profile (class `perf`)
 
-`{"op": "perf.snapshot", "args": {}}` is unfenced, needs no graph and is answered by the wire before dispatch. Its result is `{taken_at_ms, uptime_ms, process: {cpu_ms, max_rss_kb, threads?}, spans: {<name>: {count, total_us, max_us, cpu_total_us?, cpu_max_us?}}, ticks: {}, host?}`. Every counter is cumulative since the process started; there is no reset, and an agent diffs two snapshots for a window (`max_us` cannot be windowed). `process.threads` holds each live thread's CPU by name (macOS and Linux). `cpu_total_us` and `cpu_max_us` are thread CPU sampled around the work, omitted when unsampled.
+`perf.snapshot {}` is an unfenced read that names no graph. The wire answers it before dispatch. On a kernel with several owners it still needs one to address (§2). It answers `{taken_at_ms, uptime_ms, process: {cpu_ms, max_rss_kb, threads?}, spans: {<name>: {count, total_us, max_us, cpu_total_us?, cpu_max_us?}}, ticks: {}}`.
 
-Spans cardo-runtime records: `op.<operation>` per wire request, named by the protocol 3 operation the client sent (`op.graph.inspect`), from the parsed request to the written reply line; `commit` around every graph commit (command, worker operation or ingest run); `subscription.deliver` per diff or event batch written to one subscriber; `ingest.<binding>.call`, `.commit`, `.settle` and `.run`; `owner.readback`, `owner.capture` and `owner.fanout`. Slow ingest runs emit `warn` `ingest.slow_run` (default 250 ms wall or 100 ms CPU, at most once per 60 s per binding, configured by `perf::configure_slow_runs`).
+- Every counter runs from the start of the process and is never reset. Take two snapshots and subtract. `max_us` cannot be split that way.
+- `process.threads` holds the CPU of each live thread by name, on macOS and Linux.
+- `cpu_total_us` and `cpu_max_us` are thread CPU sampled around the work, and are absent when it was not sampled.
 
-**Class assertions.** R1 takes snapshot A; S subscribes on the class's graph; W makes one write and, once S has its event, N `graph.inspect` calls and one more request; R2 takes snapshot B. Against A: `op.graph.inspect.count ≥ A + N`, `commit.count` and `subscription.deliver.count ≥ A + 1`, `op.perf.snapshot.count ≥ A + 1`, `process.cpu_ms ≥ A`, `uptime_ms > A`; every span has `max_us ≤ total_us`; discovery lists `perf.snapshot`. Break: `no_span` (host), red on "inspect calls are counted".
+| span | around |
+|---|---|
+| `op.<operation>` | each request whose `op` could be read, by the name the client sent (`op.graph.inspect`), from the line read to the reply written. Not a successful subscribe, or a request on a subscribed connection |
+| `commit` | each commit by a command, a batch, a worker operation or an ingest run. Not undo, redo or migrations |
+| `subscription.deliver` | each diff or batch of events written to one subscriber |
+| `ingest.<binding>.call`, `.commit`, `.settle`, `.run` | the steps of an ingest run |
+| `owner.readback`, `owner.capture`, `owner.fanout` | the owner's work of reading a graph back and announcing changes |
+
+A process keeps at most 1024 span names, and does not record later ones. A slow ingest run logs `ingest.slow_run` at `warn`: over 250 ms of wall time or 100 ms of CPU by default, at most once per 60 s per binding, set by `perf::configure_slow_runs`.
 
 ## 28. Held operations are answered by id (class `held_answers`)
 
-- An operation declaration may carry `holds: true`: its answer may take as long as it chooses, and a client does not expect it before the answers to later requests. Only a `kind: command` operation an owner serves may declare it (`activation_refused`, rule `holds_kind`, for an `ingest` one); a router host operation cannot hold. Every discovery operation carries `holds`; every built-in is `false`.
-- Admission stays in line: parsing, owner routing, the fence and `KernelClient::request` happen in line and in arrival order, and their refusals are answered in line.
-- When the admitted operation holds and the connection is not subscribed, the wire does not wait: the call is outstanding and the wire reads the next line. The answer, when it comes, is written as one whole line, exactly the line an in-line answer would have been. Answers to operations that do not hold arrive in request order; a held answer arrives at any point after admission, matched by `id`, so a client's outstanding ids differ.
-- A connection has at most 16 outstanding calls; at the bound the wire stops reading that connection until one is answered.
-- Outstanding calls may be addressed to different owners. When the connection ends with calls outstanding (EOF, a failed write, `session.shutdown`), the wire cancels each with `KernelClient::cancel` and discards their replies. An outstanding call whose owner is retired or lost is answered with whatever its reply channel yields.
+- **Declaration.** `holds: true` says that an operation's answer may take as long as it likes, and that a client must not expect it before the answers to later requests. Only a `kind: command` operation that an owner serves may declare it (`activation_refused`, rule `holds_kind`, on an ingest operation). A router's host operation cannot hold. Every operation in discovery has `holds`, and built-ins are `false`.
+- **Admission is in line.** The kernel parses, routes and admits each request in the order it arrived, and answers a refusal at that point in line. A refusal that the owner makes later, such as a stale fence or a bad argument, comes back as the held answer.
+- **Answers.** While a held call is outstanding, the kernel reads and serves later requests. The held answer is one whole line, exactly what an in-line answer would have been. It can come at any time after admission, so match it by `id`, and use a different `id` for each outstanding call. Other answers come in request order.
+- **Bound.** A connection has at most 16 calls outstanding. At the bound the kernel stops reading that connection until one is answered.
+- Outstanding calls may be to different owners.
+- **Endings.** When the connection ends (end of input, a failed write, `session.shutdown`), the kernel cancels each outstanding call and discards its answer. If an owner stops in an orderly way, its outstanding calls are refused `shutdown_cancelled`. If it is lost, the kernel closes the connection.
 
-**Class assertions.** On cardo-proof the operation is `nvext.wait {hold_ms, marker}` (`effect: read`, `holds: true`), addressed to an open graph. 1. Discovery reports it with `holds: true` and every other operation `false`. 2. On one connection, `registry.discover` sent behind an outstanding `nvext.wait {hold_ms: 2000}` answers first, and the held answer follows no sooner than 2 s after it was sent. 3. Three `graph.query` calls pipelined behind an outstanding wait answer in order. 4. Hanging up with a wait outstanding settles its command `cancelled` within 1 s, not after the hold. 5. On the routed fixture, a request naming owner `b` is answered behind owner `a`'s outstanding held call, and discovery's `errors` has no `calls_outstanding`. N/A where no operation declares `holds`. Break: `--mode held` withholds every line that follows a holding request until its answer has passed (red on "the fast call answers before the held call").
+The reference case is `cardo-proof`'s `nvext.wait {hold_ms, marker}`. The class is N/A where no operation declares `holds`.
 
-**Product profiles (`cardo.wire-shared-profiles-v1`).** The assertions above are the reference defaults (`CardoProfile.held_fixture`, `ReferenceHeld`). A product target supplies its own held lifecycle (`Profile.held_fixture`) for its actual declared held operation and checkpoint. The suite keeps the raw ordering and ids, correlates a native Long's cancellation by its `call.list` identity (`failure.details.call`) within a harness observation window, and grades the routed fixture as a separately attributed neutral row on an attested cardo-proof. A missing hook is red, never N/A.
+**A product's own profile** supplies the lifecycle of one held operation that it declares (`Profile.held_fixture`). The suite checks the order and ids as sent, and matches the cancellation of a long operation by its id in `call.list` (`failure.details.call`), within the time it allows itself to observe. It grades the routed case on the reference host as a separate row. A missing hook is red, never N/A.
 
 ### 28.1 Independent long operations (class `long_operations`)
 
-A command declared `long: true` also declares `holds: true` and `timeout`, a positive finite number of seconds. It is either unfenced (`fences_on: none`) or a graph read. A long graph write refuses `long_write` with a fix directing it to a short write through `ctx.app`; a missing or invalid timeout refuses `invalid_timeout`.
+An operation declared `long: true` runs apart from the kernel's other work, for as long as its `timeout`.
 
-Each Python call starts a separate process from its module's interpreter and captured source generation. It exits and is reaped before the call ends. Its deadline or `call.cancel` kills only this process: the module's short-handler process and its programs retain their processes. A reload leaves the call on its captured generation. `kernel.unload` and `kernel.stop` cancel the affected calls. Disconnect cancels that connection's held calls and preserves an uncertain durable claim when work was taken. Rust long handlers have an independent thread and must honour the supplied cancellation signal; cardo waits for the thread to return.
+- **Declaration.** It also declares `holds: true` and `timeout`, a positive finite number of seconds. A missing or invalid timeout, or a timeout on an operation that is not long, refuses `invalid_timeout`. It is either unfenced or a graph read. A long graph write refuses `long_write`, and the advice is to make a short write through `ctx.app`. Over `registry.enable` both are rules under `activation_refused`.
+- **A Python call** has a process of its own, started with its module's interpreter and the source that was loaded when the call began. The process exits and is reaped before the call ends. Its deadline or `call.cancel` kills this process and its group. The module's process for short handlers, and its programs, keep running. A reload does not affect a call that is running.
+- **A Rust call** has a thread of its own. It must honour the cancellation signal it is given: cardo waits for the thread to return.
+- **Endings.** `kernel.unload` and `kernel.stop` cancel the calls they affect. A disconnect cancels the calls held on that connection. If the work had started, a keyed call's claim stays uncertain. Calls are never resumed after a kernel restart.
+- **`call.list {}`** answers `{calls: [{call, op, directory, elapsed_ms, timeout}]}` for the calls still running. `directory` is the module's name.
+- **`call.cancel {call}`** waits for the worker to end, then answers `{call, cancelled: true}`. An unknown id refuses `call_unknown`.
+- **Events.** `call.started {call, op, caller}`, `call.progress {call, value}` and `call.ended {call, outcome}` are on the event stream, with its usual cursor and incarnation. To get them, subscribe without `kinds` (§11). `caller` is the admitted caller (§1), or null. Progress is an event and not a durable record. A call's state changes before the event that says so. `outcome` is `succeeded` or the code of the refusal.
+- **`call_cancelled` and `call_timeout`** carry `details: {call, effect, violations}`, with one violation whose rule is the code.
 
-- `call.list {}` answers `{calls: [{call, op, directory, elapsed_ms, timeout}]}` for calls still running.
-- `call.cancel {call: CALL}` waits for the worker to end, then answers `{call, cancelled: true}`. An unknown id refuses `call_unknown`.
-- `call.started {call, op, caller}`, `call.progress {call, value}` and `call.ended {call, outcome}` appear on the event stream with its usual cursor and incarnation. `caller` is the admitted opaque JSON value, or `null` when absent. A host Caller opening replaces the envelope caller before dispatch; without it the envelope value passes through. Progress is an ephemeral event, not a durable output record. Running-call state changes before its event is announced. `outcome` is `succeeded` or the terminal refusal code.
-- `call_cancelled` and `call_timeout` carry `details: {call, effect, violations}` with one violation whose rule is the refusal code. Its fix for `unknown` says to read back what the operation changes before repeating it and that a repeat with the same idempotency key answers `idempotency_uncertain`; for `none`, it says the call did not run and can be repeated. `effect` is `none` before the handler is taken and `unknown` after, unless a Rust handler explicitly sets it. A killed Python long call is `unknown`.
-- `limits.long_calls` in the module's manifest (`module.json`, or the legacy `app.json`) bounds its independent calls, default 8; an extra call refuses `long_calls_full` before dispatch. Rust's parts and `App` opening use `Limits::long_calls`, also default 8.
-- Idempotency is the same durable claim as §16: a live repeat refuses `idempotency_in_flight`; a repeat after the owning kernel died refuses `idempotency_uncertain`. A finished call replays its stored result. Calls are never resumed after kernel restart.
+  | `effect` | when | the fix says |
+  |---|---|---|
+  | `none` | the handler had not started | the call did not run and can be repeated |
+  | `none` | the operation is declared `effect: read` | the read can be repeated |
+  | `unknown` | a write's handler had started, a killed Python process included | read back what the operation changes before repeating it. For a keyed operation: a repeat with the same key answers `idempotency_uncertain` |
 
-`conformance/long_suite.py` grades real per-call Python processes and a parts-composed Rust owner. The red reference build activates the three named host breaks through `CARDO_RUNTIME_BREAK`; each must fail its lifecycle or ordering assertion, rather than startup.
+  A Rust handler may set the effect of a write itself.
+- **How many at once.** `limits.long_calls` in a module's manifest bounds its independent calls, 8 by default. The kernel's Rust handlers share `Limits::long_calls`, also 8 by default. One more refuses `long_calls_full`, and its handler does not start.
+- **Keys** work as in §16. A repeat while the call runs refuses `idempotency_in_flight`. A repeat after the kernel died refuses `idempotency_uncertain`. A finished call answers its stored result.
+
+`conformance/long_suite.py` grades real Python processes and a Rust owner. It requires each of its three breaks (§0) to fail its own lifecycle or ordering check, not the kernel's start.
 
 ## 29. Resources (class `resources`)
 
-- **Declaration.** A node type may declare `attachable: {transport: "tmux-attach", fence: [payload fields]}`. `transport` admits exactly `tmux-attach`; `canvas-stream` parses and is refused (`activation_refused`, rule `transport_unsupported`). A `fence` naming an undeclared payload field refuses activation (`attach_fence_field`). A host re-asks when a fence field changes and never reuses a descriptor across the change.
-- **Discovery.** An attachable type lists `attachable`; `resource.attach` is listed and dispatched only while some enabled type declares it. `errors` lists `not_attachable` and `resource_unavailable`.
-- **`resource.attach {graph, id, mode?}`**, `fences_on: graph`, `effect: read`, takes no fence (`invalid_target`) and commits nothing. `mode` is `read-only` (default), `normal` or `take-control`; any other value refuses `invalid_argument`. The result is `{transport, revision (the node's updated_revision at issue), descriptor, handshake?}`; `handshake` is `{begin, end, args?}` naming two `fences_on: none` operations. It refuses `node_missing`, `not_attachable` (with `details.type`, also when no attacher is composed for the type) and `resource_unavailable` (with `details.reason`: `ended`, `remote` or `no_tty`). A product composes one attacher per attachable type with `CoreAdapter::attacher` (`core_adapter/resources.rs`).
-- **Descriptors** are the attacher's own, an open set read by `descriptor.transport`: tmux `{socket, target: "<session>:<window>", mode, argv?, label?}` (an `argv` is an absolute `tmux`, an attach verb, `-S` equal to `socket`, `-t` equal to `target`, none of the suite's `FORBIDDEN_TOKENS`), hrc-pty `{transport: "hrcpty", socket?, mode, argv, label?, bindingFence}`, and hrc-stream `{transport: "hrc-stream", node, argv}` for a terminal on another node.
+A node can stand for something a client attaches to, such as a terminal. The kernel says how to reach it, and the client makes the connection.
 
-**Class assertions.** 1. Discovery as above, and enabling a `canvas-stream` type refuses `transport_unsupported`. On cardo-proof's `wiresuite.terminal`, against a tmux server the class starts: 2. the answer has `revision` equal to the node's, a descriptor that validates, names the node's socket and window, is `read-only` by default and resolves on its socket, and the attach changes nothing; `mode: normal` answers `normal`. 3. After a commit changing a fence field, the new revision. 4. A type with no `attachable` refuses `not_attachable`. 5. Once the window has ended, `resource_unavailable {reason: ended}`. N/A where no type is attachable. Break: `--mode resources` drops the window suffix from `descriptor.target`.
+- **Declaration.** A node type may declare `attachable: {transport: "tmux-attach", fence?: [payload fields]}`. `tmux-attach` is the only transport. `canvas-stream` is recognised and refused (`activation_refused`, rule `transport_unsupported`). A `fence` that names an undeclared payload field refuses `activation_refused`, rule `attach_fence_field`.
+- **The fence fields** say when a descriptor stops being good. When one of them changes on the node, the client asks again. It never reuses a descriptor across such a change.
+- **Discovery.** An attachable type has `attachable`. `resource.attach` is listed and served only while some enabled type declares it. `errors` always lists `not_attachable` and `resource_unavailable`.
+- **`resource.attach {graph, id, mode?}`** is a graph read. It takes no fence (`invalid_target`) and commits nothing. `mode` is `read-only` (the default), `normal` or `take-control`, and anything else refuses `invalid_argument`.
+- **The answer** is `{transport, revision, descriptor, handshake?}`. `revision` is the node's `updated_revision` when the descriptor was made. `handshake` is `{begin, end, args?}`, naming two unfenced operations.
+- **Refusals.** `node_missing`. `not_attachable`, with `details.type`, also when the kernel has no attacher for the type. `resource_unavailable`, with `details.reason`: `ended`, `remote` or `no_tty`.
+- **Attachers.** A Rust host composes one per attachable type, with `CoreAdapter::attacher`.
+- **Descriptors** are the attacher's own, and an open set. A client that meets a shape it does not know must refuse it, because the kernel does not check descriptors. A `tmux` descriptor is `{socket, target: "<session>:<window>", mode, argv?, label?}`. Its `argv` is an absolute path to `tmux`, an attach command, `-S` equal to `socket` and `-t` equal to `target`, and it has none of the options in the suite's `FORBIDDEN_TOKENS`. A descriptor for another kind of terminal names itself in `descriptor.transport`.
+
+The class runs on `cardo-proof`'s `wiresuite.terminal`, against a tmux server it starts. It is N/A where no type is attachable.
 
 ## 30. The server library and reference hosts
 
-- `cardo_runtime::wire3::bind(client, owner, socket)` takes an already-composed owner `KernelClient` and the owner's name and binds the socket; `bind_routed(router, socket)` serves a router's owners (§3). Both return a `WireServer`. `WireServer::run()` serves until the listener fails or `WireStop::stop` is called; dropping it removes the socket file. `WireServer::with_current` (fill in `"current"` for operations the product maps; not wire contract) and `with_ledger_sources` (§13) apply to a single-owner server; a routed one uses the router's `current` and `ledger_sources`.
-- The Rust module is `crates/cardo-runtime/src/wire3/`. `wire3/mod.rs` owns the envelope, owner routing and the connection loop; `wire3/names.rs` is the one place protocol 3's names meet the owner's, and builds every violation's fix. Socket plumbing, held answers and subscription streams live in `wire3/transport.rs`. The ledger pump lives in `crates/cardo-runtime/src/ledger.rs`.
-- `cardo-proof serve --socket PATH [--routed [--no-default]] [--ledger PATH [--subscriptions | --clock FILE]]` serves the nonvisual reference domain, the `nvext` and `nvingest` worker providers and the attachable `wiresuite.terminal` probe type, as the suite's `cardo` target and own-host classes need. Its single owner is `proof`; the routed fixture's owners are `a` and `b`.
-- `cardo-ui [--socket PATH] [--root DIR] [--instance NAME]` is a `cardo-app` kernel that serves the `ui` domain (§31) with one owner, `ui`, on protocol 3. Its ready line is `{"graphs": ["ui"], "mount", "pid", "protocol": {"major": 3, "minor": 0}, "socket", "status": "serving"}`.
+- `cardo_runtime::wire3::bind(client, owner, socket)` takes a composed owner's `KernelClient` and name, and binds the socket. `bind_routed(router, socket)` serves a router's owners (§3). Both return a `WireServer`.
+- `WireServer::run()` serves until the listener fails or `WireStop::stop` is called. Dropping the server removes the socket file.
+- On a server with one owner, `WireServer::with_current` fills in `"current"` for operations the host maps, which is not part of the wire contract, and `with_ledger_sources` adds sources (§13). A routed server uses the router's `current` and `ledger_sources`.
+- The code is in `crates/cardo-runtime/src/wire3/`. `mod.rs` has the envelope and owner routing, `connection.rs` the connection loop, `catalogue.rs` and `card.rs` discovery, and `transport.rs` with `transport/` the socket, held answers and streams. `names.rs` is the one place where the wire's names meet the owner's, and it writes every violation's fix. The ledger stream is `crates/cardo-runtime/src/ledger.rs`.
+- **`cardo-proof serve --socket PATH [--root DIR] [--routed [--no-default]] [--ledger PATH [--subscriptions | --clock FILE]]`** serves the `nonvisual` domain, the worker providers `nvext` and `nvingest`, and the attachable type `wiresuite.terminal`. Its one owner is `proof`, or with `--routed`, `a` and `b`.
+- **`cardo-ui [--socket PATH] [--root DIR] [--instance NAME]`** is a `cardo-app` kernel that serves the `ui` domain (§31) with one owner, `ui`. Its ready line is `{"graphs": ["ui"], "mount", "pid", "protocol": {"major": 3, "minor": 12}, "socket", "status": "serving"}`.
 
 ## 31. The `ui` domain and `cardo-ui`
 
-`crates/ui-domain` (provider `ui`) and `crates/cardo-ui`, composed as `CoreAdapter<UiRules>` with `Format::new("ui", 1)`, no workers, no ingest. On start it opens the graph `ui` per-commit at `<root>/state/cardo-ui/<instance>/graphs/ui.doms.json` (root as `docs/cardo-lattice-v1.md` §9.1), loading it when the file exists, so a killed host restarts at its last committed revision under a new session. It is the suite's `cardo-ui` target, with write op `ui.apply_batch` and fixture graph `ui`; the suite opens scratch graphs under other names. No `ingest` class.
+`cardo-ui` keeps the layout of a UI as a graph: windows, workspaces, tabs and what each pane shows. The domain is `crates/ui-domain` (provider `ui`, format `ui` version 1), and the kernel is `crates/cardo-ui`. It has no workers and no ingest.
 
-- One hierarchy, `tree`: ordered, `sort_key: authored`, `on_delete: cascade`. Node ids are client-chosen (`ids.provision` is available).
-- Types: `window` (root; `{title}`), `workspace` (under `window`; `{name, color?, archived}`), `slot` (under `workspace`; `{placement: left | main | right | bottom, shown}`), `tab` (under `slot`; `{title?, layout?, color?, hidden, kind?: plain | project, project?}`), `container` (under `tab` or `container`; `{direction: horizontal | vertical, ratio (0 < r < 1)}`), `leaf` (under `tab` or `container`; `{kind: empty | island | resource | shell, binding: {pane?, instance?, mount?, document_id?, id?, type?, key?, cwd?}, state}`) and `mount` (root; `{name, socket, documents: [string], generation}`, natural key `name`). These are the provider's payloads and keep their field names under protocol 3. `leaf` and `mount` are `edits: generic`, the rest `domain_only`.
-- The graph holds structure, identity (`binding`), plugin-owned leaf `state` and a container's split `ratio`; window frames, slot widths, scroll, focus and selection are host state keyed by node id.
-- The pane law, checked in `UiRules::validate` on the whole candidate, refuses `edit_rejected` with `path` = the node id and rule `pane_law/one_main` (one `main` slot, at most one slot per placement per workspace), `pane_law/container_arity` (a container has exactly 2 children), `pane_law/island_binding` (an island leaf has `binding.pane`) or `pane_law/resource_binding` (a resource leaf has `binding.mount` and `binding.id`). Each violation carries its own fix sentence, naming the node and what to send (`ui.create a slot with placement main under workspace ws1`). Its own error is `ui.unknown_node`, with the fix to name a node the graph holds. The provider declares a guide, `layout`.
-- One write operation, `ui.apply_batch {edits}` (`fences_on: graph`), answering `{}` beside the receipt, with the edit kinds `ui.create {id, type, payload, parent?, order?}` (`order` required with a parent, `order_missing`; a root type for no parent, `root_not_allowed`), `ui.patch {id, set, unset?}`, `ui.move {id, parent?, order?}` (a cycle is `hierarchy_cycle`), `ui.remove {id}` (children cascade), and the kernel's `upsert`/`remove_by_key` for `mount`. Reads are `graph.inspect` and `graph.query`; `order` values are the kernel's fractional keys, computed from the neighbours' `links.tree.order`.
+- **The graph.** At start it opens the graph `ui`, per commit, at `<root>/state/cardo-ui/<instance>/graphs/ui.doms.json` (lattice §9.1 says what the root is; the unnamed instance is `default`). It loads the file when there is one. So a kernel that was killed comes back at its last committed revision, under a new session.
+- **The hierarchy** is `tree`: ordered, `sort_key: authored`, `on_delete: cascade`. Clients choose node ids, or call `ids.provision`.
+- **The types.** Their payloads keep these field names under protocol 3:
+
+  | type | under | payload |
+  |---|---|---|
+  | `window` | root | `{title}` |
+  | `workspace` | `window` | `{name, color?, archived}` |
+  | `slot` | `workspace` | `{placement: left \| main \| right \| bottom, shown}` |
+  | `tab` | `slot` | `{title?, layout?, color?, hidden, kind?: plain \| project, project?}` |
+  | `container` | `tab`, `container` | `{direction: horizontal \| vertical, ratio}`, with `0 < ratio < 1` |
+  | `leaf` | `tab`, `container` | `{kind: empty \| island \| resource \| shell, binding, state}`, where `binding` is `{pane?, instance?, mount?, owner?, document_id?, id?, type?, key?, cwd?}` |
+  | `mount` | root | `{name, socket, documents: [string], generation}`, natural key `name` |
+
+  `leaf` and `mount` are `edits: generic`, and the others `domain_only`. With no `owner` in its binding, a leaf uses the mount's default owner.
+- **What is in the graph:** structure, identity (`binding`), the `state` a plugin keeps in its leaf, and a container's `ratio`. Window frames, slot widths, scroll, focus and selection are the host's own state, keyed by node id.
+- **The pane law** is checked on the whole candidate. A breach refuses `edit_rejected`, with the node's id as `path` and a fix that names the node and what to send:
+
+  | rule | a graph must have |
+  |---|---|
+  | `pane_law/one_main` | one `main` slot in each workspace, and at most one slot per placement |
+  | `pane_law/container_arity` | exactly 2 children in each container |
+  | `pane_law/island_binding` | `binding.pane` on an island leaf |
+  | `pane_law/resource_binding` | `binding.mount` and `binding.id` on a resource leaf |
+
+- **Writing.** `ui.apply_batch {edits}` is a fenced write that answers `{}` beside the receipt. Its edit kinds are:
+  - `ui.create {id, type, payload, parent?, order?}`. With a parent, `order` is required (`order_missing`). A type that cannot be a root needs a parent (`root_not_allowed`).
+  - `ui.patch {id, set, unset?}`.
+  - `ui.move {id, parent?, order?}`. A cycle refuses `hierarchy_cycle`.
+  - `ui.remove {id}`. Its children go too.
+  - `upsert` and `remove_by_key`, for `mount`.
+- **Order.** `order` values are fractional keys that the client works out from the neighbours' `links.tree.order`.
+- **Reading** is `graph.inspect` and `graph.query`.
+- Its own refusal code is `ui.unknown_node`, whose fix is to name a node the graph holds. It declares one guide, `layout`.
 
 ## 32. Thin receipts
 
-A graph readback has `extent` `full` or `changed`. Full readbacks carry `authored: {"nodes": [...]}`; changed readbacks carry `authored: {"changed": [...]}` and omit `nodes`; `authored` keeps its Rust result envelope (`{"Ok": ...}` or `{"Err": ...}`). Receipt events (worker completion, undo and redo, ingest commits and resets) carry changed readbacks under `readback`: the whole post-commit node of every surviving id in `detail.created ∪ detail.touched`, once each, in id order; apply `detail.deleted` first, then upsert `authored.changed`. `graph.opened` is full; `graph.closed` and `ingest.source` carry an empty changed list; snapshots, `resync` and `graph.inspect` are full. Since 3.7 every readback of an open graph, full or changed, carries the same-state `history` (§6.1); `graph.closed` carries none. Seed a cache from a full read and patch it on every receipt; close clears it and open reseeds it. `query.subscribe` deletes then upserts with the node-local row projection, equal to a full re-filter. `conformance/thin_receipts.py` records the size, delta, query, ring/perf and reset gates as JSON artifacts.
+An event that changes a graph carries only the nodes that changed, so a client can keep a copy without reading the whole graph again. The graph's state is in the event's `readback`: `{graph, session_token, revision, extent, authored, history?, persistence?, …}`.
+
+- `extent` is `full` or `changed`. A full readback has `authored: {"Ok": {"nodes": [...]}}`. A changed one has `authored: {"Ok": {"changed": [...]}}` and no `nodes`. A graph that could not be read has `{"Err": ...}`.
+- Every `receipt` event has a changed readback: worker completions, undo and redo, ingest commits and resets included. It holds each node in `detail.created` or `detail.touched` that still exists, whole and as it is after the commit, once each, in id order.
+- **To keep a copy:** start from a full read. On each receipt, delete the ids in `detail.deleted`, then upsert the nodes in `changed`. `graph.closed` clears the copy, and `graph.opened` or `graph.replaced` starts it again.
+- `graph.opened` and `graph.replaced` are full. `graph.closed`, `ingest.source` and `persistence.changed` have an empty `changed`.
+- `history` is there for every open graph since 3.7 (§6.1), and not on `graph.closed`.
+- `resync` and `graph.inspect` always answer the full graph, in their own flat shape (§11).
+- In a `query.subscribe` diff, apply `remove` and then `upsert`. The result equals running the query again.
+
+`conformance/thin_receipts.py` measures sizes, deltas, queries, the ring and resets, and writes JSON artifacts. `just conformance` does not run it.
 
 ## 33. Explicitly unsupported
 
-- Aliases between protocol 2 and protocol 3, on a socket or in a declaration; a kernel serving both on one socket.
-- A per-connection owner selection; an owner's own `graph.inspect` or any provider operation that renames, aliases or shadows a built-in (design §8).
-- `where` operators other than equality; joins; aggregation.
-- Replay past the ring from a ring source; a durable kernel journal. A ledger source replays past the ring (§13).
-- Resuming a `query.subscribe` by cursor; it re-snapshots.
-- Merged rings or cursors across owners; cross-owner fences or references; routing by `graph` inside args; client-initiated retirement.
-- Generic node operations on observation, `cardo.*` or `domain_only` types; a `force` flag past a provider's rules. Several `node.*` operations commit together only through `graph.batch` (§7.1).
-- A batch across graphs or owners; a batch inside a batch; a stage held open between requests (design §5.7).
-- Machine-applicable fixes: `fix` is a sentence, and nothing in the kernel applies it.
-- Out-of-order answers for an operation that does not hold; a wire operation to cancel a call; a hold deadline enforced by the wire; a configurable outstanding bound.
-- `canvas-stream` or any frame transport; a second resource kind.
-- Reset of perf counters; sampling profilers; grading span values.
-- Localised messages.
+- Aliases between protocol 2 and protocol 3, on a socket or in a declaration, or a kernel that serves both on one socket.
+- Selecting an owner for a connection. An operation that renames, aliases or shadows a built-in, `graph.inspect` included.
+- `where` operators other than equality, joins and aggregation.
+- Replay past the ring from the `kernel` source, or a durable kernel journal. A ledger source replays past the ring (§13).
+- Resuming a `query.subscribe` by cursor. Subscribe again for a fresh snapshot.
+- Rings or cursors merged across owners, fences or references that cross owners, routing by the `graph` in the arguments, and retirement by a client.
+- Generic node operations on observation, `cardo.*` or `domain_only` types, or a `force` flag past a provider's rules. Several `node.*` operations commit together only through `graph.batch` (§7.1).
+- A batch across graphs or owners, a batch inside a batch, or a stage held open between requests.
+- Fixes that a machine can apply. A `fix` is a sentence, and nothing in the kernel applies it.
+- Answers out of order for an operation that does not hold. Cancelling one call that is neither long nor bound to a command: hang up instead. A deadline that the wire puts on a held call. A setting for the number of outstanding calls.
+- `canvas-stream` or any other frame transport, or a second kind of resource.
+- Resetting the perf counters, sampling profilers, or grading the values of spans.
+- Messages in other languages.
 
 ## 34. Deferred
 
 | Item | State |
 |---|---|
-| Receipts that separate accepted / committed / persisted / replied | Not built; the journal is deferred (semantics §12). A receipt is the commit receipt. |
-| Currentness fields on results | Not built; semantics §9 gives currentness to cardo-execution. |
-| The `key`, `children` and `all` read predicates | Not built until a writer that contends needs them (ingest v1 §10). |
-| `cardo help`, `help search` and `cardo <mount> card` | The CLI verbs that print §4.2 (design §5.2), T-13565. `cardo <mount> describe` prints §4.1's `{operation}` and `{type}` reads. |
+| Receipts that separate accepted, committed, persisted and replied | Not built. A receipt is the receipt of a commit. The journal is deferred (core semantics §12). |
+| Currentness fields on results | Not built. Core semantics §9 gives currentness to `cardo-execution`. |
+| The node-scoped reads `key`, `children` and `all` | Not built until a writer that contends needs them (ingest §10). |
 
-Derived work (lattice v1 §9.5, r21) is served by kernels filling `App::derived`. Their discovery declares `job.start` (graph fence, optional opaque `context`), `job.status` (job id), `job.result` (job id, optional `allow_stale`) and `job.cancel` (job id). Commit responses and receipt details carry `scheduled: {job_id, binding}` or `scheduled: {error}`. The binding carries `fence: {graph, session, revision}`, `registry_generation` and unchanged `context`.
+**Derived work** (lattice §9.5) is built, for kernels that fill `App::derived`. A job computes a result from one state of a graph.
 
-Protocol 3 `resync` adds a `jobs` list from the same owner snapshot: each row identifies its job, graph and revision and has one `state` (`queued`, `running`, `succeeded`, `failed`, `canceled`, `obsolete`), with no `current` member. Every state change emits `job.changed`. Invalidation caused by a commit or graph lifecycle change shares that change's cause; a completion is an independent owner event, without a graph commit. `job.result` refuses `result_not_current` unless the state is `succeeded`, or `allow_stale` is true and product invalidation explicitly retained that payload. Late bytes are released; `job.status` keeps their arrival facts and opaque diagnostics. Protocol 2's resync reply is unchanged. `conformance/derived_suite.py` grades eager commit invalidation and graph-session replacement; its two break proxies must fail those assertions.
+- Discovery then declares `job.start` (a graph fence, and an optional opaque `context`), `job.status` (a job id), `job.result` (a job id, and an optional `allow_stale`) and `job.cancel` (a job id).
+- When a commit schedules a job, the answer and the receipt event's `detail` carry `scheduled: {job_id, binding}`, or `scheduled: {error}`. The `binding` is `{fence: {graph, session, revision}, registry_generation, context}`, with the context unchanged.
+- `resync` answers `jobs`, from the same snapshot as its graphs. A row names its job, graph and revision and has one `state`: `queued`, `running`, `succeeded`, `failed`, `canceled` or `obsolete`. It has no `current` member.
+- Every change of state is a `job.changed` event. When a commit or a change in a graph's lifecycle makes a job obsolete, the event has that change's cause. A job's completion is an event of the owner's own, and commits nothing to the graph.
+- `job.result` refuses `result_not_current` unless the state is `succeeded`, or `allow_stale` is true and the product chose to keep that payload when it invalidated the job.
+- A result that arrives too late is released. `job.status` keeps the facts of its arrival and its opaque diagnostics.
+
+`conformance/derived_suite.py` grades this: jobs made obsolete by a commit, by replacing a graph's session and by a module's reload, each with a break that must fail.
 
 ### Kernel-source discovery (lattice §7.1)
 
-A whole `registry.discover` includes `feeds: [{name, graph, operation, source,
-state}]` for declared kernel-source bindings. `source` is `{app, owner?, ledger}`
-or `{app, owner?, query}`. Feed state is current runtime state, including
-`source_unavailable`, and is read each time. Each node type also includes the
-read-only `address_fields: [{field, type}]` projection of its payload schema;
-`type` is null when unspecified. Container paths use `[]` for array elements
-and `.*` for map values. A client reconstructing declarations from discovery
-omits this computed member, as it omits `provider` and `fences_on`.
-Protocol 2 discovery retains its existing keys.
+- `feeds` in a whole `registry.discover` is `[{name, graph, operation, source, state}]`, one per declared feed from another kernel. `source` is `{app, owner?, ledger}` or `{app, owner?, query}`. `state` is the state now, `source_unavailable` included, and is read each time.
+- Every node type has `address_fields: [{field, type}]`, computed from the `address` fields in its payload schema. `type` is null when the schema does not name one. In `field`, `[]` stands for the elements of an array and `.*` for the values of a map.
+- A client that turns discovery back into declarations leaves out what is computed: `address_fields`, `provider` and `fences_on`, whose value goes back as `fences`.
 
-### Product profile applicability (T-13595)
+### Product profile applicability
 
-The conformance profile owns the flags of every host argv it supplies through
-`Profile.host_flags(argv)`; the default is the reference host's protocol/root
-flags. A profile may return no flags. Suite-created hosts use `serve_host`.
+These rules are for a product that runs the suite on its own kernel (§0).
 
-Classes derive graph, client write, generic edit and history applicability from
-native discovery and the graph policy actually opened by the profile. A kernel
-without graphs, types or graph/ingest operations grades graph classes n/a with a
-reason. Suite probe types cannot manufacture that capability. An ingest-only
-batch or history write is graded by its clean refusal. A product write without
-a generic type is still graded for batch atomicity using its own graph handler.
-Node identity comparisons use the profile's logical mapping; physical ids remain
-the sorting key of saved files and rows. Create-only refusal probes require a
-declared create operation; upsert's replacement behaviour is not a duplicate
-create error.
+- A profile owns the flags of every host command it supplies, through `Profile.host_flags(argv)`. The default is the reference host's flags, and a profile may return none. Hosts that the suite starts go through `serve_host`.
+- The suite works out what applies from native discovery and from the policy of the graph the profile really opened. A kernel with no graphs, types, or graph or ingest operations is N/A for the graph classes, with a reason. The suite's own probe types cannot supply that capability.
+- On an `ingest_only` graph, a batch or an undo is graded by its clean refusal. A product with a write but no generic type is still graded for batch atomicity, through its own graph handler.
+- Nodes are compared by the profile's logical mapping. The sort order of saved files and rows is still by physical id.
+- A probe that expects a duplicate create to be refused needs a declared create operation. An upsert that replaces is not a duplicate.
+- `just conformance` also grades a served reference profile through the lifecycle that products use, with module prefixes that differ from the provider fixtures.
+- A red proof picks the assertion that applies. A graph clients can write proves order and atomicity, and an `ingest_only` one proves the shape of the refusal. A class that needs a capability the kernel lacks does not count as an unproven one.
 
-The repository's conformance gate also grades a served reference profile through
-its shared product-host lifecycle, with module prefixes distinct from provider
-fixtures. Red proofs select the applicable assertion path: writable batches prove
-order and atomicity; an ingest-only batch proves the refusal shape. Classes that
-need an absent capability do not enter the red-proof denominator.
-
-Discovery compatibility: an actual configured default, including a single-owner `App` kernel, retains default-owner discovery and card identity. With no configured default, ownerless discovery uses the shared kernel catalog, including zero or multiple active owners; it never chooses a first or sole frame. Named discovery is unchanged. `Call.registry` always captures the kernel's registry.
+Which discovery a request without an owner gets is in §2. A handler's `Call.registry` is always the kernel's registry.
