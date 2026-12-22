@@ -602,3 +602,16 @@ fn a_keyed_write_that_may_have_landed_does_not_run_again() {
     value(durable.touch("another"));
     assert_eq!(durable.runs(), 2, "another key still runs");
 }
+
+/// The old name of [`ClientRole::Agent`] still works as a value and a pattern.
+#[test]
+fn the_agent_role_keeps_its_old_name() {
+    let role: ClientRole = ClientRole::Codex;
+    assert!(matches!(role, ClientRole::Codex));
+    assert_eq!(role, ClientRole::Agent);
+    assert_eq!(serde_json::to_value(role).unwrap(), "Agent");
+    assert_eq!(
+        serde_json::from_value::<ClientRole>(json!("Codex")).unwrap(),
+        role
+    );
+}

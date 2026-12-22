@@ -36,8 +36,9 @@ pub type ParticipantGeneration = u64;
 pub enum ClientRole {
     /// A graphical user interface.
     Gui,
-    /// A coding agent.
-    Codex,
+    /// An AI agent.
+    #[serde(alias = "Codex")]
+    Agent,
     /// A terminal user interface.
     Tui,
     /// Any other caller, such as a socket client.
@@ -45,6 +46,12 @@ pub enum ClientRole {
     /// The process that runs the owner. It may reset the actor, shut the owner
     /// down and cancel any client's command.
     Owner,
+}
+impl ClientRole {
+    /// The old name of [`Agent`](Self::Agent), usable as a value and in a
+    /// pattern.
+    #[allow(non_upper_case_globals)]
+    pub const Codex: Self = Self::Agent;
 }
 /// Whether the owner admits requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
