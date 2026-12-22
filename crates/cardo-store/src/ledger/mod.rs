@@ -1,5 +1,5 @@
-//! S1: the `LedgerSource` interface every cursored subscription reads
-//! (docs/cardo-subscriptions-v1.md §2), with S2, the reference ledger and its
+//! The [`LedgerSource`] interface every cursored subscription reads
+//! (docs/cardo-subscriptions-v1.md §2), with the reference ledger and its
 //! post-commit hub (§2.4), and the conformance kit any implementation runs
 //! against itself (§2.3).
 //!
@@ -21,19 +21,23 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+/// One row of a ledger.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LedgerRow {
+    /// The row's sequence number.
     pub seq: i64,
+    /// The product's name for what the row records.
     pub kind: String,
-    /// Never changes.
+    /// A JSON object that says what the row is about. It never changes.
     pub identity: Map<String, Value>,
-    /// May be compacted in place.
+    /// The row's content. It may be compacted in place.
     pub payload: Value,
 }
 
 /// One [`LedgerSource::read_after`], answered from one snapshot (invariant 2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReadBatch {
+    /// The ledger's incarnation in this snapshot.
     pub incarnation: String,
     /// Exclusive: rows at or below it may be gone (invariant 4).
     pub floor: i64,
@@ -63,10 +67,16 @@ pub struct ReadBatch {
 /// 9. [`fence_database`](LedgerSource::fence_database) names the file whose
 ///    consumer cursors the source's deletes honour.
 pub trait LedgerSource: Send + Sync {
+    /// The source's stable name. Cursors are stored under it.
     fn source(&self) -> &str;
+    /// The ledger's current incarnation (invariant 7).
     fn incarnation(&self) -> Result<String, SourceError>;
+    /// The highest seq ever allocated (invariant 5).
     fn head(&self) -> Result<i64, SourceError>;
+    /// The exclusive lower bound of retained rows (invariant 4).
     fn floor(&self) -> Result<i64, SourceError>;
+    /// Reads the rows above `after` that match `filter`, at most `limit`,
+    /// from one snapshot.
     fn read_after(
         &self,
         after: i64,
@@ -80,6 +90,7 @@ pub trait LedgerSource: Send + Sync {
     fn fence_database(&self) -> Option<PathBuf>;
 }
 
+/// Why a source could not answer.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SourceError {
@@ -92,6 +103,8 @@ pub enum SourceError {
 }
 
 impl SourceError {
+    /// The stable code: `source_unavailable`, `invalid_filter`, or the store
+    /// error's own.
     pub fn code(&self) -> &'static str {
         match self {
             Self::Unavailable(_) => "source_unavailable",
@@ -133,7 +146,7 @@ impl From<rusqlite::Error> for SourceError {
 }
 
 /// "Rows through this seq are committed": a hint of capacity 1 that holds
-/// only the latest value (§2.2).
+/// only the latest value (docs/cardo-subscriptions-v1.md §2.2).
 pub struct Wake {
     receiver: Receiver<i64>,
     _alive: Option<Arc<()>>,
@@ -211,6 +224,7 @@ impl Waker {
         }
     }
 
+    /// Whether the [`Wake`] still exists.
     pub fn is_alive(&self) -> bool {
         self.alive.strong_count() > 0
     }

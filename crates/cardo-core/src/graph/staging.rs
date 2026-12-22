@@ -25,7 +25,7 @@ impl<D: Rules> Graph<D> {
     }
 
     /// Stage a batch of kernel edits under any rules, such as an ingest run's
-    /// upserts and removes plus its cursor `PutById` (ingest spec §3.3).
+    /// upserts and removes plus its cursor `PutById` (ingest §3.3).
     /// The rules still run on the candidate.
     pub fn stage_core(
         &self,
@@ -150,7 +150,7 @@ impl<D: Rules> Graph<D> {
         })
     }
 
-    /// Begin a queued batch (design `cardo-lattice-v1.md` §5.7) under
+    /// Begin a queued batch (lattice §5.7) under
     /// `target`, checked now. Pure: the graph is unchanged until the stage
     /// [`finish_batch`](Self::finish_batch) answers is committed.
     pub fn begin_batch(

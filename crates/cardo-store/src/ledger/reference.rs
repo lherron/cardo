@@ -1,4 +1,4 @@
-//! S2: the reference ledger and its post-commit hub
+//! The reference ledger and its post-commit hub
 //! (docs/cardo-subscriptions-v1.md §2.4).
 //!
 //! Every ledger in a database shares one `AUTOINCREMENT` sequence, so a
@@ -29,10 +29,13 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    /// A handle on the ledger called `name`. It creates nothing; see
+    /// [`open`](Self::open).
     pub fn new(name: impl Into<String>) -> Self {
         Self { name: name.into() }
     }
 
+    /// The ledger's name, which is also its [`LedgerSource::source`].
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -162,7 +165,7 @@ impl Ledger {
 
     /// The ledger as a [`LedgerSource`], reading on its own connection from
     /// `connect`: one read transaction per call. The connection is opened
-    /// now, and again after any read error. The filter is `{}` or
+    /// now, and again after a SQLite error in a read. The filter is `{}` or
     /// `{"kinds": [..]}`, and the fence database is the connection's file.
     pub fn source(
         &self,
@@ -202,7 +205,7 @@ impl Ledger {
 
 type Connect = Box<dyn Fn() -> rusqlite::Result<Connection> + Send + Sync>;
 
-/// S2's [`LedgerSource`], from [`Ledger::source`].
+/// The reference ledger's [`LedgerSource`], from [`Ledger::source`].
 pub struct LedgerReader {
     ledger: String,
     connect: Connect,
@@ -409,7 +412,7 @@ impl LedgerSource for LedgerReader {
 /// returns, the hub confirms which of those seqs exist (a rolled-back append
 /// left none) and sends each ledger's highest to that ledger's wakes. It
 /// never announces before commit, and per ledger its announcements never
-/// decrease. HRC's hub does the same (`lifecycle-append-hub.ts`).
+/// decrease.
 #[derive(Clone, Default)]
 pub struct LedgerHub {
     state: Arc<Mutex<HubState>>,
@@ -423,6 +426,7 @@ struct HubState {
 }
 
 impl LedgerHub {
+    /// A hub with no wakes.
     pub fn new() -> Self {
         Self::default()
     }
@@ -466,7 +470,7 @@ impl LedgerHub {
     }
 
     /// Test seam: the next [`transact`](Self::transact) panics after its
-    /// `COMMIT` returns and before it announces (F4).
+    /// `COMMIT` returns and before it announces.
     #[doc(hidden)]
     pub fn panic_after_next_commit(&self) {
         self.lock().panic_after_commit = true;

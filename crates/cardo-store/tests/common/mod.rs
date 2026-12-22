@@ -1,5 +1,6 @@
-//! A product's file for the C3/C4/C7 tests: cardo-store's set beside a small
-//! ledger of the product's own (`rows`, `ledger`), deleted through C7.
+//! A product's file for the cursor, idempotency and retention tests:
+//! cardo-store's set beside a small ledger of the product's own (`rows`,
+//! `ledger`), deleted through `cardo_store::retention`.
 
 #![allow(dead_code)]
 
@@ -25,8 +26,7 @@ const PRODUCT_SET: [Migration; 1] = [Migration {
 }];
 const PRODUCT: Migrations = Migrations::new("product", &PRODUCT_SET);
 
-/// A fresh file. Short paths: these tests never bind a socket, but keep the
-/// habit.
+/// A path for a fresh database, in its own new directory.
 pub fn db_path(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -58,7 +58,7 @@ pub fn append(conn: &Connection, count: usize) {
     }
 }
 
-/// The ledger's position as read in `conn`'s current transaction.
+/// The ledger's floor as read in `conn`'s current transaction.
 pub fn floor(conn: &Connection) -> Cursor {
     conn.query_row("SELECT incarnation, floor FROM ledger", [], |row| {
         Ok(Cursor::new(row.get::<_, String>(0)?, row.get(1)?))

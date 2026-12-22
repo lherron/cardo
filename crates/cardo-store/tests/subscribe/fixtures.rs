@@ -293,8 +293,7 @@ impl DbHandler for Recorder {
     }
 }
 
-/// The external target: it dedupes on the key and counts every perform
-/// attempt that reaches it, per key.
+/// What the external target does with one perform.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Answer {
     /// Writes the effect and answers `Landed`.
@@ -315,6 +314,8 @@ struct Mail {
     seq: i64,
 }
 
+/// The external target: it dedupes on the key and counts every perform
+/// attempt that reaches it, per key.
 struct Target {
     path: PathBuf,
     /// The answer for each perform this process makes, in order; `Land`

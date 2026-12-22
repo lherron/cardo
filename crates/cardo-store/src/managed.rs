@@ -1,4 +1,8 @@
-//! The managed database shared by handlers and services (store v1).
+//! The managed database shared by a kernel's handlers and services
+//! (docs/cardo-store-v1.md §1), and the durable keys of its wire calls (§3).
+//!
+//! A runtime uses the call markers here ([`CallWrites`], [`enter_call`],
+//! [`call_wrote`]) to know whether a call that failed may have written.
 use crate::ledger::{Ledger, LedgerHub, LedgerReader};
 use crate::{Migrations, Mode, error::Result};
 use rusqlite::{Connection, Transaction};
@@ -12,10 +16,12 @@ use std::{
     time::Duration,
 };
 
-/// Write accounting survives a parked call and clones sent to other threads.
+/// Whether one call attempted a managed write. Clones share the marker, so it
+/// survives a parked call and handles sent to other threads.
 #[derive(Clone, Default)]
 pub struct CallWrites(Arc<AtomicBool>);
 impl CallWrites {
+    /// Whether a managed write was attempted under this marker.
     pub fn wrote(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
@@ -24,19 +30,24 @@ impl CallWrites {
     }
 }
 thread_local! { static WROTE: RefCell<CallWrites> = RefCell::new(CallWrites::default()); }
-/// Enter or resume one call on the current thread.
+/// Makes `writes` the current call's marker on this thread, when a call
+/// starts or resumes.
 pub fn enter_call(writes: &CallWrites) {
     WROTE.with(|v| *v.borrow_mut() = writes.clone());
 }
-/// Begin an unfenced call's effect accounting on this thread.
+/// Starts a call with a fresh marker on this thread.
 pub fn begin_call() {
     enter_call(&CallWrites::default());
 }
-/// Whether a managed write was attempted in this call.
+/// Whether this thread's current call attempted a managed write.
 pub fn call_wrote() -> bool {
     WROTE.with(|v| v.borrow().wrote())
 }
 
+/// A managed database: one shared writer connection with its [`LedgerHub`]
+/// and subscription registry. Clones share all three.
+///
+/// Most kernels get one from `cardo_app::App::store` rather than opening it.
 #[derive(Clone)]
 pub struct Store(Arc<Inner>, Option<CallWrites>);
 struct Inner {
@@ -46,6 +57,13 @@ struct Inner {
     subscriptions: crate::subscribe::SubscriptionRegistry,
 }
 impl Store {
+    /// Opens or creates the database at `path`, with its parent directories.
+    /// It sets WAL, full synchronous writes, foreign keys and a five-second
+    /// busy timeout. It then applies [`schema()`](crate::schema()) and after
+    /// it `migrations`.
+    ///
+    /// Wire calls left in flight by a stopped kernel become uncertain here,
+    /// so call this only while no other process serves the same file.
     pub fn open(
         path: impl AsRef<Path>,
         migrations: Option<Migrations>,
@@ -90,7 +108,8 @@ impl Store {
             None,
         ))
     }
-    /// A handler handle whose clones retain this call's write marker.
+    /// A handle for the current call: a write through it or any clone, on any
+    /// thread, marks that call as having written.
     pub fn for_call(&self) -> Self {
         Self(self.0.clone(), Some(WROTE.with(|v| v.borrow().clone())))
     }
@@ -100,11 +119,13 @@ impl Store {
             marker.mark();
         }
     }
+    /// The path the database was opened at.
     pub fn path(&self) -> &Path {
         &self.0.path
     }
-    /// Read through a separate read-only connection, so SQL cannot bypass
-    /// write accounting and a read callback never holds the writer mutex.
+    /// Runs `body` on a separate read-only connection opened for this call, so
+    /// SQL cannot bypass write accounting and a read never holds the writer
+    /// mutex.
     pub fn read<T>(&self, body: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn =
             Connection::open_with_flags(self.path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -112,9 +133,12 @@ impl Store {
         conn.execute_batch("PRAGMA query_only=ON;")?;
         body(&conn)
     }
-    /// One store transaction. A graph commit is a separate transaction.
-    /// Mark before entering: even a panic after commit cannot lose the signal.
+    /// Runs `body` in one `BEGIN IMMEDIATE` transaction, commits it when `body`
+    /// returns `Ok`, and then announces the ledger rows it appended. A graph
+    /// commit is a separate transaction. `body` must not write through this
+    /// store again: it holds the writer mutex.
     pub fn write<T>(&self, body: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        // Mark before entering: even a panic after commit cannot lose the signal.
         self.mark_write();
         let mut conn = self.0.conn.lock().unwrap_or_else(|p| p.into_inner());
         self.0.hub.transact(&mut conn, body)
@@ -124,6 +148,9 @@ impl Store {
         let mut conn = self.0.conn.lock().unwrap_or_else(|p| p.into_inner());
         body(&mut conn)
     }
+    /// A reader of the ledger `name`, woken by this store's committed
+    /// appends. It creates the ledger when it doesn't exist, which counts as
+    /// a write.
     pub fn ledger(&self, name: &str) -> Result<LedgerReader> {
         let ledger = Ledger::new(name);
         self.write(|tx| ledger.open(tx).map(|_| ()))?;
@@ -134,10 +161,12 @@ impl Store {
             })?
             .announced_by(&self.0.hub))
     }
+    /// The registry that lists this store's subscriptions.
     pub fn subscriptions(&self) -> &crate::subscribe::SubscriptionRegistry {
         &self.0.subscriptions
     }
-    /// Tick a scheduler against this database with the caller's clock.
+    /// Ticks a scheduler against this database with the caller's clock, in Unix
+    /// milliseconds. It counts as a write.
     pub fn tick(
         &self,
         scheduler: &mut crate::timers::Scheduler,
@@ -185,14 +214,22 @@ fn inspect_slot(tx: &Transaction<'_>, scope: &str, key: &str) -> Result<Slot> {
     )
 }
 
-/// The durable call table's answer, with an opaque serialized outcome.
+/// What [`Store::claim_call`] found.
 pub enum CallClaim {
+    /// The key was free and is now claimed. Perform the call.
     Perform,
+    /// Another call holds the key and has not settled.
     InFlight,
+    /// The key's call finished; this is its stored outcome.
     Done(serde_json::Value),
+    /// The key's outcome is unknown, or the key belongs to a row that isn't a
+    /// wire call. Don't perform.
     Uncertain,
 }
 impl Store {
+    /// Claims `(scope, key)` for the wire call `command` and commits the
+    /// claim. It first prunes the scope's settled calls older than `horizon`.
+    /// This doesn't count as a write by the call.
     pub fn claim_call(
         &self,
         scope: &str,
@@ -227,6 +264,10 @@ impl Store {
             Ok(claim)
         })
     }
+    /// Settles the wire call that `command` claimed. The state `done` stores
+    /// `outcome`, `uncertain` keeps the key with an unknown outcome, and any
+    /// other state releases the key. It does nothing unless the row is in
+    /// flight and claimed by `command`.
     pub fn settle_call(
         &self,
         scope: &str,
@@ -274,6 +315,9 @@ impl Store {
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
         Ok(conn)
     }
+    /// Starts a [DB-only subscription](crate::subscribe::subscribe_db) on a
+    /// new connection to this database, listed in
+    /// [`subscriptions`](Self::subscriptions). It counts as a write.
     pub fn subscribe_db<
         S: crate::ledger::LedgerSource + 'static,
         H: crate::subscribe::DbHandler + 'static,
@@ -295,6 +339,10 @@ impl Store {
             Some(self.0.subscriptions.clone()),
         )
     }
+    /// Starts an [external-mode
+    /// subscription](crate::subscribe::subscribe_external) on a new
+    /// connection to this database, listed in
+    /// [`subscriptions`](Self::subscriptions). It counts as a write.
     pub fn subscribe_external<
         S: crate::ledger::LedgerSource + 'static,
         H: crate::subscribe::ExternalHandler + 'static,
@@ -316,6 +364,8 @@ impl Store {
             Some(self.0.subscriptions.clone()),
         )
     }
+    /// Starts a [`Driver`](crate::timers::Driver) for `scheduler` on a new
+    /// connection to this database. It counts as a write.
     pub fn timers(
         &self,
         scheduler: crate::timers::Scheduler,

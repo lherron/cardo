@@ -1,4 +1,5 @@
-//! C1: a numbered migrations runner over the product's connection.
+//! A numbered migrations runner over the product's connection
+//! (docs/cardo-store-v1.md §2).
 //!
 //! A product declares one [`Migrations`] set per component, numbered `1..=n`.
 //! The ledger table [`LEDGER_TABLE`] records each applied migration under its
@@ -26,13 +27,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The one ledger table every component's migrations are recorded in.
 pub const LEDGER_TABLE: &str = "cardo_migrations";
 
+/// One numbered step of a component's schema.
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
+    /// The migration's number: its position in the set, from 1.
     pub version: u32,
+    /// The name recorded with it. A file whose recorded name differs is
+    /// refused.
     pub name: &'static str,
+    /// What the migration runs.
     pub step: Step,
 }
 
+/// How a migration changes the schema.
 #[derive(Debug, Clone, Copy)]
 pub enum Step {
     /// Statements run inside the batch transaction.
@@ -40,11 +47,14 @@ pub enum Step {
     /// One table rebuilt (create the new table, copy, drop the old, rename)
     /// with foreign keys off; `sql` holds the whole procedure for `table`.
     Rebuild {
+        /// The table being rebuilt. It can't be empty, and errors name it.
         table: &'static str,
+        /// The whole rebuild procedure.
         sql: &'static str,
     },
 }
 
+/// Whether [`Migrations::migrate`] applies what is pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Apply every pending migration.
@@ -63,11 +73,13 @@ pub struct SchemaStatus {
 }
 
 impl SchemaStatus {
+    /// Whether the file has every migration this binary knows.
     pub fn is_current(&self) -> bool {
         self.applied == self.known
     }
 }
 
+/// What [`Migrations::migrate`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     /// Versions this call applied, in order.
@@ -78,20 +90,27 @@ pub struct Report {
     pub version: u32,
 }
 
+/// Why a migration or a schema check refused or failed.
 #[derive(Debug)]
 pub enum MigrateError {
     /// The declared set is not numbered `1..=n` or names an empty table.
     InvalidSet(String),
     /// The file holds migrations this binary does not know.
     BehindSchema {
+        /// The component whose migrations were checked.
         component: &'static str,
+        /// The highest version recorded in the file.
         applied: u32,
+        /// The highest version this binary knows.
         known: u32,
     },
     /// The ledger disagrees with the declared set at `version`.
     Divergent {
+        /// The component whose migrations were checked.
         component: &'static str,
+        /// The first version that disagrees.
         version: u32,
+        /// What disagrees, for a person to read.
         detail: String,
     },
     /// The connection is inside a transaction; batches and rebuilds need
@@ -99,12 +118,18 @@ pub enum MigrateError {
     InTransaction,
     /// A rebuild left foreign keys that `foreign_key_check` reports.
     ForeignKeyViolation {
+        /// The rebuild's version.
         version: u32,
+        /// The table it rebuilt.
         table: &'static str,
+        /// How many violations the check reported.
         violations: usize,
     },
+    /// Any other SQLite error.
     Sqlite {
+        /// The migration that was running, or `None` outside one.
         version: Option<u32>,
+        /// The error SQLite returned.
         source: rusqlite::Error,
     },
 }
@@ -168,6 +193,7 @@ impl From<rusqlite::Error> for MigrateError {
     }
 }
 
+/// The result of a migration call.
 pub type Result<T> = std::result::Result<T, MigrateError>;
 
 /// One component's migrations, numbered `1..=n` in order.
@@ -178,6 +204,8 @@ pub struct Migrations {
 }
 
 impl Migrations {
+    /// Declares `component`'s migrations. The numbering is checked when the
+    /// set is used, not here.
     pub const fn new(component: &'static str, migrations: &'static [Migration]) -> Self {
         Self {
             component,
@@ -185,6 +213,7 @@ impl Migrations {
         }
     }
 
+    /// The component name the migrations are recorded under.
     pub fn component(&self) -> &'static str {
         self.component
     }

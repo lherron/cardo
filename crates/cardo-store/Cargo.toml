@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Product-neutral SQLite primitives over the product's own connection"
+description = "Durable SQLite primitives: ledgers, cursors, idempotency keys, timers and subscriptions"
 
 [lib]
 name = "cardo_store"

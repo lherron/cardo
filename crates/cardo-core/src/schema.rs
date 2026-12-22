@@ -21,74 +21,104 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+/// What a JSON value must look like. The wire form is an object tagged by `kind`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Schema {
+    /// Any JSON number within the bounds.
     Number(NumberSchema),
+    /// A JSON integer within the bounds; `1.0` is refused.
     Integer(NumberSchema),
+    /// `true` or `false`.
     Boolean(BooleanSchema),
+    /// A string, optionally nonblank, matching a pattern or bounded in length.
     String(StringSchema),
+    /// One of a closed list of strings.
     Enum(EnumSchema),
+    /// An object with a closed set of declared fields.
     Object(ObjectSchema),
+    /// A list of values of one schema.
     Array(ArraySchema),
+    /// The id of a node in the same graph, or a list of ids.
     Reference(ReferenceSchema),
+    /// A reference to a node, or an inline value in its place.
     ReferenceOrLiteral(ReferenceOrLiteralSchema),
+    /// A named port of a node in the same graph, or a list of them.
     PortReference(PortReferenceSchema),
     /// Any non-null value, unchecked: for values a provider keeps opaque.
     Json(JsonSchema),
+    /// An object with any string keys and values of one schema.
     Map(MapSchema),
+    /// A file an operation reads.
     FileIn(FileSchema),
+    /// A file an operation produces.
     FileOut(FileSchema),
-    /// A cross-app address: shape only, never a local reference.
+    /// The address of a node in another kernel: shape only, never a local reference.
     Address(AddressSchema),
 }
 
-/// The optional type is discovery metadata, not a foreign constraint.
+/// Options of `address`. The optional type is discovery metadata: nothing checks
+/// it against the other kernel.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AddressSchema {
+    /// What the address points at, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The node type a reader can expect there; `None` when not declared.
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub type_name: Option<String>,
 }
 
+/// Options of `number` and `integer`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NumberSchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The lowest value admitted; `None` for no lower bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<f64>,
+    /// The highest value admitted; `None` for no upper bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maximum: Option<f64>,
+    /// Refuse a value equal to `minimum`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub exclusive_minimum: bool,
+    /// Refuse a value equal to `maximum`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub exclusive_maximum: bool,
+    /// The value a reader may assume when the field is absent. The checker never fills
+    /// it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<f64>,
+    /// A label for the unit, such as `px`. The checker does not use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
 }
 
+/// Options of `boolean`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BooleanSchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The value a reader may assume when the field is absent. The checker never fills
+    /// it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<bool>,
 }
 
+/// Options of `string`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StringSchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Refuse a string that is empty or only whitespace.
     #[serde(default, skip_serializing_if = "is_false")]
     pub nonblank: bool,
     /// Unanchored, as in JSON Schema: anchor with `^…$` for a full match.
@@ -99,12 +129,14 @@ pub struct StringSchema {
     pub max_length: Option<u64>,
 }
 
+/// Options of `enum`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnumSchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The admitted strings: at least one, without repeats.
     pub values: Vec<String>,
 }
 
@@ -112,26 +144,31 @@ pub struct EnumSchema {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectSchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Field name to the schema of its value.
     #[serde(default)]
     pub fields: BTreeMap<String, Schema>,
+    /// Fields that must be present. Each must be declared in `fields`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required: Vec<String>,
     /// Fields that may hold an explicit `null`, stored as authored and
-    /// distinct from absent (D2.b).
+    /// distinct from absent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nullable: Vec<String>,
 }
 
+/// Options of `array`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArraySchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The schema of every item.
     pub items: Box<Schema>,
+    /// The most items admitted; `None` for no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_length: Option<u64>,
 }
@@ -141,26 +178,36 @@ pub struct ArraySchema {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Targets {
+    /// Admitted node types, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<String>,
+    /// Admitted capabilities, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
 }
 
+/// What deleting a referenced node does to the node that holds the reference.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnDelete {
+    /// Refuse the delete, unless the holder is deleted in the same batch.
     #[default]
     Refuse,
+    /// Remove the reference and keep the holder. A single reference that is an
+    /// array item cannot be removed, so its target's delete is refused.
     Clear,
+    /// Delete the holder too.
     Cascade,
 }
 
+/// Whether a reference field holds one reference or a list.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cardinality {
+    /// One reference.
     #[default]
     One,
+    /// A list of references, possibly empty.
     List,
 }
 
@@ -168,13 +215,16 @@ pub enum Cardinality {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReferenceSchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The nodes the reference may name.
     #[serde(default)]
     pub targets: Targets,
+    /// What happens to the holder when the target is deleted.
     #[serde(default)]
     pub on_delete: OnDelete,
+    /// Whether the value is one reference or a list.
     #[serde(default)]
     pub cardinality: Cardinality,
 }
@@ -184,10 +234,12 @@ pub struct ReferenceSchema {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReferenceOrLiteralSchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The rules for the `ref` form.
     pub reference: ReferenceSchema,
+    /// The schema of the `literal` form's value.
     pub literal: Box<Schema>,
 }
 
@@ -196,27 +248,30 @@ pub struct ReferenceOrLiteralSchema {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortReferenceSchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The node the port belongs to. Cardinality and on-delete come from here too.
     pub reference: ReferenceSchema,
 }
 
+/// Options of `json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JsonSchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
 }
 
-/// An open map (design §6.1): string keys, values of one schema. Its values
+/// An open map (lattice §6.1): string keys, values of one schema. Its values
 /// may not hold references.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MapSchema {
+    /// The schema of every value.
     pub values: Box<Schema>,
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// Whether an entry may hold an explicit `null`, stored as authored and
@@ -226,13 +281,13 @@ pub struct MapSchema {
     pub nullable_values: bool,
 }
 
-/// A file on the kernel's filesystem (design §5.5): the value is
+/// A file on the kernel's filesystem (lattice §5.5): the value is
 /// `{"path": <absolute>}`. `file_in` belongs in an operation's input,
 /// `file_out` in its output. There is no bytes form.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileSchema {
-    /// Prose for this node (design §6.1): what the value means.
+    /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
 }
@@ -242,9 +297,11 @@ pub struct FileSchema {
 pub struct Pattern(Regex);
 
 impl Pattern {
+    /// Compiles `source`, or returns the syntax error.
     pub fn new(source: &str) -> Result<Self, regex::Error> {
         Regex::new(source).map(Self)
     }
+    /// The pattern as it was written.
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
@@ -278,13 +335,19 @@ fn is_false(value: &bool) -> bool {
 /// (`docs/cardo-wire-v3.md` §15): `{"expected": ...}` or `{"use": ...}` where it is known.
 #[derive(Clone, Eq, PartialEq)]
 pub struct Violation {
+    /// Where the problem is: a value's path or a declaration's; empty for the whole
+    /// request.
     pub path: String,
+    /// The code of the rule that failed, such as `required`.
     pub rule: String,
+    /// What is wrong, in a sentence.
     pub message: String,
+    /// What to send instead, when the rule knows.
     pub fix: Option<Value>,
 }
 
 impl Violation {
+    /// A violation with no fix.
     pub fn new(path: &str, rule: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             path: path.into(),
@@ -294,13 +357,14 @@ impl Violation {
         }
     }
 
+    /// This violation with `fix` set.
     pub fn with_fix(mut self, fix: Value) -> Self {
         self.fix = Some(fix);
         self
     }
 }
 
-/// Without `fix`, so a refusal message built from it reads as before.
+/// Omits `fix`, so a refusal message built from this form stays short.
 impl fmt::Debug for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Violation")
@@ -317,9 +381,12 @@ impl fmt::Display for Violation {
     }
 }
 
+/// One step of a path into a JSON value.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PathSegment {
+    /// The value of this object key.
     Key(String),
+    /// The array item at this zero-based index.
     Index(usize),
 }
 
@@ -340,25 +407,35 @@ pub fn render_path(prefix: &str, path: &[PathSegment]) -> String {
     out
 }
 
+/// Which schema kind holds a reference, and so what the value looks like.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReferenceKind {
+    /// A `reference`: the id itself.
     Reference,
+    /// A `reference_or_literal`: `{"ref": id}`.
     ReferenceOrLiteral,
+    /// A `port_reference`: `{"node": id, "port": name}`.
     PortReference,
 }
 
 /// A declared step into a value: a named field, or every array item.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeclaredStep {
+    /// The object field of this name.
     Field(String),
+    /// Every item of an array.
     Items,
 }
 
 /// A reference field as declared, independent of any value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredReference<'a> {
+    /// Steps from the layer's root to the field. A `list` reference adds no step for
+    /// its items.
     pub path: Vec<DeclaredStep>,
+    /// The kind of field.
     pub kind: ReferenceKind,
+    /// The declared targets, on-delete rule and cardinality.
     pub spec: &'a ReferenceSchema,
 }
 
@@ -367,14 +444,20 @@ pub struct DeclaredReference<'a> {
 /// object, including the list index for a `list` reference.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeldReference<'a> {
+    /// Steps from the layer's root to the reference.
     pub path: Vec<PathSegment>,
+    /// The kind of field that holds it.
     pub kind: ReferenceKind,
+    /// The declared targets, on-delete rule and cardinality.
     pub spec: &'a ReferenceSchema,
+    /// The id of the node referred to.
     pub target: String,
+    /// The port named, for a port reference; `None` otherwise.
     pub port: Option<String>,
 }
 
 impl Schema {
+    /// An object schema with these fields, none of them required, and no description.
     pub fn object(fields: impl IntoIterator<Item = (&'static str, Schema)>) -> Self {
         Self::Object(ObjectSchema {
             fields: fields
@@ -441,6 +524,7 @@ impl Schema {
         }
     }
 
+    /// The schema's `kind` tag on the wire, such as `number`.
     pub fn kind_name(&self) -> &'static str {
         match self {
             Self::Number(_) => "number",

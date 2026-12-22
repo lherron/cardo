@@ -3,18 +3,24 @@
 use super::*;
 
 impl Candidate {
+    /// The node with this id as the edits so far left it.
     pub fn get(&self, id: &str) -> Option<&Arc<Node>> {
         self.nodes.get(id)
     }
+    /// Every node by id, in id order.
     pub fn nodes(&self) -> &OrdMap<String, Arc<Node>> {
         &self.nodes
     }
+    /// The ids created, changed and deleted so far.
     pub fn changes(&self) -> &Changes {
         &self.changes
     }
+    /// The graph revision this candidate was copied from.
     pub fn base_revision(&self) -> u64 {
         self.base_revision
     }
+    /// Adds a node and stamps both its revisions with the next one. Refuses an id
+    /// already in use.
     pub fn create(&mut self, mut node: Node) -> Result<(), Refusal> {
         if self.nodes.contains_key(&node.id) {
             return Err(err("duplicate_id", &node.id));
@@ -99,6 +105,7 @@ impl Candidate {
         Ok(())
     }
 
+    /// Replaces a node's whole payload or domain-attribute object.
     pub fn replace_layer(
         &mut self,
         id: &str,
@@ -111,6 +118,7 @@ impl Candidate {
             Ok(())
         })
     }
+    /// Sets one top-level field of a layer.
     pub fn set_field(
         &mut self,
         id: &str,
@@ -162,6 +170,7 @@ impl Candidate {
         }
         self.replace_layer(id, NodeLayer::Payload, payload, context)
     }
+    /// Sets a node's link in one declared hierarchy, replacing the link it had.
     pub fn set_link(
         &mut self,
         id: &str,
@@ -324,7 +333,7 @@ impl Candidate {
     /// and domain attributes and keep its id, or create it with a minted id
     /// (prefix: the type name). An identical replace changes nothing.
     ///
-    /// Key-addressed targets (ingest §2.1, T-12184) resolve first, against
+    /// Key-addressed targets (ingest §2.1) resolve first, against
     /// the candidate as earlier edits left it: each `placements` parent, and
     /// each `{type, key}` at a position the type's payload or domain schema
     /// declares a reference. The node stores the resolved ids. A named
@@ -474,6 +483,8 @@ impl Candidate {
         self.create(node.rooted(context))
     }
 
+    /// Checks the structure of every node, and the schemas of the created and changed
+    /// ones.
     pub fn validate(&self, context: &Context) -> Result<(), Refusal> {
         self.validate_selected(context, false)
     }

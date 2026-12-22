@@ -1,5 +1,5 @@
-//! C5: durable timers and periodic tasks over the product's connection.
-//! This generalizes the ingest scheduler (docs/cardo-ingest-v1.md §6).
+//! Durable timers and periodic tasks over the product's connection
+//! (docs/cardo-store-v1.md §4).
 //!
 //! A timer is a `cardo_timers` row, `(kind, key)` with a `fire_at_ms` and an
 //! opaque payload. [`schedule`] writes it on whatever connection or
@@ -39,17 +39,23 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// One armed timer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Timer {
+    /// Which handler fires it (see [`Scheduler::on_timer`]).
     pub kind: String,
+    /// The timer's key, unique within `kind`.
     pub key: String,
+    /// When it is due, in Unix milliseconds.
     pub fire_at_ms: i64,
+    /// The text given to [`schedule`]. cardo doesn't interpret it.
     pub payload: String,
     /// Bumped by every [`schedule`] and re-arm. A fire removes or re-arms only
     /// the revision it fired, so a handler that reschedules its own key wins.
     pub revision: i64,
     /// Failed fires since the timer was last armed.
     pub attempts: u32,
+    /// The error from the latest failed fire since the timer was last armed.
     pub last_error: Option<String>,
 }
 
@@ -58,10 +64,12 @@ pub struct Timer {
 pub enum Fire {
     /// Remove the row.
     Done,
-    /// Keep the row and fire it again at this time.
+    /// Keep the row and fire it again at this time, in Unix milliseconds.
     Rearm(i64),
 }
 
+/// What a timer or periodic handler fails with. Its text is stored as the
+/// row's `last_error`.
 pub type HandlerError = Box<dyn std::error::Error + Send + Sync>;
 
 type TimerHandler = Box<dyn FnMut(&Transaction<'_>, &Timer) -> HandlerResult<Fire> + Send>;
@@ -102,6 +110,7 @@ pub fn cancel(conn: &Connection, kind: &str, key: &str) -> Result<bool> {
     )? > 0)
 }
 
+/// The timer armed under `(kind, key)`, or `None`.
 pub fn get(conn: &Connection, kind: &str, key: &str) -> Result<Option<Timer>> {
     require(conn, TIMERS)?;
     Ok(conn
@@ -142,27 +151,35 @@ fn timer_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Timer> {
 /// A periodic task's durable record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeriodicStatus {
+    /// The task's name.
     pub name: String,
+    /// The time from one run to the next, in milliseconds.
     pub interval_ms: i64,
+    /// When it is next due, in Unix milliseconds.
     pub next_due_ms: i64,
+    /// Every run so far, failed ones included.
     pub runs: u32,
     /// Failed runs since the last successful one.
     pub failures: u32,
+    /// The latest run's time in Unix milliseconds; `None` before the first.
     pub last_run_ms: Option<i64>,
+    /// The latest successful run's time in Unix milliseconds.
     pub last_ok_ms: Option<i64>,
     /// The most recent error, kept after a later success; `failures` says
     /// whether the task is failing now.
     pub last_error: Option<String>,
+    /// When `last_error` happened, in Unix milliseconds.
     pub last_error_ms: Option<i64>,
 }
 
 impl PeriodicStatus {
+    /// Whether the latest run failed.
     pub fn is_failing(&self) -> bool {
         self.failures > 0
     }
 }
 
-/// The status op: every registered periodic task, by name. Never writes.
+/// Every periodic task ever registered in the file, by name. Never writes.
 pub fn status(conn: &Connection) -> Result<Vec<PeriodicStatus>> {
     require(conn, TIMERS)?;
     let mut statement = conn.prepare(
@@ -223,6 +240,8 @@ impl Default for Scheduler {
 }
 
 impl Scheduler {
+    /// A scheduler with no handlers, retrying a failed timer after one
+    /// second.
     pub fn new() -> Self {
         Self {
             timers: HashMap::new(),
@@ -474,6 +493,8 @@ pub struct Driver {
 }
 
 impl Driver {
+    /// Starts the thread, which ticks at once. Dropping the driver ends the
+    /// thread without waiting for it; [`stop`](Self::stop) waits.
     pub fn spawn(mut scheduler: Scheduler, mut conn: Connection, max_sleep: Duration) -> Self {
         let (signals, inbox) = mpsc::channel();
         let last_error = Arc::new(Mutex::new(None));

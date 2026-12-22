@@ -1,19 +1,20 @@
-//! The S1 conformance kit (docs/cardo-subscriptions-v1.md §2.3): any
-//! [`LedgerSource`] runs [`run`] against itself. S2 runs it in cardo, and
-//! HRC's Rust ledger runs it once it exists.
+//! The conformance kit for [`LedgerSource`]
+//! (docs/cardo-subscriptions-v1.md §2.3): any implementation runs [`run`]
+//! against itself in a test. cardo runs it over the reference ledger.
 //!
 //! `make` builds a fresh, empty source and a [`Mutator`] that writes to it.
 //! The kit drives a scripted history with interior holes, deletes at the
 //! head, compaction, pruning and a replaced incarnation, plus a leg that
-//! reads while another thread appends, and asserts invariants 1–7 after every
-//! step. A violated invariant panics with `S1 invariant <n> (<name>)`; a
-//! failed mutation or read panics with `S1 kit setup`, which is never an
-//! invariant's verdict.
+//! reads while another thread appends, and asserts invariants 1–7 as it
+//! goes. A violated invariant panics with `S1 invariant <n> (<name>)`, where
+//! S1 is the spec's label for this interface; a failed mutation or read
+//! panics with `S1 kit setup`, which is never an invariant's verdict.
 
 use super::{LedgerRow, LedgerSource, ReadBatch};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+/// What a [`Mutator`] call fails with. The kit reports it as a setup failure.
 pub type KitError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Writes to the source under test. Each call commits before it returns.
@@ -26,8 +27,8 @@ pub trait Mutator: Send {
         payload: &Value,
     ) -> Result<i64, KitError>;
     /// Allocates at least one seq that never becomes a row of this source,
-    /// so its seqs have a hole (S2: an append to another ledger in the same
-    /// database).
+    /// so its seqs have a hole. The reference ledger's hole is an append to
+    /// another ledger in the same database.
     fn hole(&mut self) -> Result<(), KitError>;
     /// Deletes one row.
     fn delete(&mut self, seq: i64) -> Result<(), KitError>;

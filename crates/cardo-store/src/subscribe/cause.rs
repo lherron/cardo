@@ -1,6 +1,6 @@
 //! A receipt's cause (`docs/cardo-wire-v3.md` §18): the ledger form, and the
 //! scope the external driver sets around each perform so a kernel call made
-//! there names the row being performed without passing it (D2.5).
+//! there names the row being performed without passing it.
 
 use crate::cursors::Cursor;
 use serde_json::{Value, json};

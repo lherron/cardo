@@ -2,8 +2,8 @@
 //! and receipts over one graph's data.
 //!
 //! `Graph` is the only way outside this crate to reach a new graph
-//! state. It owns the one revision counter (inside its `GraphData`), the session,
-//! history. Every write names a `Target`; a refusal changes
+//! state. It owns the one revision counter (inside its `GraphData`), the session
+//! and the history. Every write names a `Target`; a refusal changes
 //! nothing. Receipts are returned, never persisted here.
 
 mod core_edits;
@@ -27,18 +27,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type Nodes = OrdMap<String, Arc<Node>>;
 
-/// A value check prepared by the host's Rust rules for a stage, never a load.
+/// A named value check that Rust rules ask for on a stage, never on a load.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreparedCheck {
+    /// The provider that declares the check.
     pub provider: String,
+    /// The check's name in that provider's `checks`.
     pub check: String,
+    /// The JSON value handed to the check.
     pub value: Value,
+    /// Prefix for the path of each violation the check reports; may be empty.
     pub path: String,
 }
 
-/// Which existing stage boundary prepares checks. Ingest keeps its legacy
-/// type-validate refusal, and migration never reruns named directory checks.
+/// Which kind of stage is being checked. Only an ordinary one asks the rules for
+/// named checks. An ingest stage still lists type validates, because the runtime
+/// refuses an ingest edit that needs one. A migration never reruns a module's
+/// named checks.
 #[derive(Clone, Copy, Debug)]
 enum CheckMode {
     Ordinary,
@@ -48,6 +54,7 @@ enum CheckMode {
 
 /// A product's Rust layer: its edit kinds and whole-graph rules.
 pub trait Rules {
+    /// One edit of the product's own vocabulary.
     type Edit: Clone;
     /// Apply edits to the candidate only (stage step 3).
     fn apply(
@@ -73,8 +80,8 @@ pub trait Rules {
     ) -> Result<(), Refusal> {
         self.validate(nodes, context)
     }
-    /// Directory predicates for ordinary stages, excluding ingest and migration. These
-    /// run in the extension boundary before commit, including dry runs.
+    /// Named module checks to run on an ordinary stage; ingest and migration
+    /// stages do not ask. They run before commit, and on dry runs too.
     fn checks(&self, _nodes: &Nodes, _changes: &Changes, _context: &Context) -> Vec<PreparedCheck> {
         Vec::new()
     }
@@ -91,11 +98,15 @@ pub trait Rules {
     }
 }
 
+/// How many commits a graph keeps in memory for undo.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HistoryPolicy {
+    /// Keep nothing: undo is refused `history_unavailable`.
     None,
+    /// Keep at most this many commits, dropping the oldest first.
     Bounded(usize),
+    /// Keep every commit until the graph is loaded again or dropped.
     Full,
 }
 
@@ -103,7 +114,10 @@ pub enum HistoryPolicy {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Origin {
+    /// The operation that made the write, by name.
     pub operation: String,
+    /// A label for the kind of client that asked, such as `agent`. Nothing here
+    /// interprets it.
     pub client_role: String,
     /// Why, in the product's words (`docs/cardo-wire-v3.md` §18): an opaque JSON object the
     /// receipt carries verbatim.
@@ -112,6 +126,7 @@ pub struct Origin {
 }
 
 impl Origin {
+    /// An origin with no cause.
     pub fn new(operation: impl Into<String>, client_role: impl Into<String>) -> Self {
         Self {
             operation: operation.into(),
@@ -120,6 +135,7 @@ impl Origin {
         }
     }
 
+    /// This origin with `cause` set, or cleared by `None`.
     pub fn with_cause(mut self, cause: Option<Value>) -> Self {
         self.cause = cause;
         self
@@ -130,17 +146,24 @@ impl Origin {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FenceForm {
+    /// The whole-graph fence: graph id, session and revision.
     #[serde(rename = "whole_document")]
     WholeGraph,
+    /// The node-scoped fence: graph id, session and read predicates.
     NodeScoped,
+    /// No fence: the write named the current state explicitly.
     Current,
 }
 
+/// What kind of write a receipt records.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReceiptKind {
+    /// Edits were staged and committed.
     Commit,
+    /// The last commit still in history was undone.
     Undo,
+    /// The last undone commit was restored.
     Redo,
 }
 
@@ -148,24 +171,42 @@ pub enum ReceiptKind {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
+    /// `rcp-<n>`, unique within one [`Graph`] value and restarted by a new one.
     pub receipt_id: String,
+    /// Whether this was a commit, an undo or a redo.
     pub kind: ReceiptKind,
+    /// The graph written.
     #[serde(rename = "document_id")]
     pub graph_id: String,
+    /// The origin's operation name; `undo` or `redo` for those writes.
     pub operation: String,
+    /// The client label from the write's [`Origin`], or the one given to undo or redo.
     pub client_role: String,
+    /// The graph's session at the write.
     pub session: String,
+    /// The registry generation the write ran under.
     pub registry_generation: u64,
+    /// The fence form the write presented.
     pub fence: FenceForm,
+    /// The graph's revision before the write.
     pub revision_before: u64,
+    /// The graph's revision after the write, always one higher.
     pub revision_after: u64,
+    /// Ids of nodes the write added, including nodes an undo brought back.
     pub created: BTreeSet<String>,
+    /// Ids of nodes that existed before and after the write and were changed by it.
     pub touched: BTreeSet<String>,
+    /// Ids the write removed. A node replaced under its own id is in `created` too.
     pub deleted: BTreeSet<String>,
+    /// The rules' summary of a commit ([`Rules::receipt_summary`]); `None` for undo and
+    /// redo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<Value>,
+    /// How many undone commits this commit made impossible to redo.
     pub redo_branch_discarded: usize,
+    /// How many commits can be undone after this write.
     pub undo_depth: usize,
+    /// How many commits can be redone after this write.
     pub redo_depth: usize,
     /// For undo and redo: the commit receipt whose state was restored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,15 +252,19 @@ pub struct Stage<E> {
 }
 
 impl<E> Stage<E> {
+    /// The graph state this stage would commit.
     pub fn candidate(&self) -> &Candidate {
         &self.candidate
     }
+    /// The graph revision the candidate was copied from.
     pub fn base_revision(&self) -> u64 {
         self.base_revision
     }
+    /// The registry generation the stage was checked under; commit refuses any other.
     pub fn generation(&self) -> u64 {
         self.generation
     }
+    /// Who asked for the write.
     pub fn origin(&self) -> &Origin {
         &self.origin
     }
@@ -244,19 +289,24 @@ impl<E> Stage<E> {
         })
     }
 
+    /// Ids of created or changed nodes whose type declares `validate`, still to be
+    /// checked.
     pub fn extension_checks(&self) -> &BTreeSet<String> {
         &self.extension_checks
     }
+    /// The named checks the rules prepared, still to be run.
     pub fn prepared_checks(&self) -> &[PreparedCheck] {
         &self.prepared_checks
     }
+    /// Records that every outstanding check passed, so commit no longer refuses the
+    /// stage.
     pub fn extension_checks_passed(&mut self) {
         self.extension_checks.clear();
         self.checked_prepared.append(&mut self.prepared_checks);
     }
 }
 
-/// A queued batch being built (design `cardo-lattice-v1.md` §5.7): several
+/// A queued batch being built (lattice §5.7): several
 /// calls' edits applied in order to one candidate, each call seeing what
 /// the calls before it left. Dropping it discards everything.
 #[derive(Clone)]
@@ -271,12 +321,15 @@ pub struct Batch<E> {
 }
 
 impl<E> Batch<E> {
+    /// The graph as the calls applied so far have left it.
     pub fn candidate(&self) -> &Candidate {
         &self.candidate
     }
+    /// The target the batch was begun under.
     pub fn target(&self) -> &Target {
         &self.target
     }
+    /// The registry generation the batch was begun under.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -286,6 +339,7 @@ impl<E> Batch<E> {
 /// check and before the swap, for commit, undo and redo. An error refuses
 /// the write and leaves the graph unchanged.
 pub trait CommitStore: Send {
+    /// Saves `next` durably, or refuses the write.
     fn write(&mut self, next: &GraphData) -> Result<(), Refusal>;
 }
 
@@ -306,6 +360,7 @@ pub type GraphValidator = Arc<
         + Sync,
 >;
 
+/// One graph behind its guard: data, session, history, rules and optional store.
 pub struct Graph<D: Rules> {
     rules: D,
     validator: Option<GraphValidator>,
@@ -459,40 +514,51 @@ impl<D: Rules> Graph<D> {
     }
 
     /// Check native owner invariants against a proposed registry without mutation.
-    /// Directory validators govern real load, stage and migration candidates;
+    /// Module validators govern real load, stage and migration candidates;
     /// a registry reload alone does not invent a candidate write. Provider schema
     /// changes are checked by the existing migration preparation.
     pub fn validate_current(&self, context: &Context) -> Result<(), Refusal> {
         self.rules.validate(self.graph_data.nodes(), context)
     }
 
+    /// Sets where each later commit, undo and redo is saved; `None` keeps them in
+    /// memory only.
     pub fn set_store(&mut self, store: Option<Box<dyn CommitStore>>) {
         self.store = store;
     }
+    /// The current committed state.
     pub fn graph_data(&self) -> &GraphData {
         &self.graph_data
     }
+    /// The product rules this graph was created or opened with.
     pub fn rules(&self) -> &D {
         &self.rules
     }
+    /// The id that names this graph in fences and in its saved file.
     pub fn graph_id(&self) -> &str {
         self.graph_data.graph_id()
     }
+    /// The current session, minted when the graph is created and at each load.
     pub fn session(&self) -> &str {
         &self.session
     }
+    /// The current revision: 0 when created, then one higher after each write.
     pub fn revision(&self) -> u64 {
         self.graph_data.revision()
     }
+    /// Whether the graph admits only observation types and the ingest cursor.
     pub fn is_rebuildable(&self) -> bool {
         self.rebuildable
     }
+    /// The history policy fixed when the graph was created or opened.
     pub fn history_policy(&self) -> HistoryPolicy {
         self.policy
     }
+    /// How many commits can be undone now.
     pub fn undo_depth(&self) -> usize {
         self.undo.len()
     }
+    /// How many undone commits can be redone now.
     pub fn redo_depth(&self) -> usize {
         self.redo.len()
     }

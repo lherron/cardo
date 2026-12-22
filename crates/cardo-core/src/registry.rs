@@ -43,6 +43,7 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// An empty registry at generation 0.
     pub fn new() -> Self {
         Self::default()
     }
@@ -69,14 +70,18 @@ impl Registry {
         Ok(registry)
     }
 
+    /// The current composed snapshot. A later change makes a new one and leaves this
+    /// one as it is.
     pub fn snapshot(&self) -> Arc<RegistrySnapshot> {
         self.current.clone()
     }
 
+    /// The current snapshot's generation.
     pub fn generation(&self) -> u64 {
         self.current.generation()
     }
 
+    /// A [`Context`] over the current snapshot, with no caller.
     pub fn context(&self) -> Context {
         Context::new(self.current.clone())
     }
@@ -264,18 +269,22 @@ pub struct Context {
 }
 
 impl Context {
+    /// A context over `snapshot`, with no caller.
     pub fn new(snapshot: Arc<RegistrySnapshot>) -> Self {
         Self {
             snapshot,
             caller: None,
         }
     }
+    /// The snapshot's registry generation.
     pub fn generation(&self) -> u64 {
         self.snapshot.generation()
     }
+    /// The snapshot's declarations.
     pub fn registry(&self) -> &RegistrySnapshot {
         &self.snapshot
     }
+    /// The shared snapshot itself, for a holder that outlives this context.
     pub fn snapshot(&self) -> &Arc<RegistrySnapshot> {
         &self.snapshot
     }

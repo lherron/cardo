@@ -1,6 +1,7 @@
-//! B7 (docs/cardo-projections-v1.md §6, §8): a foreign store's missing file
-//! and zero-length decoy are refused and never created, a long read is bounded
-//! and reported, and a live-looking root is refused under test isolation.
+//! The read-only open (docs/cardo-projections-v1.md §6, §8): a foreign
+//! store's missing file and zero-length decoy are refused and never created,
+//! a long read is bounded and reported, and a live-looking root is refused
+//! under test isolation.
 
 use cardo_store::foreign::{ForeignError, Isolation, OpenOptions, ReadOnlyStore, open_readonly};
 use rusqlite::Connection;
@@ -9,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// A fresh state root under the temp directory, laid out like HRC's: the real
-/// `state.sqlite` beside a 0-byte `hrc.sqlite` decoy.
+/// A fresh state root under the temp directory: the real `state.sqlite` beside
+/// a 0-byte `app.sqlite` decoy.
 fn state_root(name: &str) -> PathBuf {
     root_in(&std::env::temp_dir(), name)
 }
@@ -30,7 +31,7 @@ fn root_in(parent: &Path, name: &str) -> PathBuf {
          INSERT INTO runs (state) VALUES ('live'), ('done');",
     )
     .unwrap();
-    std::fs::File::create(dir.join("hrc.sqlite")).unwrap();
+    std::fs::File::create(dir.join("app.sqlite")).unwrap();
     dir
 }
 
@@ -76,14 +77,14 @@ fn a_missing_file_is_refused_and_never_created() {
 #[test]
 fn the_zero_length_decoy_is_refused_and_never_created() {
     let root = state_root("decoy");
-    let result = open_readonly(&root, Path::new("hrc.sqlite"), OpenOptions::test());
+    let result = open_readonly(&root, Path::new("app.sqlite"), OpenOptions::test());
 
     assert_eq!(
         entries(&root),
-        names(&["hrc.sqlite", "state.sqlite"]),
+        names(&["app.sqlite", "state.sqlite"]),
         "the refused open created a file beside the decoy"
     );
-    assert_eq!(std::fs::metadata(root.join("hrc.sqlite")).unwrap().len(), 0);
+    assert_eq!(std::fs::metadata(root.join("app.sqlite")).unwrap().len(), 0);
     assert_eq!(code(result), "store_empty");
 
     // The product names the real store, and it opens.
@@ -245,7 +246,7 @@ fn a_live_root_is_refused_under_test_isolation() {
 #[test]
 fn a_foreign_refusal_keeps_its_code_as_a_store_error() {
     let root = state_root("code");
-    let error = open_readonly(&root, Path::new("hrc.sqlite"), OpenOptions::test())
+    let error = open_readonly(&root, Path::new("app.sqlite"), OpenOptions::test())
         .err()
         .unwrap();
     let wrapped = cardo_store::Error::from(error);

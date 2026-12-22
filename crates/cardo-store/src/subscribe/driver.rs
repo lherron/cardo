@@ -1,9 +1,9 @@
-//! The S3 driver (docs/cardo-subscriptions-v1.md §5.2–§5.4): one thread per
-//! subscription, owning the store connection.
+//! The subscription driver (docs/cardo-subscriptions-v1.md §5.2–§5.4): one
+//! thread per subscription, owning the store connection.
 //!
 //! Every row is claimed from a read taken after the last committed cursor
 //! change. A batch that errors is dropped and read again; a reset drops every
-//! row read but not committed. C4's prune rule depends on this (§4).
+//! row read but not committed. `prune_ledger_keys` depends on this (§4).
 
 use super::status::{
     EffectMode, Failed, LastError, Skipped, SubscriptionState, SubscriptionStatus,
@@ -141,7 +141,7 @@ pub(super) struct Core {
     pub store: Connection,
     pub spec: Cursored,
     step: StepSpec,
-    /// The committed C3 position.
+    /// The committed position.
     pub position: Position,
     status: Arc<Mutex<SubscriptionStatus>>,
     control: Receiver<Control>,
@@ -190,7 +190,7 @@ impl Core {
     }
 
     /// Refreshes head, floor, behind and the fence for status; a source error
-    /// only leaves them stale.
+    /// leaves the values it could not read as `None`.
     fn observe(&mut self) {
         self.observed = Some(Instant::now());
         let head = self.source.head().ok();
@@ -465,7 +465,7 @@ fn drive<E: Effects>(core: &mut Core, effects: &mut E) {
     }
 }
 
-/// Moves the C3 cursor from `from` to `to` in `tx`, unless it is already
+/// Moves the stored cursor from `from` to `to` in `tx`, unless it is already
 /// there. The caller commits `tx`, then calls [`Core::committed`].
 pub(super) fn advance(
     tx: &Transaction<'_>,
@@ -568,7 +568,8 @@ fn start_cursor(source: &dyn LedgerSource, start: Start) -> Result<Cursor, Fault
     Ok(Cursor::new(incarnation, seq))
 }
 
-/// The catch-up point (subscriptions v1 §5.1): the head sampled now.
+/// The catch-up point (docs/cardo-subscriptions-v1.md §7): the head sampled
+/// now.
 fn sample_target(core: &mut Core) {
     let target = core
         .source

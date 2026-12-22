@@ -21,13 +21,15 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// A key-addressed target (ingest §2.1, T-12184): the live node of keyed
+/// A key-addressed target (ingest §2.1): the live node of keyed
 /// type `type_name` whose natural key equals `key`. Only `upsert` takes one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyedTarget {
+    /// The target's node type, which must declare a natural key.
     #[serde(rename = "type")]
     pub type_name: String,
+    /// Every natural-key field of the type and its value.
     pub key: Map<String, Value>,
 }
 
@@ -49,9 +51,11 @@ impl KeyedTarget {
 /// for a root.
 pub type Placements = BTreeMap<String, Option<KeyedTarget>>;
 
+/// A node's place in one hierarchy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Link {
+    /// The parent's node id; `None` makes the node a root.
     pub parent: Option<String>,
     /// Fractional/string rank: inserting between siblings need not renumber.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,19 +64,32 @@ pub struct Link {
 
 type ViewCache = Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>;
 
+/// One typed node: kernel attributes, plus two JSON layers its declarations describe.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
+    /// Unique in the graph, across every node type.
     pub id: String,
+    /// The declared node type's name.
     #[serde(rename = "type")]
     pub type_name: String,
+    /// The version of the type's schema this node was written under.
     pub schema_version: u64,
+    /// The provider that declares the type. A mismatch makes the node uneditable.
     pub provider: String,
+    /// The revision of the commit that created the node.
     pub created_revision: u64,
+    /// The revision of the last commit that changed the node; node-scoped fences
+    /// compare it.
     pub updated_revision: u64,
+    /// Hierarchy name to this node's link. An available node has one for every
+    /// registered hierarchy.
     #[serde(default)]
     pub hierarchies: BTreeMap<String, Link>,
+    /// The object described by the type's node family; empty when the type has no
+    /// family.
     pub domain_attributes: Value,
+    /// The object described by the type's payload schema.
     pub payload: Value,
     #[serde(skip)]
     domain_cache: OnceLock<ViewCache>,
@@ -102,6 +119,7 @@ impl Clone for Node {
 }
 
 impl Node {
+    /// A node with empty domain attributes, no hierarchy links and both revisions 0.
     pub fn new(
         id: impl Into<String>,
         type_name: impl Into<String>,
@@ -136,6 +154,8 @@ impl Node {
         }
         self
     }
+    /// Decodes the domain attributes as `T`, once per node value and `T`; later calls
+    /// share the result.
     pub fn domain_view<T: DeserializeOwned + Send + Sync + 'static>(
         &self,
     ) -> Result<Arc<T>, serde_json::Error> {
@@ -145,6 +165,8 @@ impl Node {
             self.updated_revision,
         )
     }
+    /// Decodes the payload as `T`, once per node value and `T`; later calls share the
+    /// result.
     pub fn payload_view<T: DeserializeOwned + Send + Sync + 'static>(
         &self,
     ) -> Result<Arc<T>, serde_json::Error> {
@@ -188,13 +210,18 @@ fn decode_cached<T: DeserializeOwned + Send + Sync + 'static>(
     Ok(decoded)
 }
 
+/// The node ids a candidate or a write has touched.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Changes {
+    /// Nodes added, or replaced under the same id.
     pub created: BTreeSet<String>,
+    /// Existing nodes edited in place.
     pub changed: BTreeSet<String>,
+    /// Nodes removed. A node replaced under the same id is in `created` too.
     pub deleted: BTreeSet<String>,
 }
 
+/// A graph's data: its id, revision, nodes and the ids issued in this session.
 #[derive(Clone, Debug)]
 pub struct GraphData {
     graph_id: String,
@@ -206,6 +233,7 @@ pub struct GraphData {
 }
 
 impl GraphData {
+    /// An empty graph at revision 0.
     pub fn new(graph_id: impl Into<String>) -> Self {
         Self {
             graph_id: graph_id.into(),
@@ -216,6 +244,8 @@ impl GraphData {
             keys: KeyIndex::default(),
         }
     }
+    /// A graph holding `nodes` at `revision`. Only duplicate ids are refused here;
+    /// `validate_loaded` checks the rest.
     pub fn from_nodes(
         graph_id: impl Into<String>,
         revision: u64,
@@ -232,18 +262,23 @@ impl GraphData {
         }
         Ok(doc)
     }
+    /// The graph's id.
     pub fn graph_id(&self) -> &str {
         &self.graph_id
     }
+    /// The graph's current revision.
     pub fn revision(&self) -> u64 {
         self.revision
     }
+    /// Every node by id, in id order.
     pub fn nodes(&self) -> &OrdMap<String, Arc<Node>> {
         &self.nodes
     }
+    /// The node with this id, if there is one.
     pub fn get(&self, id: &str) -> Option<&Arc<Node>> {
         self.nodes.get(id)
     }
+    /// A working copy to edit. It shares unchanged nodes with this graph.
     pub fn candidate(&self) -> Candidate {
         Candidate {
             nodes: self.nodes.clone(),
@@ -368,6 +403,8 @@ impl GraphData {
         self.nodes = nodes;
         self.revision += 1;
     }
+    /// The ids of `parent`'s direct children, in the hierarchy's declared sort order,
+    /// or by id when it has none.
     pub fn children(
         &self,
         parent: &str,
@@ -393,6 +430,8 @@ impl GraphData {
     }
 }
 
+/// A working copy of a graph: edits change it and record what they touched, and the
+/// graph stays as it was.
 #[derive(Clone, Debug)]
 pub struct Candidate {
     nodes: OrdMap<String, Arc<Node>>,
@@ -411,9 +450,12 @@ pub struct Candidate {
     unindexed: BTreeSet<String>,
 }
 
+/// Which of a node's two JSON layers an edit addresses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NodeLayer {
+    /// The object described by the type's node family.
     DomainAttributes,
+    /// The object described by the type's payload schema.
     Payload,
 }
 

@@ -1,5 +1,6 @@
-//! C3 (docs/cardo-subscriptions-v1.md §3) and the store half of F0's race
-//! leg: `register` against a chunked, fenced delete on two connections.
+//! Consumer cursors (docs/cardo-subscriptions-v1.md §3), and `register`
+//! raced against a chunked, fenced delete on two connections. Assertion
+//! messages use the guard names of §10: F0, a cursored consumer never skips.
 
 mod common;
 
@@ -179,7 +180,7 @@ const ROWS: i64 = 40;
 const CHUNK: usize = 5;
 const CHUNKS: usize = ROWS as usize / CHUNK;
 
-/// F0's race leg in the store (docs/cardo-subscriptions-v1.md §10): a
+/// The fence race in the store (docs/cardo-subscriptions-v1.md §10): a
 /// must-see consumer registers `earliest` on one connection while another
 /// prunes everything in fenced chunks. Registration commits before the first
 /// chunk, between each pair of chunks, or after the last. Whatever the

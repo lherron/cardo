@@ -1,9 +1,9 @@
-//! C4: idempotency keys and intents (docs/cardo-subscriptions-v1.md §4).
+//! Idempotency keys and intents (docs/cardo-subscriptions-v1.md §4).
 //!
-//! **The key is the identity** (T-07407). A reused key answers from its row
-//! and never performs again; nothing compares request contents. A key derived
-//! from a ledger event includes the ledger's incarnation, because a replaced
-//! ledger may reuse seqs.
+//! **The key is the identity.** A reused key answers from its row, and
+//! nothing compares request contents. A key derived from a ledger event
+//! includes the ledger's incarnation, because a replaced ledger may reuse
+//! seqs.
 //!
 //! A row is `in_flight` from its [`claim`] until it settles: [`complete`]
 //! makes it `done`; [`uncertain`] records an unknown outcome, which ends
@@ -28,15 +28,22 @@ use serde_json::Value;
 use std::fmt;
 use std::time::Duration;
 
+/// Where a key's row stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IntentState {
+    /// Claimed and not yet settled. The effect may have been attempted.
     InFlight,
+    /// Settled with a stored result.
     Done,
+    /// The outcome is unknown. It ends `Done` or `Expired`, or returns to
+    /// `InFlight` through [`rearm`].
     Uncertain,
+    /// Given up on while uncertain.
     Expired,
 }
 
 impl IntentState {
+    /// The stored text, such as `in_flight`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InFlight => "in_flight",
@@ -46,6 +53,7 @@ impl IntentState {
         }
     }
 
+    /// Whether the row is settled for good: `Done` or `Expired`.
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Done | Self::Expired)
     }
@@ -70,24 +78,38 @@ impl fmt::Display for IntentState {
 /// The ledger event a key was derived from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
+    /// The ledger source's name.
     pub source: String,
+    /// The event's position in that source.
     pub at: Cursor,
 }
 
+/// One stored key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
+    /// The namespace the key belongs to. A subscription uses its consumer
+    /// name.
     pub scope: String,
+    /// The key, unique within `scope`.
     pub key: String,
+    /// Where the row stands.
     pub state: IntentState,
+    /// A JSON object that identifies the work, merged into by [`correlate`].
     pub correlation: Value,
+    /// The stored result; set only when `state` is `Done`.
     pub result: Option<Value>,
+    /// Why the row is `Uncertain` or `Expired`; `None` in the other states.
     pub reason: Option<String>,
+    /// When the key was claimed: UTC, as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
     pub created_at: String,
+    /// When the row was last written, in the same form.
     pub updated_at: String,
     /// When an `uncertain` row may expire, in Unix milliseconds.
     pub settle_by_ms: Option<i64>,
     /// Performs started under this key.
     pub attempts: u32,
+    /// The ledger event the key was derived from, or `None` for any other
+    /// key.
     pub origin: Option<Origin>,
 }
 
@@ -96,9 +118,13 @@ pub struct Row {
 pub enum Claim {
     /// The key was new; its row is now `in_flight` with no attempts.
     Fresh,
+    /// The key is claimed and has not settled.
     InFlight(Row),
+    /// The key is settled; this is its stored result.
     Done(Value),
+    /// The key's outcome is unknown.
     Uncertain(Row),
+    /// The key expired while uncertain.
     Expired(Row),
 }
 
@@ -142,6 +168,8 @@ pub fn claim(
     Ok(Claim::Fresh)
 }
 
+/// The row for `(scope, key)`, or `None` when the key was never claimed or
+/// has been pruned.
 pub fn get(conn: &Connection, scope: &str, key: &str) -> Result<Option<Row>> {
     require(conn, CURSORS)?;
     Ok(conn
@@ -255,7 +283,8 @@ pub fn rearm(tx: &Transaction<'_>, scope: &str, key: &str) -> Result<()> {
     Ok(())
 }
 
-/// The terminal for an `uncertain` row whose `settle_by` has passed.
+/// Ends an `uncertain` row as `expired`. The caller decides that its
+/// `settle_by` has passed; this call doesn't check it.
 pub fn expire(tx: &Transaction<'_>, scope: &str, key: &str, reason: &str) -> Result<()> {
     transition(tx, scope, key, "expire", &[IntentState::Uncertain])?;
     tx.execute(
@@ -268,7 +297,8 @@ pub fn expire(tx: &Transaction<'_>, scope: &str, key: &str, reason: &str) -> Res
     Ok(())
 }
 
-/// Every row of `scope` in `state`, oldest event first.
+/// Every row of `scope` in `state`, ordered by incarnation, seq, creation
+/// time and key.
 pub fn open(conn: &Connection, scope: &str, state: IntentState) -> Result<Vec<Row>> {
     require(conn, CURSORS)?;
     let mut statement = conn.prepare(&format!(

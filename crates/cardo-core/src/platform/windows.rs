@@ -16,6 +16,7 @@ use windows_sys::Win32::{
     UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath},
 };
 
+/// The identity of an open file: its volume serial number and file id.
 pub fn file_identity(file: &File) -> io::Result<FileIdentity> {
     let mut id = FILE_ID_INFO::default();
     // SAFETY: the live file and output buffer cover the entire synchronous call.
@@ -36,6 +37,7 @@ pub fn file_identity(file: &File) -> io::Result<FileIdentity> {
     ))
 }
 
+/// The identity of the file `path` names now, following links.
 pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
     file_identity(
         &File::options()
@@ -45,6 +47,8 @@ pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
     )
 }
 
+/// The current user's cardo directory: `cardo` under the local application data
+/// folder. It is not created.
 pub fn user_dir() -> io::Result<PathBuf> {
     let mut buf = null_mut();
     // SAFETY: the shell allocates a terminated UTF-16 string on success.
@@ -81,6 +85,8 @@ fn handle(raw: HANDLE) -> io::Result<OwnedHandle> {
     }
 }
 
+/// Whether a process with this id is running, including one the current user may
+/// not query.
 pub fn pid_runs(pid: u32) -> bool {
     unsafe {
         let process = match handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) {
@@ -130,6 +136,7 @@ fn security_file(path: &Path, access: u32) -> io::Result<File> {
         .open(path)
 }
 
+/// Whether the current user owns `path` itself; a reparse point is not followed.
 pub fn owned_by_me(path: &Path) -> io::Result<bool> {
     let file = security_file(path, READ_CONTROL)?;
     with_user(|user| unsafe {

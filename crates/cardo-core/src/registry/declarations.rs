@@ -7,7 +7,10 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderDeclarations {
+    /// The provider's unique name.
     pub provider: String,
+    /// The provider's own version label. It may not be blank and is not otherwise
+    /// interpreted.
     pub version: String,
     /// Opaque product data, retained in this registry generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -17,35 +20,46 @@ pub struct ProviderDeclarations {
     /// and providers compiled into a kernel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
+    /// Named value checks the provider can run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckDeclaration>,
+    /// Node families: domain-attribute schemas shared by several types.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_families: Vec<NodeFamilyDeclaration>,
+    /// Node types.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_types: Vec<NodeTypeDeclaration>,
+    /// Hierarchies that nodes can be placed in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hierarchies: Vec<HierarchyDeclaration>,
+    /// Edit kinds the product's rules accept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edit_kinds: Vec<EditKindDeclaration>,
+    /// Operations the provider answers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<OperationDeclaration>,
+    /// Refusal codes the provider may return, with what each means.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<ErrorDeclaration>,
+    /// Ports declared apart from any node type. A port reference uses the target type's
+    /// own `ports`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<PortDeclaration>,
     /// Provider-meaning families keyed by family name (for example a
     /// product's routers or result kinds). The kernel only keeps them unique.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub families: BTreeMap<String, Vec<NamedSchema>>,
-    /// Prose an operator reads by name (design §6.1): a directory's
+    /// Prose an operator reads by name (lattice §6.1): a directory's
     /// `guides/` files, or a provider's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<GuideDeclaration>,
 }
 
+/// A named predicate over one JSON value that the provider implements.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckDeclaration {
+    /// The check's name, unique across providers.
     pub name: String,
 }
 
@@ -53,31 +67,39 @@ pub struct CheckDeclaration {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GuideDeclaration {
+    /// The guide's name, unique across providers.
     pub name: String,
+    /// The guide's whole text; blank text refuses the activation.
     pub text: String,
 }
 
-/// A declared call of an operation (design §6.1). `args` is checked against
+/// A declared call of an operation (lattice §6.1). `args` is checked against
 /// the operation's input schema when the provider is enabled.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationExample {
+    /// The call's arguments.
     pub args: Value,
+    /// What the example shows; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
 }
 
-/// An app's node family: the domain-attribute schema its node types share.
+/// A node family: the domain-attribute schema its node types share.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeFamilyDeclaration {
+    /// The family's name, unique across providers.
     pub name: String,
+    /// The object schema of the domain attributes.
     pub domain_attributes: Schema,
 }
 
+/// A node type: its schemas, where its nodes may sit and which edits it admits.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeTypeDeclaration {
+    /// The type's name, unique across providers.
     pub name: String,
     /// Opaque product data; cardo only requires an object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +111,7 @@ pub struct NodeTypeDeclaration {
     pub family: Option<String>,
     /// Must be an object schema.
     pub payload: Schema,
+    /// Tags that a reference or a parent rule can target instead of the type's name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
     /// Port name to result schema.
@@ -115,11 +138,12 @@ pub struct NodeTypeDeclaration {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub observation: bool,
     /// The domain attribute that ends an observation's membership of its
-    /// live set (projections v1 §4): an RFC 3339 time, or `null` for "live
+    /// live set (projections §4): an RFC 3339 time, or `null` for "live
     /// until removed". Ingest removes a node of this type once the time has
     /// passed, in the same commit as its upserts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_until: Option<String>,
+    /// What a node of this type stands for, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// Advisory presentation hints (`docs/cardo-wire-v3.md` §4). Nothing in the kernel
@@ -143,7 +167,10 @@ pub struct NodeTypeDeclaration {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attachable {
+    /// How a host connects to the node.
     pub transport: AttachTransport,
+    /// Declared payload fields, as dotted paths. A host asks for a new descriptor when
+    /// one changes.
     #[serde(default)]
     pub fence: Vec<String>,
 }
@@ -153,7 +180,9 @@ pub struct Attachable {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AttachTransport {
+    /// Attach to a tmux window with a tmux client.
     TmuxAttach,
+    /// A stream of rendered frames. Reserved: activation refuses it.
     CanvasStream,
 }
 
@@ -162,17 +191,22 @@ pub enum AttachTransport {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeTypeHints {
+    /// The field to show as the node's title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_field: Option<String>,
+    /// The fields to show in a summary, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub summary_fields: Vec<String>,
+    /// The name of an icon, for the viewer to resolve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// The order in which to list nodes of this type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort: Option<HintSort>,
 }
 
 impl NodeTypeHints {
+    /// Whether no hint is given.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -193,29 +227,39 @@ impl NodeTypeHints {
     }
 }
 
+/// The field and direction a viewer should sort by.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HintSort {
+    /// The field to sort by.
     pub field: String,
+    /// The direction to sort in.
     pub dir: SortDirection,
 }
 
+/// The direction of a sort hint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortDirection {
+    /// Lowest first.
     Asc,
+    /// Highest first.
     Desc,
 }
 
+/// Which edits may change a node of a type.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeEdits {
+    /// Generic `node.*` operations are admitted, as well as the product's own edits.
     Generic,
+    /// Generic `node.*` operations are refused.
     #[default]
     DomainOnly,
 }
 
 impl NodeEdits {
+    /// Whether this is the default, `DomainOnly`.
     pub fn is_domain_only(&self) -> bool {
         *self == Self::DomainOnly
     }
@@ -225,24 +269,29 @@ impl NodeEdits {
 /// [`Registry::enable_reserved`] may declare them.
 pub const RESERVED_TYPE_PREFIX: &str = "cardo.";
 
-/// The ingest runtime's cursor node type (ingest spec §3.2). It is the one
+/// The ingest runtime's cursor node type (ingest §3.2). It is the one
 /// non-observation type a rebuildable graph admits.
 pub const INGEST_CURSOR_TYPE: &str = "cardo.ingest_cursor";
 
+/// What orders the children of one parent in an ordered hierarchy.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortKey {
     /// The authored order key.
     Authored,
-    /// A key the app declares and computes; the kernel does not interpret it.
+    /// One or more dotted domain-attribute paths, separated by commas. Siblings
+    /// are compared by the values there, path by path, and then by id.
     Domain(String),
 }
 
+/// What deleting a parent does to its children in one hierarchy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HierarchyOnDelete {
+    /// Refuse the delete unless the same batch deletes or moves the children.
     #[default]
     Refuse,
+    /// Delete the children too, at every depth.
     Cascade,
 }
 
@@ -250,10 +299,13 @@ fn hierarchy_refuses(policy: &HierarchyOnDelete) -> bool {
     *policy == HierarchyOnDelete::Refuse
 }
 
+/// A named tree over a graph's nodes: each node has at most one parent in it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HierarchyDeclaration {
+    /// The hierarchy's name, unique across providers.
     pub name: String,
+    /// Whether siblings have a declared order.
     #[serde(default)]
     pub ordered: bool,
     /// Required when ordered, refused when not.
@@ -264,33 +316,44 @@ pub struct HierarchyDeclaration {
     pub on_delete: HierarchyOnDelete,
 }
 
+/// One kind of edit the product's rules accept.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EditKindDeclaration {
+    /// The edit kind's name, unique across providers.
     pub name: String,
+    /// The shape of one edit of this kind.
     pub schema: Schema,
+    /// What the edit does, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
 }
 
+/// One callable operation: its schemas, how it is addressed and how it runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationDeclaration {
-    /// Independent call with its own timeout, in seconds (lattice §3.10).
+    /// Each call runs on its own, outside the write lane, bounded by `timeout`
+    /// (lattice §3.10).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub long: bool,
+    /// The bound on one long call, in seconds. Required, positive and finite when
+    /// `long` is set; refused otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
     /// The wire may answer this command after later requests (`docs/cardo-wire-v3.md` §28).
     #[serde(default)]
     pub holds: bool,
+    /// The operation's name, unique across providers.
     pub name: String,
     /// For an ingest operation, the binding configuration's schema.
     pub input: Schema,
+    /// The schema of the operation's result.
     pub output: Schema,
+    /// Whether this is a command or an ingest operation.
     #[serde(default, skip_serializing_if = "OperationKind::is_command")]
     pub kind: OperationKind,
-    /// An ingest operation's node types (ingest spec §3.1): its edits may
+    /// An ingest operation's node types (ingest §3.1): its edits may
     /// only upsert or remove by key on these. Each has a natural key and a
     /// string `source` domain attribute, which the runtime stamps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -305,19 +368,21 @@ pub struct OperationDeclaration {
     /// How the operation is addressed: `<mount>:<document_id>` or `<mount>`.
     #[serde(default, skip_serializing_if = "OperationFences::is_graph")]
     pub fences: OperationFences,
+    /// What the operation does, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// The argument whose value keys a call for dedupe (`docs/cardo-wire-v3.md` §16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency: Option<IdempotencyDeclaration>,
     /// An ingest operation whose every result carries `caught_up: bool`
-    /// (projections v1 §5). Only then does its graph have a
+    /// (projections §5). Only then does its graph have a
     /// `bootstrapping` flag; `more` keeps its scheduling meaning only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reports_catch_up: bool,
+    /// Example calls, each checked against `input` when the provider is enabled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<OperationExample>,
-    /// Retired names this operation succeeds (lattice v1 §7).
+    /// Retired names this operation succeeds (`docs/cardo-wire-v3.md` §4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
     /// The refusal codes this operation may return (protocol 3.8).
@@ -330,14 +395,18 @@ pub struct OperationDeclaration {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdempotencyDeclaration {
+    /// The top-level string input field that holds the key.
     pub field: String,
+    /// How long a settled key is remembered, in seconds; at least 1.
     #[serde(default = "IdempotencyDeclaration::default_horizon")]
     pub horizon_s: u64,
 }
 
 impl IdempotencyDeclaration {
+    /// The horizon used when a declaration gives none: one hour, in seconds.
     pub const DEFAULT_HORIZON_S: u64 = 3600;
 
+    /// Keys calls by `field`, with the default horizon.
     pub fn new(field: impl Into<String>) -> Self {
         Self {
             field: field.into(),
@@ -350,15 +419,19 @@ impl IdempotencyDeclaration {
     }
 }
 
+/// Whether an operation can change anything.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationEffect {
+    /// The operation only reads.
     Read,
+    /// The operation may change state.
     #[default]
     Write,
 }
 
 impl OperationEffect {
+    /// Whether this is the default, `Write`.
     pub fn is_write(&self) -> bool {
         *self == Self::Write
     }
@@ -370,58 +443,76 @@ impl OperationEffect {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationFences {
+    /// Addressed to one graph.
     #[default]
     #[serde(rename = "document")]
     Graph,
+    /// Addressed to the kernel; it takes no fence.
     None,
 }
 
 impl OperationFences {
+    /// Whether this is the default, `Graph`.
     pub fn is_graph(&self) -> bool {
         *self == Self::Graph
     }
 }
 
+/// A long-lived process that tells an ingest operation when its source changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceDeclaration {
+    /// The entry the host starts, under the process configuration it holds for the
+    /// provider.
     pub entry: String,
 }
 
 /// A command runs on a snapshot; an ingest operation reads its source from a
-/// cursor and never sees the graph (ingest spec §3.1).
+/// cursor and never sees the graph (ingest §3.1).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationKind {
+    /// Called by a client, with arguments, against the current state.
     #[default]
     Command,
+    /// Run by the runtime for a feed, from the feed's stored cursor.
     Ingest,
 }
 
 impl OperationKind {
+    /// Whether this is the default, `Command`.
     pub fn is_command(&self) -> bool {
         *self == Self::Command
     }
 }
 
+/// One refusal code and what it means.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorDeclaration {
+    /// The code a refusal carries.
     pub code: String,
+    /// When the code is returned and what it means.
     pub description: String,
 }
 
+/// A named output and the schema of its value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortDeclaration {
+    /// The port's name, unique across providers.
     pub name: String,
+    /// The schema of the port's value.
     pub schema: Schema,
 }
 
+/// One entry in a family that a provider defines itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NamedSchema {
+    /// The entry's name, unique within its family across providers.
     pub name: String,
+    /// The entry's schema. What it describes is up to the provider.
     pub schema: Schema,
 }
 
@@ -436,6 +527,7 @@ const BUILT_IN_FAMILIES: &[&str] = &[
 ];
 
 impl ProviderDeclarations {
+    /// Declarations that name a provider and declare nothing yet.
     pub fn new(provider: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             provider: provider.into(),
@@ -468,6 +560,7 @@ impl ProviderDeclarations {
         })
     }
 
+    /// The same JSON form that `from_json` reads.
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).expect("declarations serialise")
     }
@@ -656,7 +749,7 @@ impl ProviderDeclarations {
     }
 }
 
-/// The operations whose input has a field with no description (design
+/// The operations whose input has a field with no description (lattice
 /// §6.1, rule `undescribed_argument`), one violation per field, at
 /// `operations[i].input.<field>`. Protocol 3's `registry.enable` and
 /// `registry.reload` refuse a provider with any.

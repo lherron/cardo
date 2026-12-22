@@ -1,6 +1,6 @@
-//! S6's data half (docs/cardo-subscriptions-v1.md §7): the running cursored
-//! subscriptions, and the C3 rows of each source the product asks it to
-//! watch.
+//! The subscription registry (docs/cardo-subscriptions-v1.md §7): the running
+//! cursored subscriptions, and the stored cursors of each source the product
+//! asks it to watch.
 //!
 //! A must-see consumer that isn't running still holds its source's fence
 //! (§3), so a report built only from running drivers would hide the oldest
@@ -37,15 +37,20 @@ struct Inner {
 /// One watched source as the registry's watcher last read it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Watched {
+    /// The source's name.
     pub source: String,
     /// When the cache was read; `None` until the first read lands.
     pub as_of: Option<SystemTime>,
+    /// The source's incarnation.
     pub incarnation: Option<String>,
+    /// The source's head.
     pub head: Option<i64>,
+    /// The source's floor.
     pub floor: Option<i64>,
-    /// Every C3 row on the source, by consumer.
+    /// Every stored cursor on the source, by consumer.
     pub cursors: Vec<StoredCursor>,
-    /// `min_consumer_cursor` at `incarnation`.
+    /// The retention fence at `incarnation`: the lowest must-see cursor, or
+    /// `None` when nothing fences the source.
     pub fence: Option<i64>,
     /// The last read's failure; the rest of the cache is the read before it.
     pub error: Option<String>,
@@ -66,24 +71,32 @@ impl Watched {
     }
 }
 
-/// A C3 row of a watched source with no running driver.
+/// A stored cursor on a watched source with no running driver.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dormant {
+    /// The consumer's stored row.
     pub stored: StoredCursor,
+    /// The source's head when the watcher last read it.
     pub head: Option<i64>,
+    /// The source's floor when the watcher last read it.
     pub floor: Option<i64>,
     /// `head - seq` at the source's incarnation; `None` at another.
     pub behind: Option<i64>,
+    /// Whether this row is at the source's retention fence.
     pub holds_fence: bool,
 }
 
+/// One subscription in a [`Report`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
+    /// A subscription with a running driver, as the driver reports it.
     Running(SubscriptionStatus),
+    /// A stored consumer with no running driver.
     Dormant(Dormant),
 }
 
 impl Entry {
+    /// The consumer's name.
     pub fn consumer(&self) -> &str {
         match self {
             Self::Running(status) => &status.consumer,
@@ -91,6 +104,7 @@ impl Entry {
         }
     }
 
+    /// The name of the source it reads.
     pub fn source(&self) -> &str {
         match self {
             Self::Running(status) => &status.source,
@@ -99,13 +113,17 @@ impl Entry {
     }
 }
 
+/// Whether the consumer that holds a fence is running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HolderState {
+    /// It has a running driver in this registry.
     Running,
+    /// It has only its stored row.
     Dormant,
 }
 
 impl HolderState {
+    /// The stable text: `running` or `dormant`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Running => "running",
@@ -119,15 +137,22 @@ impl HolderState {
 /// nothing fences the source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fence {
+    /// The source's name.
     pub source: String,
+    /// The source's incarnation; `None` until the first read lands.
     pub incarnation: Option<String>,
+    /// The fence: a delete that honours it stops at this seq.
     pub seq: Option<i64>,
+    /// The consumer whose cursor is at the fence.
     pub holder: Option<String>,
+    /// Whether that consumer is running.
     pub holder_state: Option<HolderState>,
+    /// When the watcher last read the source; `None` until the first read
+    /// lands.
     pub as_of: Option<SystemTime>,
 }
 
-/// What `subscriptions.status` answers (§7).
+/// What `subscriptions.status` answers (docs/cardo-wire-v3.md §17).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     /// Running entries, then each watched source's dormant rows, by source
@@ -184,9 +209,9 @@ impl SubscriptionRegistry {
         lock(&self.inner.watched).values().cloned().collect()
     }
 
-    /// Starts a thread that reads `source`'s C3 rows and fence every poll,
-    /// through a connection from `conn_factory` on the source's fence
-    /// database (§7). It stops once every clone of the registry is gone.
+    /// Starts a thread that reads `source`'s stored cursors and fence every
+    /// poll, through a connection from `conn_factory` on the source's fence
+    /// database. It stops once every clone of the registry is gone.
     /// Refuses a source already watched.
     pub fn watch_cursors<S, F>(&self, source: Arc<S>, conn_factory: F) -> Result<(), SubscribeError>
     where

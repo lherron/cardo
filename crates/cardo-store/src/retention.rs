@@ -1,4 +1,4 @@
-//! C7: retention over the product's connection
+//! Retention helpers over the product's connection
 //! (docs/cardo-subscriptions-v1.md §6).
 //!
 //! - [`fenced_bound`] caps a delete at the retention fence, read inside the

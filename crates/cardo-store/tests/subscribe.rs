@@ -1,11 +1,13 @@
-//! S3 (docs/cardo-subscriptions-v1.md §5) and its guards: F0 (a cursored
-//! consumer never skips), F1 (a crash between effect and cursor redelivers,
-//! and the key stops a repeat) and F3 (a reset is never silent). The kill legs
-//! SIGKILL a child process that is this test binary re-run as [`child`]
-//! (a real process boundary; subscriptions v1 §5.1).
+//! Cursored subscriptions (docs/cardo-subscriptions-v1.md §5) and their
+//! guards. Test names and assertion messages use the guard names of §10: F0
+//! (a cursored consumer never skips), F1 (a crash between effect and cursor
+//! redelivers, and the key stops a repeat) and F3 (a reset is never silent).
+//! The kill tests SIGKILL a child process that is this test binary re-run as
+//! [`child`], so the crash crosses a real process boundary.
 //!
-//! F0's fence race is `cursors::register_against_chunked_delete_at_every_ordering`
-//! and its coverage leg the S1 kit's; F1's race and replacement legs are
+//! The fence race is
+//! `cursors::register_against_chunked_delete_at_every_ordering`, and the
+//! conformance kit in `ledger` covers scanned ranges. The prune races are
 //! `idempotency::prune_ledger_keys_*`.
 
 use cardo_store::cursors::{OnReset, Start};
@@ -32,7 +34,7 @@ use std::time::{Duration, Instant};
 mod fixtures;
 use fixtures::*;
 
-/// The child half of the kill legs. A no-op unless run by [`run_child`].
+/// The child half of the kill tests. A no-op unless run by [`run_child`].
 #[test]
 fn child() {
     let (Ok(role), Ok(dir)) = (std::env::var(CHILD), std::env::var(CHILD_DIR)) else {

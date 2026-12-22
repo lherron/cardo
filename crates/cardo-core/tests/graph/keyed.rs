@@ -370,7 +370,7 @@ fn a_rebuildable_graph_admits_only_observations_and_the_cursor() {
     assert_eq!(rule(err), "not_rebuildable");
 }
 
-// Ingest v1 §2.1, key-addressed targets in upsert (T-12184).
+// Ingest v1 §2.1, key-addressed targets in upsert.
 
 fn targets_registry() -> Registry {
     let mut registry = keyed_registry();

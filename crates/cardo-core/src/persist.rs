@@ -25,15 +25,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The version of the generic envelope below, owned by cardo.
 const CODEC_VERSION: u64 = 1;
 
-/// An app's file format: the only thing an app contributes to the codec.
+/// A kernel's file format: the only thing a kernel contributes to the codec.
 /// A file whose identity or version differs is refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Format {
+    /// The name of the format, such as `notes`. A file naming another is refused.
     pub identity: String,
+    /// The kernel's own format version. A file with any other version is refused.
     pub version: u64,
 }
 
 impl Format {
+    /// A format with this identity and version.
     pub fn new(identity: impl Into<String>, version: u64) -> Self {
         Self {
             identity: identity.into(),
@@ -154,7 +157,10 @@ pub fn save(graph_data: &GraphData, path: &Path, format: &Format) -> Result<(), 
 /// the destination may already hold the new bytes (spec §8.1).
 #[derive(Debug)]
 pub struct SaveFailure {
+    /// The refusal to report.
     pub refusal: Refusal,
+    /// Whether the rename had already happened, so the destination may hold the new
+    /// bytes.
     pub after_rename: bool,
 }
 
@@ -191,6 +197,7 @@ pub struct FileStore {
 }
 
 impl FileStore {
+    /// A store that replaces the file at `path` on every write.
     pub fn new(path: impl Into<PathBuf>, format: Format) -> Self {
         Self {
             path: path.into(),
@@ -198,6 +205,7 @@ impl FileStore {
             observer: None,
         }
     }
+    /// The file this store writes.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -309,7 +317,7 @@ fn write_failed(path: &Path, error: io::Error) -> Refusal {
 }
 
 /// Parse a JSON layer with exact numbers. serde_json's default float parse is
-/// best-effort (the workspace deliberately omits `float_roundtrip`, T-08873),
+/// best-effort (the workspace deliberately omits `float_roundtrip`),
 /// and about one computed f64 in ten would change text on every load and
 /// save. Do not replace this with `serde_json::from_str`: unavailable layers
 /// must save verbatim (§8.2). Numbers go through std's correct parser.
@@ -470,8 +478,8 @@ fn same_file(file: &File, path: &Path) -> io::Result<bool> {
 /// Removes the `.lock` files in `dir` that nobody holds and that were last
 /// modified more than `older_than` ago, and returns how many it removed. Each
 /// is unlinked while this process holds it, so a holder never loses its
-/// lock, and a process that opened it just before is sent to a fresh file by
-/// [`lock_path`]'s same-file check.
+/// lock. A process that opened it just before finds that the path no longer
+/// names its file, and locks a fresh one.
 pub fn sweep_locks(dir: &Path, older_than: std::time::Duration) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;

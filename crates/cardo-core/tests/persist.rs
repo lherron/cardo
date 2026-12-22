@@ -373,7 +373,7 @@ fn a_graph_lock_leaves_nothing_beside_the_graph_and_excludes_every_spelling() {
     std::os::unix::fs::symlink(&real, &alias).unwrap();
     #[cfg(windows)]
     let alias = dir.join("REAL");
-    let graph = real.join("drawing.arris.json");
+    let graph = real.join("drawing.json");
     fs::write(&graph, "{}").unwrap();
 
     let held = persist::lock_graph_file(&graph, None).unwrap();
@@ -381,11 +381,11 @@ fn a_graph_lock_leaves_nothing_beside_the_graph_and_excludes_every_spelling() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(beside, vec![std::ffi::OsString::from("drawing.arris.json")]);
+    assert_eq!(beside, vec![std::ffi::OsString::from("drawing.json")]);
     assert!(persist::lock_graph_file(&graph, None).is_err());
-    assert!(persist::lock_destination(&alias.join("drawing.arris.json"), None).is_err());
+    assert!(persist::lock_destination(&alias.join("drawing.json"), None).is_err());
     drop(held);
-    assert!(persist::lock_destination(&alias.join("drawing.arris.json"), None).is_ok());
+    assert!(persist::lock_destination(&alias.join("drawing.json"), None).is_ok());
     // A destination whose directory is missing still refuses, as the write would.
     assert!(persist::lock_destination(&dir.join("missing/x.json"), None).is_err());
 }

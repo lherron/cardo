@@ -1,7 +1,7 @@
-//! cardo-store's own tables, as one C1 [`Migrations`] component
+//! cardo-store's own tables, as one [`Migrations`] component
 //! (docs/cardo-subscriptions-v1.md §1). A product runs [`schema()`] with its
 //! own runner, in its own file, beside its own component, and may hold it back
-//! like any other set. Later primitives append migrations; none is renumbered.
+//! like any other set. New migrations are appended; none is renumbered.
 
 use crate::error::{Error, Result};
 use crate::migrate::{Migration, Migrations, Step};
@@ -10,15 +10,16 @@ use rusqlite::Connection;
 /// The component name cardo-store's migrations are recorded under.
 pub const COMPONENT: &str = "cardo-store";
 
-/// The migration that creates C5's `cardo_timers` and `cardo_periodic`.
+/// The migration that creates `cardo_timers` and `cardo_periodic`
+/// (docs/cardo-store-v1.md §4).
 pub const TIMERS: u32 = 1;
 
-/// The migration that creates C3's `cardo_consumer_cursors` and C4's
+/// The migration that creates `cardo_consumer_cursors` and
 /// `cardo_idempotency` (docs/cardo-subscriptions-v1.md §3, §4).
 pub const CURSORS: u32 = 2;
 
-/// The migration that creates S2's `cardo_ledger_rows` and `cardo_ledgers`
-/// (docs/cardo-subscriptions-v1.md §2.4).
+/// The migration that creates the reference ledger's `cardo_ledger_rows` and
+/// `cardo_ledgers` (docs/cardo-subscriptions-v1.md §2.4).
 pub const LEDGER: u32 = 3;
 
 const MIGRATIONS: [Migration; 4] = [

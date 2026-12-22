@@ -1,4 +1,4 @@
-//! C3: consumer cursors and the durable retention fence
+//! Consumer cursors and the durable retention fence
 //! (docs/cardo-subscriptions-v1.md §3).
 //!
 //! There is one cursor per `(consumer, source)`: the last position the
@@ -26,11 +26,15 @@ use std::fmt;
 /// comparable only within one incarnation (docs/cardo-subscriptions-v1.md §2).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Cursor {
+    /// The ledger's incarnation. It changes only when the ledger is replaced.
     pub incarnation: String,
+    /// The sequence number. A consumer at `seq` has passed that row, and its
+    /// next read starts above it.
     pub seq: i64,
 }
 
 impl Cursor {
+    /// The position `seq` in `incarnation`.
     pub fn new(incarnation: impl Into<String>, seq: i64) -> Self {
         Self {
             incarnation: incarnation.into(),
@@ -57,12 +61,16 @@ pub enum Start {
 /// What the subscription does when its cursor can no longer resume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnReset {
+    /// Restart at the source's floor: every retained row is read.
     FromFloor,
+    /// Restart at the source's head: rows already in the source are skipped.
     FromHead,
+    /// Don't restart. The driver stops with the failure `reset_required`.
     Fail,
 }
 
 impl Start {
+    /// The stored text: `earliest` or `head`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Earliest => "earliest",
@@ -80,6 +88,7 @@ impl Start {
 }
 
 impl OnReset {
+    /// The stored text: `from_floor`, `from_head` or `fail`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::FromFloor => "from_floor",
@@ -101,26 +110,40 @@ impl OnReset {
 /// What [`register`] declares for a consumer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Registration {
+    /// The consumer's name, unique per source.
     pub consumer: String,
+    /// The name of the source it reads.
     pub source: String,
     /// Source-defined and opaque; written only with a new row. A changed
     /// filter on an existing row is a reset, never a register.
     pub filter: Value,
+    /// Whether the row holds the source's retention fence
+    /// ([`min_consumer_cursor`]).
     pub must_see: bool,
+    /// Where a consumer with no row starts.
     pub start: Start,
+    /// What the subscription does when the cursor can't resume.
     pub on_reset: OnReset,
 }
 
 /// A consumer's committed cursor row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredCursor {
+    /// The consumer's name.
     pub consumer: String,
+    /// The name of the source it reads.
     pub source: String,
+    /// The last position the consumer committed.
     pub cursor: Cursor,
+    /// The filter the cursor was read under.
     pub filter: Value,
+    /// Whether the row holds the source's retention fence.
     pub must_see: bool,
+    /// The start policy from the latest [`register`].
     pub start: Start,
+    /// The reset policy from the latest [`register`].
     pub on_reset: OnReset,
+    /// When the row was last written: UTC, as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
     pub updated_at: String,
 }
 
@@ -130,6 +153,7 @@ pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const COLUMNS: &str =
     "consumer, source, incarnation, seq, filter, must_see, start, on_reset, updated_at";
 
+/// The consumer's cursor on `source`, or `None` when it has no row.
 pub fn load(conn: &Connection, consumer: &str, source: &str) -> Result<Option<StoredCursor>> {
     require(conn, CURSORS)?;
     Ok(conn

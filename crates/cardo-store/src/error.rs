@@ -1,5 +1,7 @@
-//! The error every cardo-store primitive past C1 returns. Each variant has a
-//! stable [`Error::code`] (docs/cardo-subscriptions-v1.md §9).
+//! The error the cardo-store primitives return. [`migrate`](crate::migrate)
+//! and [`foreign`](crate::foreign) have their own, and both convert into this
+//! one. Each variant has a stable [`Error::code`]
+//! (docs/cardo-subscriptions-v1.md §9).
 
 use crate::cursors::Cursor;
 use crate::foreign::ForeignError;
@@ -7,13 +9,16 @@ use crate::idempotency::IntentState;
 use crate::migrate::MigrateError;
 use std::fmt;
 
+/// Why a cardo-store call refused or failed.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
     /// The call needs migration `needed` of [`crate::schema()`], and the file
     /// is at `applied`: the product has not run the set, or holds it back.
     SchemaBehind {
+        /// The migration version the file is at.
         applied: u32,
+        /// The migration version the call needs.
         needed: u32,
     },
     /// The call begins its own transactions and needs a connection in
@@ -25,45 +30,62 @@ pub enum Error {
     /// `cursors::advance` would move a cursor back within its incarnation, or
     /// across incarnations. Only `cursors::reset` may.
     CursorBackwards {
+        /// The consumer whose cursor it is.
         consumer: String,
+        /// The source the cursor is on.
         source: String,
+        /// The stored position.
         from: Cursor,
+        /// The refused position.
         to: Cursor,
     },
     /// A delete of `seq` from `source` refused: it is above the retention
     /// fence, the lowest must-see consumer cursor.
     Fenced {
+        /// The ledger the row belongs to.
         source: String,
+        /// The row that was to be deleted.
         seq: i64,
+        /// The highest seq a delete may reach.
         fence: i64,
     },
-    /// No C3 cursor is stored for `(consumer, source)`.
+    /// No cursor is stored for `(consumer, source)`.
     UnknownCursor {
+        /// The consumer that was looked up.
         consumer: String,
+        /// The source that was looked up.
         source: String,
     },
-    /// No C4 row is stored for `(scope, key)`.
+    /// No idempotency row is stored for `(scope, key)`.
     UnknownKey {
+        /// The scope that was looked up.
         scope: String,
+        /// The key that was looked up.
         key: String,
     },
-    /// The C4 row is in a state `op` does not apply to.
+    /// The idempotency row is in a state `op` does not apply to.
     IntentState {
+        /// The row's scope.
         scope: String,
+        /// The row's key.
         key: String,
+        /// The state the row is in.
         state: IntentState,
+        /// The [`idempotency`](crate::idempotency) call that refused.
         op: &'static str,
     },
     /// The schema check refused: the file is ahead of this binary or its
     /// ledger diverges.
     Migrate(MigrateError),
-    /// A B7 open or read of a store the product doesn't own refused; the code
+    /// A read-only open or read of another process's store refused; the code
     /// is the [`ForeignError`]'s own.
     Foreign(ForeignError),
+    /// Any other SQLite error.
     Sqlite(rusqlite::Error),
 }
 
 impl Error {
+    /// The stable code for this error, such as `schema_behind`.
     pub fn code(&self) -> &'static str {
         match self {
             Self::SchemaBehind { .. } => "schema_behind",
@@ -154,4 +176,5 @@ impl From<ForeignError> for Error {
     }
 }
 
+/// The result of a cardo-store call.
 pub type Result<T> = std::result::Result<T, Error>;

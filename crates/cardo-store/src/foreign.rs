@@ -1,7 +1,8 @@
-//! B7: the safe read-only open of a SQLite file another process owns
+//! The safe read-only open of a SQLite file another process owns
 //! (docs/cardo-projections-v1.md §6). cardo never takes a write lock on, and
-//! never creates, a store it doesn't own. Readers outside the daemon (E4,
-//! docs/cardo-app-guide.md §4) use this open or follow its rules.
+//! never creates, a store it doesn't own. Any process that reads a store it
+//! doesn't own uses this open or follows its rules
+//! (docs/cardo-projections-v1.md §7).
 //!
 //! - The file is named relative to the product's declared state root. cardo
 //!   never searches for it or guesses its name.
@@ -23,8 +24,10 @@ use std::time::{Duration, Instant};
 /// deadline.
 const PROGRESS_OPS: i32 = 1000;
 
+/// Which state roots an open accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Isolation {
+    /// Any state root.
     Production,
     /// Refuse any state root that isn't under the process's temp directory or
     /// one of [`OpenOptions::fixture_dirs`]. Every fixture uses this, so a test
@@ -32,8 +35,11 @@ pub enum Isolation {
     Test,
 }
 
+/// How [`open_readonly`] opens a store and bounds its reads. The default is
+/// production isolation, a 250 ms `max_read` and a 50 ms `busy_timeout`.
 #[derive(Debug, Clone)]
 pub struct OpenOptions {
+    /// Which state roots are accepted.
     pub isolation: Isolation,
     /// The bound on SQLite execution in one [`ReadOnlyStore::read`].
     pub max_read: Duration,
@@ -55,6 +61,7 @@ impl Default for OpenOptions {
 }
 
 impl OpenOptions {
+    /// The defaults under [`Isolation::Test`].
     pub fn test() -> Self {
         Self {
             isolation: Isolation::Test,
@@ -66,39 +73,53 @@ impl OpenOptions {
 /// Reads and overruns since the open.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReadStatus {
+    /// Reads run, including those that failed or overran.
     pub reads: u64,
+    /// Reads that ran past `max_read`.
     pub overruns: u64,
 }
 
+/// Why an open or a read of another process's store refused or failed.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ForeignError {
-    /// `relative` is absolute, has a `..` component, is empty, or isn't UTF-8.
+    /// `relative` is absolute, has a `..` component, is empty, or isn't UTF-8,
+    /// or the state root's path isn't UTF-8.
     PathInvalid {
+        /// The path as it was given.
         relative: PathBuf,
     },
+    /// No regular file is at the path.
     StoreMissing {
+        /// The path that was looked up.
         path: PathBuf,
     },
-    /// A zero-length file, such as HRC's `hrc.sqlite` decoy.
+    /// A zero-length file: a placeholder that no process has written a
+    /// database into.
     StoreEmpty {
+        /// The path of the empty file.
         path: PathBuf,
     },
     /// Under [`Isolation::Test`], a state root outside the temp directory and
     /// every fixture directory.
     LiveRootRefused {
+        /// The refused state root, as it was given.
         state_root: PathBuf,
     },
     /// The read ran past `max_read`, whether or not the closure returned a
     /// value.
     ReadOverrun {
+        /// How long the read took, the closure's own time included.
         elapsed: Duration,
+        /// The bound it ran past.
         max_read: Duration,
     },
+    /// Any other SQLite error.
     Sqlite(rusqlite::Error),
 }
 
 impl ForeignError {
+    /// The stable code for this error, such as `store_missing`.
     pub fn code(&self) -> &'static str {
         match self {
             Self::PathInvalid { .. } => "foreign_path_invalid",
@@ -225,6 +246,7 @@ impl ReadOnlyStore {
         Ok(result?)
     }
 
+    /// The reads and overruns counted so far.
     pub fn status(&self) -> ReadStatus {
         self.status
     }

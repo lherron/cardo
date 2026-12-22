@@ -119,6 +119,8 @@ impl<D: Rules> Graph<D> {
         Ok(self.with_depths(receipt))
     }
 
+    /// Restores the state of the last undone commit verbatim, as a new revision. Like
+    /// undo, it re-validates and re-runs nothing.
     pub fn redo(
         &mut self,
         target: &Target,

@@ -144,7 +144,7 @@ impl Schema {
     /// schema declares a reference: a `reference` value or list item, a
     /// `reference_or_literal`'s `ref`, a `port_reference`'s `node`, at any
     /// declared depth. The mutable sibling of [`Schema::held_references`];
-    /// a slot need not hold an id yet (keyed upsert targets, T-12184).
+    /// a slot need not hold an id yet (keyed upsert targets).
     pub fn reference_slots_mut<E>(
         &self,
         value: &mut Value,

@@ -1,6 +1,8 @@
-//! C4 (docs/cardo-subscriptions-v1.md §4) and the store halves of F1's race
-//! and replacement legs: `prune_ledger_keys` against a cursor reset under a
-//! buffered batch, and against a floor observed before a replacement.
+//! Idempotency keys (docs/cardo-subscriptions-v1.md §4), with
+//! `prune_ledger_keys` against a cursor reset under a buffered batch, and
+//! against a floor observed before a replacement. Assertion messages use the
+//! guard names of §10: F1, a crash between effect and cursor redelivers, and
+//! the key stops a repeat.
 
 mod common;
 
@@ -126,8 +128,8 @@ fn an_uncertain_key_settles_by_its_bound_or_expires() {
     assert_eq!(row.attempts, 1);
 }
 
-/// F1's fourth run, in the store: `rearm` on not-written evidence keeps the
-/// row, so the key still owns its event and the attempt count survives.
+/// `rearm` on not-written evidence keeps the row, so the key still owns its
+/// event and the attempt count survives.
 #[test]
 fn rearm_keeps_the_row_in_flight() {
     let path = db_path("rearm");
@@ -194,7 +196,7 @@ fn prune_takes_only_old_terminal_keys_not_from_a_ledger() {
     }
 }
 
-/// Builds the ledger, the consumer and its keys for the prune legs: rows
+/// Builds the ledger, the consumer and its keys for the prune tests: rows
 /// 1..=50 at incarnation A, the floor at 10, and a non-must-see consumer whose
 /// committed cursor is at 50.
 fn consumer_at_head(path: &std::path::Path) -> Connection {
@@ -205,7 +207,7 @@ fn consumer_at_head(path: &std::path::Path) -> Connection {
     conn
 }
 
-/// F1's race leg in the store: the consumer resets back to the floor on a
+/// The prune race: the consumer resets back to the floor on a
 /// filter change and reads a batch holding an event whose key is terminal.
 /// Before it handles the batch, another connection prunes the source past the
 /// event and prunes ledger keys at that floor. The key survives, because it
@@ -259,7 +261,7 @@ fn prune_ledger_keys_spares_a_key_above_the_committed_cursor() {
     assert!(exists(&driver, &open_key));
 }
 
-/// F1's replacement leg in the store: a floor observed at incarnation A
+/// The replaced ledger: a floor observed at incarnation A
 /// authorizes nothing once the consumer has moved to B, even where B reuses
 /// A's seqs.
 #[test]

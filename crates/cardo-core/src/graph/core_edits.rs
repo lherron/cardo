@@ -5,62 +5,100 @@ use super::*;
 /// The kernel's own edits. Rules may embed these in their edit kind.
 #[derive(Clone, Debug)]
 pub enum CoreEdit {
+    /// Add a node; refused `duplicate_id` when its id exists.
     Create(Node),
     /// Runtime-only migration; deliberately absent from every wire decoder.
     MigratePayload {
+        /// The node to migrate.
         id: String,
+        /// The schema version the node must have now.
         from_version: u64,
+        /// The schema version to give it: higher, and the one the type declares.
         to_version: u64,
+        /// The payload rewritten for `to_version`.
         payload: Value,
     },
+    /// Replace the whole payload or the whole domain-attribute object of a node.
     ReplaceLayer {
+        /// The node to change.
         id: String,
+        /// Which layer to replace.
         layer: NodeLayer,
+        /// The layer's new value.
         value: Value,
     },
+    /// Set one top-level field of a layer.
     SetField {
+        /// The node to change.
         id: String,
+        /// The layer that holds the field.
         layer: NodeLayer,
+        /// The field's name; dots in it have no meaning.
         field: String,
+        /// The field's new value.
         value: Value,
     },
+    /// Remove one top-level field of a layer; an absent field is not an error.
     RemoveField {
+        /// The node to change.
         id: String,
+        /// The layer that holds the field.
         layer: NodeLayer,
+        /// The field's name.
         field: String,
     },
     /// Set, then remove, dotted payload paths (`Candidate::patch_payload`).
     PatchPayload {
+        /// The node to change.
         id: String,
+        /// Dotted payload path to its new value.
         set: Map<String, Value>,
+        /// Dotted payload paths to remove.
         unset: Vec<String>,
     },
+    /// Place a node in one hierarchy, replacing its link there.
     SetLink {
+        /// The node to place.
         id: String,
+        /// The hierarchy's name.
         hierarchy: String,
+        /// The new parent and order key.
         link: Link,
     },
+    /// Delete these nodes together, applying the declared on-delete rules.
     Delete(Vec<String>),
     /// Upsert by natural key (spec §2.11). Wire kind `upsert`. Its
     /// `hierarchies` place the node by key-addressed parents (ingest §2.1).
     Upsert {
+        /// The keyed node type.
         type_name: String,
+        /// Every natural-key field and its value.
         key: Map<String, Value>,
+        /// The whole new payload, key fields included.
         payload: Value,
+        /// The whole new domain-attribute object.
         domain: Value,
+        /// Parents by hierarchy; a hierarchy not named keeps its link, or is a root on
+        /// a new node.
         hierarchies: Placements,
     },
     /// Delete by natural key, or nothing. Wire kind `remove_by_key`.
     RemoveByKey {
+        /// The keyed node type.
         type_name: String,
+        /// Every natural-key field and its value.
         key: Map<String, Value>,
     },
     /// Create or replace a node under a fixed id. Runtime-internal (the
-    /// ingest cursor node, ingest spec §3.2): no wire decoder produces it.
+    /// ingest cursor node, ingest §3.2): no wire decoder produces it.
     PutById {
+        /// The fixed node id.
         id: String,
+        /// The node type; an existing node must already have it.
         type_name: String,
+        /// The whole new payload.
         payload: Value,
+        /// The whole new domain-attribute object.
         domain: Value,
     },
 }
@@ -179,6 +217,7 @@ pub fn decode_core_edit(kind: &str, body: Value) -> Option<Result<CoreEdit, Refu
 }
 
 impl CoreEdit {
+    /// Applies this edit to `candidate`; the caller still validates the result.
     pub fn apply(&self, candidate: &mut Candidate, context: &Context) -> Result<(), Refusal> {
         match self {
             Self::Create(node) => candidate.create(node.clone()),

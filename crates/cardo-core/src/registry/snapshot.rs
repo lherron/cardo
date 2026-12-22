@@ -5,14 +5,18 @@ use super::*;
 /// One declaration and the provider that owns it (its handler identity).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry<T> {
+    /// The name of the provider that declared it.
     pub provider: String,
+    /// The declaration as the provider gave it.
     pub declaration: T,
 }
 
 /// Which layer of a node a reference field lives in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Layer {
+    /// The object described by the type's node family.
     DomainAttributes,
+    /// The object described by the type's payload schema.
     Payload,
 }
 
@@ -48,6 +52,7 @@ fn require<'a, T>(
 }
 
 impl RegistrySnapshot {
+    /// The generation this snapshot was composed at.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -71,6 +76,7 @@ impl RegistrySnapshot {
             .get(provider)
             .map(PathBuf::as_path)
     }
+    /// Checks by name.
     pub fn checks(&self) -> &BTreeMap<String, Entry<CheckDeclaration>> {
         &self.checks
     }
@@ -90,30 +96,39 @@ impl RegistrySnapshot {
         }).collect();
         serde_json::json!({"generation":self.generation,"providers":providers})
     }
+    /// Node families by name.
     pub fn node_families(&self) -> &BTreeMap<String, Entry<NodeFamilyDeclaration>> {
         &self.node_families
     }
+    /// Node types by name.
     pub fn node_types(&self) -> &BTreeMap<String, Entry<NodeTypeDeclaration>> {
         &self.node_types
     }
+    /// Hierarchies by name.
     pub fn hierarchies(&self) -> &BTreeMap<String, Entry<HierarchyDeclaration>> {
         &self.hierarchies
     }
+    /// Edit kinds by name.
     pub fn edit_kinds(&self) -> &BTreeMap<String, Entry<EditKindDeclaration>> {
         &self.edit_kinds
     }
+    /// Operations by name.
     pub fn operations(&self) -> &BTreeMap<String, Entry<OperationDeclaration>> {
         &self.operations
     }
+    /// Declared refusal codes, by code.
     pub fn errors(&self) -> &BTreeMap<String, Entry<ErrorDeclaration>> {
         &self.errors
     }
+    /// Provider-level ports by name. Ports of a node type are in its declaration.
     pub fn ports(&self) -> &BTreeMap<String, Entry<PortDeclaration>> {
         &self.ports
     }
+    /// Provider-defined families: family name, then entry name.
     pub fn families(&self) -> &BTreeMap<String, BTreeMap<String, Entry<NamedSchema>>> {
         &self.families
     }
+    /// Guides by name.
     pub fn guides(&self) -> &BTreeMap<String, Entry<GuideDeclaration>> {
         &self.guides
     }
@@ -130,24 +145,31 @@ impl RegistrySnapshot {
             .filter(|entry| entry.declaration.schema_version == schema_version)
     }
 
+    /// The node type of this name, or an `UnknownDeclaration` refusal.
     pub fn require_node_type(&self, name: &str) -> Result<&Entry<NodeTypeDeclaration>, Refusal> {
         require(&self.node_types, "node_type", name)
     }
+    /// The hierarchy of this name, or an `UnknownDeclaration` refusal.
     pub fn require_hierarchy(&self, name: &str) -> Result<&Entry<HierarchyDeclaration>, Refusal> {
         require(&self.hierarchies, "hierarchy", name)
     }
+    /// The edit kind of this name, or an `UnknownDeclaration` refusal.
     pub fn require_edit_kind(&self, name: &str) -> Result<&Entry<EditKindDeclaration>, Refusal> {
         require(&self.edit_kinds, "edit_kind", name)
     }
+    /// The operation of this name, or an `UnknownDeclaration` refusal.
     pub fn require_operation(&self, name: &str) -> Result<&Entry<OperationDeclaration>, Refusal> {
         require(&self.operations, "operation", name)
     }
+    /// The declared refusal code, or an `UnknownDeclaration` refusal.
     pub fn require_error(&self, code: &str) -> Result<&Entry<ErrorDeclaration>, Refusal> {
         require(&self.errors, "error", code)
     }
+    /// The provider-level port of this name, or an `UnknownDeclaration` refusal.
     pub fn require_port(&self, name: &str) -> Result<&Entry<PortDeclaration>, Refusal> {
         require(&self.ports, "port", name)
     }
+    /// One entry of a provider-defined family, or an `UnknownDeclaration` refusal.
     pub fn require_family_entry(
         &self,
         family: &str,

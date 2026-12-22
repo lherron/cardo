@@ -1,5 +1,5 @@
-//! C7 (docs/cardo-subscriptions-v1.md §6): the fenced bound, the chunked
-//! delete loop and the vacuum drain.
+//! Retention (docs/cardo-subscriptions-v1.md §6): the fenced bound, the
+//! chunked delete loop and the vacuum drain.
 
 mod common;
 

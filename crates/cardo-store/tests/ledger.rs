@@ -1,5 +1,7 @@
-//! S1 and S2 (docs/cardo-subscriptions-v1.md §2): the conformance kit over
-//! the reference ledger with holes, F4 over its hub, and S2's fenced deletes.
+//! The reference ledger (docs/cardo-subscriptions-v1.md §2): the conformance
+//! kit over it with holes, its hub's announcements and its fenced deletes.
+//! Assertion messages use the guard names of §10: F4, the hub never announces
+//! an uncommitted row or out of order.
 
 use cardo_store::cursors::{self, OnReset, Registration, Start};
 use cardo_store::ledger::conformance::{self, KitError, Mutator};
@@ -56,8 +58,8 @@ fn immediate(conn: &mut Connection) -> Transaction<'_> {
         .unwrap()
 }
 
-/// S2 as the kit's mutator. A hole is an append to a sibling ledger in the
-/// same database, which shares the one sequence.
+/// The reference ledger as the kit's mutator. A hole is an append to a sibling
+/// ledger in the same database, which shares the one sequence.
 struct S2 {
     conn: Connection,
     ledger: Ledger,
@@ -121,7 +123,8 @@ impl Mutator for S2 {
     }
 }
 
-/// The S1 kit over S2, whose seqs have holes from the sibling ledger.
+/// The conformance kit over the reference ledger, whose seqs have holes from
+/// the sibling ledger.
 /// Red: `CARDO_STORE_BREAK=dense_scan` and `=overscan`.
 #[test]
 fn s1_conformance_kit_over_s2_with_holes() {
@@ -161,7 +164,7 @@ impl Rng {
 
 const LEDGERS: [&str; 2] = ["alpha", "beta"];
 
-/// Every wake the F4 property watches, with what each last received.
+/// Every wake the hub property watches, with what each last received.
 struct Watch {
     wakes: Vec<(&'static str, Wake, i64)>,
     verify: Connection,
@@ -228,11 +231,11 @@ enum Op {
     Outside,
 }
 
-/// F4: random batches of appends, committed, rolled back, panicking in the
-/// body or between commit and announce, and outside the hub. Every announced
-/// seq is a committed row when it is announced (checked from inside the
-/// still-open transaction too), announcements never decrease, and each
-/// committed transaction announces its highest seq per ledger.
+/// The hub property: random batches of appends, committed, rolled back,
+/// panicking in the body or between commit and announce, and outside the hub.
+/// Every announced seq is a committed row when it is announced (checked from
+/// inside the still-open transaction too), announcements never decrease, and
+/// each committed transaction announces its highest seq per ledger.
 /// Red: `CARDO_STORE_BREAK=announce_on_append`.
 #[test]
 fn f4_hub_announces_only_committed_rows_in_order() {
@@ -398,8 +401,8 @@ fn must_see(tx: &Transaction<'_>, consumer: &str, at: Cursor) {
     .unwrap();
 }
 
-/// S2's delete and prune honour the fence, read in their own transaction: a
-/// must-see consumer at seq 5 keeps every row above 5.
+/// The ledger's delete and prune honour the fence, read in their own
+/// transaction: a must-see consumer at seq 5 keeps every row above 5.
 #[test]
 fn s2_delete_and_prune_stop_at_the_fence() {
     let path = db_path("fence");
@@ -471,8 +474,8 @@ fn s2_replace_mints_an_incarnation_and_keeps_the_head() {
     );
 }
 
-/// Before `schema()` is applied, S2 refuses `schema_behind`, as a write and as
-/// a source.
+/// Before `schema()` is applied, the ledger refuses `schema_behind`, as a
+/// write and as a source.
 #[test]
 fn s2_refuses_schema_behind() {
     let path = db_path("behind");
