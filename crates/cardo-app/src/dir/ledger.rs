@@ -542,7 +542,10 @@ impl State {
                         json!({"code":"lag","message":"cursor belongs to a different ledger incarnation","fix":"read without after to start again"}),
                     );
                 }
-                if cursor < batch.floor || (batch.rows.is_empty() && cursor > batch.scanned_through)
+                // No cursor starts at the oldest retained row.
+                if !after.is_null()
+                    && (cursor < batch.floor
+                        || (batch.rows.is_empty() && cursor > batch.scanned_through))
                 {
                     return Err(
                         json!({"code":"lag","message":"cursor lies outside the ledger's retained range","fix":"read without after to start again"}),

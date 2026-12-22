@@ -404,7 +404,9 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 if live.store_writes.wrote() {
                     failure.details["effect"] = json!("unknown");
                 }
-                if live.read && failure.details["effect"] == "unknown" {
+                // A declared read that wrote the store stays unknown.
+                if live.read && !live.store_writes.wrote() && failure.details["effect"] == "unknown"
+                {
                     failure.details["effect"] = json!("none");
                     // A tracked read may have run. Its old fix describes
                     // replay of a write whose effect is unknown.

@@ -2,7 +2,8 @@
 use cardo_app::{
     App, Call, Context, Exit, Failure, GraphHandler, GraphSpec, OperationResult, Service, Unfenced,
 };
-use cardo_core::{Format, OperationDeclaration};
+use cardo_core::{Format, OperationDeclaration, OperationEffect};
+use cardo_store::ledger::Ledger;
 use cardo_store::{Migration, Migrations, Step, timers};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -36,6 +37,8 @@ fn declaration(name: &str, graph: bool, keyed: bool) -> OperationDeclaration {
             "hold_ms": {"kind":"integer", "description":"delay after writing"},
             "panic": {"kind":"boolean", "description":"panic after writing"},
             "before": {"kind":"boolean", "description":"panic before writing"},
+            "through": {"kind":"integer", "description":"prune rows up to this seq"},
+            "fail": {"kind":"boolean", "description":"refuse after writing"},
             "threaded": {"kind":"boolean", "description":"write on another thread"}
         }}, "output":{"kind":"json"}});
     if keyed {
@@ -66,6 +69,9 @@ fn effect(store: &cardo_store::Store, args: &Value) -> Result<Value, Failure> {
         args["panic"] != true,
         "managed store effect committed before panic"
     );
+    if args["fail"] == true {
+        return Err(failure("refused after the managed write"));
+    }
     Ok(json!({"runs":runs}))
 }
 struct TimerService;
@@ -112,6 +118,14 @@ pub fn run() -> Exit {
             Ok(version.to_string())
         },
     );
+    if let (Ok(python), Some(package)) = (
+        std::env::var("CARDO_PROOF_PYTHON"),
+        std::env::var_os("CARDO_PROOF_PACKAGE_DIR"),
+    ) {
+        app = app.python(cardo_execution::interpreter::Pin::from_parts(
+            python, package,
+        ));
+    }
     let auto = version == "auto";
     if !auto {
         let migrations = match version.as_str() {
@@ -153,13 +167,35 @@ pub fn run() -> Exit {
             Ok(json!({"scheduled":true}))
         },
     );
+    // A ledger's owner prunes it through its own connection.
+    let prune = Unfenced::new(declaration("store.prune", false, false), |call: &Call| {
+        let store = call.store.expect("managed store");
+        let mut conn = rusqlite::Connection::open(store.path()).map_err(failure)?;
+        let deleted = Ledger::new(call.args["key"].as_str().unwrap())
+            .prune_through(
+                &mut conn,
+                call.args["through"].as_i64().unwrap(),
+                100,
+                Duration::from_millis(50),
+            )
+            .map_err(failure)?;
+        Ok(json!({"deleted": deleted}))
+    });
+    // Declared a read, but its handler writes the managed store.
+    let mut read_decl = declaration("store.read_effect", true, true);
+    read_decl.effect = OperationEffect::Read;
+    let read = GraphHandler::new("store.read_effect", "store", |view, _, args| {
+        let value = effect(view.store().expect("graph store"), &args)
+            .map_err(|e| cardo_core::Refusal::invalid("store_error", e.to_string()))?;
+        Ok(OperationResult::read(value))
+    });
     let graph_decl = declaration("store.graph_effect", true, true);
     let graph = GraphHandler::new("store.graph_effect", "store", |view, _, args| {
         let value = effect(view.store().expect("graph store"), &args)
             .map_err(|e| cardo_core::Refusal::invalid("store_error", e.to_string()))?;
         Ok(OperationResult::read(value))
     });
-    app.provider_json(json!({"provider":"store", "version":"1", "node_types":[], "hierarchies":[], "operations":[graph_decl]}))
+    app.provider_json(json!({"provider":"store", "version":"1", "node_types":[], "hierarchies":[], "operations":[graph_decl, read_decl]}))
         .graph(GraphSpec::new("gate", Format::new("store-fixture", 1)))
-        .handlers([cardo_app::Handler::from(keyed), schedule.into(), graph.into()]).run()
+        .handlers([cardo_app::Handler::from(keyed), schedule.into(), prune.into(), graph.into(), read.into()]).run()
 }
