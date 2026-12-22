@@ -1,4 +1,4 @@
-//! A kernel driven from a tokio runtime (pre-HRC gaps A1).
+//! A kernel driven from a tokio runtime.
 //!
 //! The executor-starvation probe is a heartbeat task that sleeps 1 ms in a
 //! loop and records how late each wake-up is. A worker parked on the owner

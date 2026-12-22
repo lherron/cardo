@@ -1,5 +1,6 @@
 [package]
 name = "cardo-local"
+description = "Blocking local (AF_UNIX) sockets with one API on Unix and Windows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

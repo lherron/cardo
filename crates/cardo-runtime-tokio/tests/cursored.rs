@@ -1,4 +1,4 @@
-//! A cursored subscription (S3) stopped and read from async code, through
+//! A cursored subscription stopped and read from async code, through
 //! `AsyncCursoredHandle`.
 
 use cardo_runtime_tokio::AsyncCursoredHandle;

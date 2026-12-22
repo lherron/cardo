@@ -7,14 +7,21 @@ use std::{
     time::Duration,
 };
 
+/// A connected local stream. `Read` and `Write` are implemented for it and
+/// for a shared reference to it, so one thread can read while another writes.
 #[derive(Debug)]
 pub struct LocalStream(Socket);
+/// A bound local socket that accepts [`LocalStream`]s. Dropping it does not
+/// remove the socket file.
 #[derive(Debug)]
 pub struct LocalListener(Socket);
 
+/// One end's socket address.
 #[derive(Debug)]
 pub struct LocalAddr(Option<PathBuf>);
 impl LocalAddr {
+    /// The path the socket is bound to, or `None` for an unbound socket, such
+    /// as a connecting client's.
     pub fn as_pathname(&self) -> Option<&Path> {
         self.0.as_deref()
     }
@@ -46,23 +53,29 @@ fn address(path: &Path) -> io::Result<SockAddr> {
     SockAddr::unix(path)
 }
 impl LocalListener {
+    /// Creates the socket file at `path` and listens on it. The caller removes
+    /// a stale file first.
     pub fn bind(path: impl AsRef<Path>) -> io::Result<Self> {
         let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
         socket.bind(&address(path.as_ref())?)?;
         socket.listen(128)?;
         Ok(Self(socket))
     }
+    /// Waits for the next connection. The stream it returns is blocking, even
+    /// when the listener is not.
     pub fn accept(&self) -> io::Result<(LocalStream, LocalAddr)> {
         let (socket, addr) = self.0.accept()?;
         // Winsock inherits the listener's nonblocking mode.
         socket.set_nonblocking(false)?;
         Ok((LocalStream(socket), LocalAddr::from_addr(addr)))
     }
+    /// An endless iterator that calls [`accept`](Self::accept) for each item.
     pub fn incoming(&self) -> impl Iterator<Item = io::Result<LocalStream>> + '_ {
         std::iter::repeat_with(|| self.accept().map(|(s, _)| s))
     }
 }
 impl LocalStream {
+    /// Connects to the listener at `path`.
     pub fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
         let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
         socket.connect(&address(path.as_ref())?)?;
@@ -89,9 +102,11 @@ impl LocalStream {
         }
         shut
     }
+    /// Limits how long a read waits. `None` waits without limit.
     pub fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> {
         self.0.set_read_timeout(d)
     }
+    /// Limits how long a write waits. `None` waits without limit.
     pub fn set_write_timeout(&self, d: Option<Duration>) -> io::Result<()> {
         self.0.set_write_timeout(d)
     }
@@ -99,12 +114,15 @@ impl LocalStream {
 macro_rules! socket_impl {
     ($ty:ty) => {
         impl $ty {
+            /// The address this end is bound to.
             pub fn local_addr(&self) -> io::Result<LocalAddr> {
                 self.0.local_addr().map(LocalAddr::from_addr)
             }
+            /// A second handle to the same socket.
             pub fn try_clone(&self) -> io::Result<Self> {
                 self.0.try_clone().map(Self)
             }
+            /// Whether calls return `WouldBlock` instead of waiting.
             pub fn set_nonblocking(&self, b: bool) -> io::Result<()> {
                 self.0.set_nonblocking(b)
             }

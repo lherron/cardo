@@ -1,5 +1,6 @@
 [package]
 name = "cardo-core"
+description = "Typed, fenced graphs and the registry of declared operations over them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,4 +1,31 @@
-//! A tokio adapter over the synchronous cardo runtime (pre-HRC gaps A1).
+//! A tokio adapter over the synchronous cardo runtime.
+//!
+//! Use this crate when a tokio program embeds a cardo runtime and calls it
+//! from async code. A program without tokio uses `cardo-runtime`'s
+//! [`KernelClient`] directly. A program in another process talks to the
+//! kernel's socket instead (`cardo-client`).
+//!
+//! ```
+//! use cardo_runtime::service::{KernelClient, Observation};
+//! use cardo_runtime_tokio::AsyncKernelClient;
+//! use std::future::poll_fn;
+//! use std::pin::Pin;
+//! use futures_core::Stream;
+//!
+//! /// Prints each change's sequence number until the runtime stops or this
+//! /// reader falls too far behind.
+//! async fn follow(client: KernelClient) {
+//!     let client = AsyncKernelClient::new(client);
+//!     let Ok(mut changes) = client.subscribe().await else {
+//!         return;
+//!     };
+//!     while let Some(Observation::Change(change)) =
+//!         poll_fn(|cx| Pin::new(&mut changes).poll_next(cx)).await
+//!     {
+//!         println!("{:?}", change.seq);
+//!     }
+//! }
+//! ```
 //!
 //! The runtime core stays synchronous: one owner thread behind bounded
 //! crossbeam channels. Everything here keeps a tokio worker off those
@@ -21,11 +48,10 @@
 //! bound (512 threads) caps how many replies can be awaited at once before
 //! the rest queue. Each [`SubscriptionStream`] costs one OS thread (256 KiB
 //! stack) for as long as it lives, so hundreds of streams are hundreds of
-//! threads; if that matters at the live-set size (A5), a shared pump is the
-//! follow-up.
+//! threads.
 //!
 //! The kernel's subscriptions are the **live** class. A cursored subscription
-//! (S3, `cardo_store::subscribe`) already runs on its own driver thread;
+//! (`cardo_store::subscribe`) already runs on its own driver thread;
 //! [`AsyncCursoredHandle`] only makes its stop and status awaitable.
 
 use cardo_runtime::service::{
@@ -55,6 +81,7 @@ pub struct AsyncKernelClient {
 }
 
 impl AsyncKernelClient {
+    /// Wraps `client`.
     pub fn new(client: KernelClient) -> Self {
         Self { client }
     }
@@ -81,6 +108,8 @@ impl AsyncKernelClient {
         receipt.reply.await.map_err(|_| CallFailure::ReplyLost)
     }
 
+    /// Asks the owner to cancel an earlier command. The returned receipt is the
+    /// cancel's own; the target still sends its own terminal reply.
     pub async fn cancel(&self, target_command_id: CommandId) -> Result<Receipt, AdmissionRefusal> {
         self.request(Request::Cancel(cardo_runtime::service::CancelRequest::new(
             target_command_id,
@@ -88,6 +117,7 @@ impl AsyncKernelClient {
         .await
     }
 
+    /// The current graphs and cursor, without subscribing.
     pub async fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
         let client = self.client.clone();
         blocking(move || client.snapshot()).await
@@ -103,8 +133,8 @@ impl AsyncKernelClient {
 
     /// Resumes after `after` (`docs/cardo-wire-v3.md` §11): a `Stream` of the retained ring
     /// lines and then live observations, or `Lagged` when the ring no longer
-    /// holds every line after `after`. `documents` limits the lanes consulted
-    /// (§3.6), as [`KernelClient::resume`](cardo_runtime::service::KernelClient::resume).
+    /// holds every line after `after`. `graphs` limits the graphs
+    /// consulted, as [`KernelClient::resume`](cardo_runtime::service::KernelClient::resume).
     pub async fn resume(
         &self,
         after: ServiceSeq,
@@ -137,6 +167,7 @@ impl AsyncKernelClient {
 /// Why [`AsyncKernelClient::call`] produced no reply.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallFailure {
+    /// The owner did not admit the request.
     Refused(AdmissionRefusal),
     /// The owner stopped without answering.
     ReplyLost,
@@ -144,7 +175,9 @@ pub enum CallFailure {
 
 /// An admitted command: its id, for a cancel, and its awaitable reply.
 pub struct Receipt {
+    /// Names the command in [`AsyncKernelClient::cancel`].
     pub command_id: CommandId,
+    /// Resolves when the command is terminal.
     pub reply: Reply,
 }
 
@@ -222,6 +255,7 @@ impl SubscriptionStream {
         }
     }
 
+    /// The snapshot taken as the subscription started. Changes follow it.
     pub fn initial(&self) -> &ServiceSnapshot {
         &self.initial
     }
@@ -286,12 +320,16 @@ fn pump(
 
 /// The answer to [`AsyncKernelClient::resume`].
 pub enum Resumed {
+    /// The ring still held every line after the cursor.
     Replay(ResumeStream),
     /// The cursor is older than the ring retains, or newer than the newest
     /// seq; nothing was subscribed.
     Lagged {
+        /// The cursor the caller asked to resume after.
         after: ServiceSeq,
+        /// The oldest seq the ring retains.
         oldest: ServiceSeq,
+        /// The newest seq published.
         newest: ServiceSeq,
     },
 }
@@ -302,6 +340,7 @@ pub enum Resumption {
     /// A retained ring line after the resume cursor, as a live wire
     /// subscriber received it.
     Retained(RingLine),
+    /// An observation from the live subscription.
     Live(Observation),
 }
 
@@ -386,6 +425,7 @@ pub struct AsyncCursoredHandle {
 }
 
 impl AsyncCursoredHandle {
+    /// Wraps `handle`.
     pub fn new(handle: CursoredHandle) -> Self {
         Self {
             handle: Some(handle),

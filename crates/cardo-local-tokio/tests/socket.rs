@@ -1,6 +1,5 @@
-//! Adapted from hrc-runtime's hrc-platform-tokio socket test: concurrency,
-//! cancelled accept and read, half-close, and a write cancelled under
-//! backpressure with every byte accounted for.
+//! The socket under concurrency, a cancelled accept and read, a half-close,
+//! and a write cancelled under backpressure with every byte accounted for.
 use cardo_local_tokio::{LocalListener, LocalStream};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},

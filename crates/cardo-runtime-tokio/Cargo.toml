@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Tokio adapter for the synchronous cardo runtime: awaitable client calls, subscriptions as Streams, async wire stop"
+description = "Tokio adapter for the synchronous cardo runtime: awaitable calls, subscriptions as Streams, an async wire stop"
 
 [lib]
 name = "cardo_runtime_tokio"

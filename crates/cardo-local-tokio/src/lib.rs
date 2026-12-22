@@ -1,12 +1,39 @@
-//! Async local AF_UNIX streams for tokio hosts and clients.
+//! Local (AF_UNIX) sockets for tokio, with one API on Unix and Windows.
 //!
-//! One API on every platform: [`LocalListener::bind`] and
+//! Use this crate directly to write an async client or server for a cardo
+//! socket without the rest of cardo. A program without tokio uses
+//! `cardo-local` instead.
+//!
+//! ```
+//! use cardo_local_tokio::{LocalListener, LocalStream};
+//! use tokio::io::{AsyncReadExt, AsyncWriteExt};
+//!
+//! # #[tokio::main]
+//! # async fn main() -> std::io::Result<()> {
+//! let path = std::env::temp_dir().join(format!("tokio-{}.sock", std::process::id()));
+//! let listener = LocalListener::bind(&path)?;
+//! let (client, server) = tokio::join!(LocalStream::connect(&path), listener.accept());
+//! let (mut client, mut server) = (client?, server?);
+//!
+//! client.write_all(b"ping").await?;
+//! let mut received = [0; 4];
+//! server.read_exact(&mut received).await?;
+//! assert_eq!(&received, b"ping");
+//!
+//! // Dropping a listener leaves its socket file behind.
+//! drop(listener);
+//! std::fs::remove_file(&path)?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The API is [`LocalListener::bind`] and
 //! [`LocalListener::accept`], [`LocalStream::connect`] and
 //! [`LocalStream::into_split`], with [`OwnedReadHalf`] and [`OwnedWriteHalf`]
 //! implementing tokio's `AsyncRead` and `AsyncWrite`. On Unix these wrap
 //! tokio's own Unix socket types. On Windows they wrap `cardo_local`'s
 //! AF_UNIX sockets registered with tokio's Winsock readiness, with no copy
-//! threads (adapted from hrc-runtime's hrc-platform-tokio).
+//! threads.
 //!
 //! `connect` runs the connect on tokio's blocking pool on Windows. Dropping
 //! the future does not stop that call: it completes in the background and
@@ -120,10 +147,12 @@ impl LocalListener {
 }
 
 impl LocalStream {
+    /// Connects to the listener at `path`.
     pub async fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
         imp::connect(path.as_ref()).await.map(Self)
     }
 
+    /// Splits the stream into halves that separate tasks can own.
     pub fn into_split(self) -> (OwnedReadHalf, OwnedWriteHalf) {
         let (read, write) = self.0.into_split();
         (OwnedReadHalf(read), OwnedWriteHalf(write))
