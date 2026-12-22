@@ -16,7 +16,7 @@ cardo is a general-purpose, agent-native kernel and kernel modules. [`README.md`
 Build with `cargo build --workspace --locked`. Before you send a change, run both:
 
 - `just verify`: clippy with warnings denied (except the four lints the `justfile` names), the tests under nextest, the doc tests, cargo-machete, `cargo fmt --check` and the source checks in `scripts/`.
-- `just conformance`: every conformance suite (wire, store, programs, agent effects, code mode and the rest) against the reference hosts built from this tree.
+- `just conformance`: the conformance suites (wire, store, programs, agent effects, code mode and more) against the reference hosts built from this tree.
 
 The recipes run their compile and test steps through a command named `rbuild` when one is on `PATH`. It is an optional remote-build accelerator. Without it they run here, through `scripts/rbuild-local.sh`, with the same result.
 

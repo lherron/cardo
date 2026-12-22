@@ -150,4 +150,4 @@ Standard error shows its last 20 lines, at most 8 KiB. The full text is saved.
 | 3 | the time bound |
 | 4 | any other uncaught exception, `sys.exit` with a nonzero value, or a script killed by a signal |
 
-Each run has a directory, `<root>/run/cardo/runs/run-*`, with `script.py`, `stdout`, `stderr`, `result.json` and the wire transcript in `wire/`. The newest 50 completed runs are kept, and a run still going is never deleted. A script runs in your working directory with your permissions. It is not sandboxed.
+Each run has a directory, `<root>/run/cardo/runs/run-*`, with `script.py`, `stdout`, `stderr`, `result.json` and the wire transcript in `wire/`. The newest 50 completed runs are kept, and a run still going is never deleted. A script runs in your working directory with your permissions. It is not sandboxed. The code is `cardo.run` (the runner) and `cardo.batch` (the queue).
