@@ -527,7 +527,7 @@ A Rust kernel lists modules as its own, by path, with `.own_module()`. Listing d
 
 - A registry snapshot is immutable and belongs to one generation. It holds each loaded provider's identity, version, metadata and types with their metadata. One that was captured keeps its generation after an unload or a replacement.
 - **In Rust**, a handler and the kernel's rules are given the registry. An unfenced handler reads the same API at `Call.registry.as_deref()`, with no graph, fence or target (§9.4).
-- **In Python**, every handler may read `ctx.registry`, and a graph handler also has `graph.registry`. Checks (§3.15) receive it too. It is deeply read-only: `{generation, providers: {identity: {identity, version, metadata, types: {name: declaration}}}}`, with `{}` for absent metadata and only the declared type versions. `registry_json` makes an independent JSON copy. The handler process is sent the snapshot when it starts and whenever the generation moves, not on each call.
+- **In Python**, every handler may read `ctx.registry`, and a graph handler and `rules.py` also have `graph.registry`. Checks (§3.15) receive it too. It is deeply read-only: `{generation, providers: {identity: {identity, version, metadata, types: {name: declaration}}}}`, with `{}` for absent metadata and only the declared type versions. `registry_json` makes an independent JSON copy. The handler process is sent the snapshot when it starts and whenever the generation moves, not on each call.
 - A snapshot needs no fence of its own. It is of the generation the call ran at, and a proposal computed at a generation that has since moved is refused `registry_generation_moved`.
 
 **Module directories, in Rust only**

@@ -48,12 +48,13 @@ def load(base, *, sources=None):
                                  "define an importable validate(graph, changes) in rules.py")]
 
 
-def validate(function, args):
-    """Run the rules on a candidate graph and return their violations."""
+def validate(function, args, registry=None):
+    """Run the rules on a candidate graph, under the call's registry snapshot,
+    and return their violations."""
     from cardo.handlers import Graph, Refusal
     changes = args["changes"]
     try:
-        result = function(Graph(args["snapshot"]), Changes(
+        result = function(Graph(args["snapshot"], registry), Changes(
             *(frozenset(changes[key]) for key in ("created", "changed", "deleted"))))
     except BaseException as exc:
         traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)

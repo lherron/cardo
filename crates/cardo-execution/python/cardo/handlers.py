@@ -921,7 +921,7 @@ def main(independent=False):
                 result = run(process.checks[name], value, process.registry)
             elif op == "rules.validate":
                 from cardo.rules import validate as validate_rules
-                result = validate_rules(process.rules, args)
+                result = validate_rules(process.rules, args, process.registry)
             elif op == "handlers.migrate":
                 from cardo.migrations import call
                 result = call(process.migrations, args)
