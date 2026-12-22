@@ -1,6 +1,6 @@
 //! Directories: types, handlers, programs and guides under one name of their
 //! own, loaded into a running kernel (design `cardo-lattice-v1.md` §3.1 to
-//! §3.3, §3.8; `docs/cardo-app-guide.md` §10).
+//! §3.3, §3.8; `docs/cardo-app-guide.md` §11).
 //!
 //! A directory is the provider named by its `app.json` `name`. Loading it
 //! reads and checks the directory (one violation per problem, §6.2), starts

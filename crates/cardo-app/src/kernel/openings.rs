@@ -85,8 +85,8 @@ pub enum Durability {
 /// A graph the app opens at start. Its file is
 /// `<root>/state/<app>/<instance>/graphs/<graph>.doms.json`, or the file
 /// named by [`GraphSpec::at`], restored when it exists. The format names
-/// the saved file's identity: a file without it, or with another, refuses
-/// `format_required`.
+/// the saved file's identity: a file saved in another format refuses
+/// `format_unsupported`, and one that is not a saved graph `codec_invalid`.
 #[derive(Clone, Debug)]
 pub struct GraphSpec {
     pub graph: String,
