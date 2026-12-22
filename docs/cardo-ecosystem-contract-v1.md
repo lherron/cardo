@@ -4,9 +4,9 @@ This contract says how kernels, UI hosts and clients work together over [Cardo p
 
 ## 1. Kernels and mounts
 
-- A kernel serves one or more graphs over a Unix socket. An empty kernel is a valid mount, and clients open graphs with `graph.open` where the kernel permits it.
+- A kernel serves graphs over a Unix socket. One with no graphs yet is a valid mount, and clients open graphs with `graph.open` where the kernel permits it.
 - A mount names a kernel's socket. A host gives each of its mounts an attach generation, which is local to that host.
-- A graph address pairs a mount and a graph: `<mount>/<graph>` on the command line. A mount may have several owners, and `<mount>@<owner>` names one. Send the owner on each request whenever the kernel has no default owner or the client addresses another one.
+- A graph address pairs a mount and a graph: `<mount>/<graph>` in the `cardo` command line. A mount may have several owners, and `<mount>@<owner>/<graph>` names one. A host may write the same address differently. Send the owner on each request whenever the kernel has no default owner or the client addresses another one.
 - A kernel's registry record gives its mount, socket and protocol. A host can find mounts from that registry as well as from its own configuration.
 - Two mount names can refer to the same binary or the same socket. The host's mount table keeps names unique. The kernel owns graph identity, admission and revisions.
 - Hosts and kernels have independent lifecycles. A host supervises a kernel it starts, and reconnects to a resident kernel it attaches to.
@@ -21,7 +21,7 @@ Discovery describes an operation's input, output, effect and fence scope. The op
 |---|---|---|
 | Domain operation | A mounted kernel, and its graph when the operation needs one | `nonvisual.apply_batch` on a graph of the proof kernel |
 | View operation | The host's UI graph on `cardo-ui` | `ui.apply_batch` on `ui` |
-| Host operation | The host's own mount, unfenced | Reload a plugin, or take a screenshot |
+| Host operation | The host's own control interface, unfenced | Reload a plugin, or take a screenshot |
 
 **Fences.** A graph write takes the fence of the read that informed it.
 
@@ -53,11 +53,11 @@ Discovery describes an operation's input, output, effect and fence scope. The op
 
 ## 4. Loggia
 
-Loggia is the generic macOS UI host this contract was written for. Any host that fills the same role follows the same rules:
+Loggia is the generic macOS UI host this contract was written for. This is what it does, as an example for another host:
 
 - It starts or attaches to `cardo-ui`, and supervises it when it starts it. The UI graph restores the view tree and the mount entries together.
 - It mounts application kernels.
-- Its own commands are unfenced operations on a Cardo mount of its own, so a client finds them through discovery like any kernel's. They cover graph reads, operations and subscriptions, plugin reload, native build and watch, and screenshots of a pane or the window.
+- Its own commands go through its own control interface, which is JSON-RPC and not a Cardo mount. It lists them itself. They cover plugin reload, screenshots of a pane or the window, and graph reads, operations and subscriptions on its mounts. A mounted kernel's operations are found through that kernel's discovery.
 - It reloads plugins, islands (embedded views) and native code while it runs. An agent reads the discovered schema, edits one of these, reloads it and checks the result in the live window.
 - It owns its presentation, its reload implementation, the help for its own operations, and the checks on its installed build: rendered pixels, reload receipts and visible contributions.
 
@@ -66,5 +66,5 @@ Loggia is the generic macOS UI host this contract was written for. Any host that
 - [The wire spec](cardo-wire-v3.md) owns the transport and the conformance classes. The effect wire has [its own contract](cardo-agent-v1.md).
 - Cardo keeps the reference profiles, for `cardo-proof` and `cardo-ui`. A product keeps its own profile and fixtures, and runs the suite at the Cardo revision it is pinned to. The suite can import a profile file, or the product's own runner can call it.
 - `conformance/embed_suite.py` grades a kernel's registry record, standard operations, declared surface, log and, where they apply, reloads.
-- `python3 conformance/wire_suite.py --target live --socket PATH --workdir DIR` (`just conformance-live PATH`) grades a running kernel without writing to it. `--socket` is required and has no default. It runs only the checks that hold for any kernel (`conformance/live.py`) and writes `live.json` under `DIR`. Checks that hold for one product's kernel belong in that product's repository.
+- `python3 conformance/wire_suite.py --target live --socket PATH --workdir DIR` (`just conformance-live PATH`) grades a running kernel without writing to it. `--socket` is required and has no default. It runs only the checks that hold for any kernel (`conformance/live.py`) and writes `live.json` under `DIR`, which the `just` recipe deletes when it ends. Checks that hold for one product's kernel belong in that product's repository.
 - A live run reads discovery and `kernel.status` and sends one unknown operation. Activation, mutation, ring overflow, restart, terminal allocation and feed replay are graded on the served reference fixtures.
