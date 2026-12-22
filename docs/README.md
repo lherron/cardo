@@ -1,12 +1,21 @@
 # cardo docs catalog
 
-cardo is a general-purpose, agent-native kernel and kernel modules (`decisions.md`, first entry); these documents describe it and the openings programs grow into.
+cardo is a general-purpose agent kernel and kernel modules. [`../README.md`](../README.md) says what it does and how to start, and [`../CONTRIBUTING.md`](../CONTRIBUTING.md) says how to build, test and contribute.
 
-Every document cardo keeps, with its kind, the code it describes and what grades it. The tables with the header `Document | Kind | Code | Grader` are read by Foundry's fitkit (`doc-set`, `doc-currency`): a tracked document with no row, a spec with no grader, or a spec left behind by its code is a finding.
+Where to begin:
 
-Each fact has one owner. A doc that needs another doc's fact points at it by section and does not restate it. Section numbers are cited from code and from other repos, so a surviving section is never renumbered. Code is cited by file and symbol, never by line number. Plans, findings and review history live in a task's artifact directory, not here.
+- To write a kernel or a module, read [the app guide](cardo-app-guide.md).
+- For the words these documents use, read [the lattice spec §1](cardo-lattice-v1.md#1-vocabulary).
+- To write a client, read [the wire contract](cardo-wire-v3.md).
 
-`../README.md` says what cardo is and how to start; `../CONTRIBUTING.md` says how to build, test and contribute.
+Rules for these documents:
+
+- Each fact has one owner. A document that needs another's fact points to its section and does not repeat it.
+- Code and other repositories cite section numbers, so a section is never renumbered. A gap in the numbers is a section that was removed.
+- Documents cite code by file and symbol, never by line number.
+- Plans, findings and review history are not kept here.
+
+The tables list every document with its kind, the code it describes and the tests that grade it. A tool reads the tables with the header `Document | Kind | Code | Grader`: every tracked document needs a row, and every spec needs a grader.
 
 ## Specs
 
