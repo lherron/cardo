@@ -8,7 +8,7 @@ cardo runs no models and no agent loops. It is what agents act on: the state the
 
 ## What a kernel gives you
 
-- **Typed graphs with fenced writes.** Every read returns a fence, and a write presents it. A fence that is stale when the call arrives is refused and nothing changes; a Python handler's write is checked again, when it commits, against what the handler read. Each commit moves the revision by one and returns a receipt, with undo and redo.
+- **Typed graphs with fenced writes.** Every read returns a fence, and a write presents it. A write whose fence is stale is refused and nothing changes, even if the graph moved while a slow handler was still running. Each commit moves the revision by one and returns a receipt, with undo and redo.
 - **Live modules.** A module is a directory with interfaces (operation definitions as data), a provider (Rust built-ins or a Python program), rules, checks and guides. It loads, reloads and unloads while the kernel runs. A new kernel needs no Rust crate: `cardo new DIR`, then `cardo serve DIR`.
 - **A self-describing wire.** Protocol 3 is JSON Lines over a Unix socket. Discovery lists every module, operation, schema, example and refusal, so an agent learns a kernel from the kernel.
 - **Durable state.** A SQLite store (bundled 3.54 with FTS5 and JSON1), a ledger, subscriptions, and ingest that projects external sources into graphs with resumable cursors.
