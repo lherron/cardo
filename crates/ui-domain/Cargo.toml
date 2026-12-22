@@ -10,6 +10,5 @@ description = "The `ui` domain: the UI document's node types, tree hierarchy, ed
 [dependencies]
 cardo-core = { path = "../cardo-core" }
 cardo-runtime = { path = "../cardo-runtime" }
-im.workspace = true
 serde.workspace = true
 serde_json.workspace = true

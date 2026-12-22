@@ -25,7 +25,6 @@ cardo-app = { path = "../cardo-app" }
 cardo-runtime = { path = "../cardo-runtime" }
 cardo-store = { path = "../cardo-store" }
 crossbeam-channel.workspace = true
-im.workspace = true
 nonvisual-domain = { path = "../nonvisual-domain" }
 rusqlite.workspace = true
 serde_json.workspace = true

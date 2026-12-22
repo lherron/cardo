@@ -3,7 +3,7 @@
 use cardo_app::derived::*;
 use cardo_app::parts::{Openings, OwnerControl, OwnerInstance, decode_core_edits, send};
 use cardo_app::{App, Exit, Failure, GraphHandler, GraphSpec, Long, OperationResult, Unfenced};
-use cardo_core::graph_data::{Candidate, Node};
+use cardo_core::graph_data::Candidate;
 use cardo_core::{Context, CoreEdit, CoreRules, Format, Graph, Refusal, Rules};
 use cardo_execution::{ExecutionBinding, ExecutionError, worker::WorkerBackend};
 use cardo_runtime::service::{ClientRole, DispatchFailure, KernelClient};
@@ -35,11 +35,7 @@ impl Rules for FixtureRules {
     ) -> Result<(), Refusal> {
         CoreRules.apply(candidate, edits, context)
     }
-    fn validate(
-        &self,
-        _: &im::OrdMap<String, Arc<Node>>,
-        context: &Context,
-    ) -> Result<(), Refusal> {
+    fn validate(&self, _: &cardo_core::Nodes, context: &Context) -> Result<(), Refusal> {
         if context
             .registry()
             .provider_metadata()

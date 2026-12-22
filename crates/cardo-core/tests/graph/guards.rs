@@ -228,11 +228,7 @@ impl Rules for NoWideItems {
     ) -> Result<(), Refusal> {
         CoreRules.apply(candidate, edits, context)
     }
-    fn validate(
-        &self,
-        nodes: &im::OrdMap<String, Arc<Node>>,
-        _context: &Context,
-    ) -> Result<(), Refusal> {
+    fn validate(&self, nodes: &cardo_core::Nodes, _context: &Context) -> Result<(), Refusal> {
         let total: f64 = nodes
             .values()
             .filter_map(|n| n.payload["width"].as_f64())

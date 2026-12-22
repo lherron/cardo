@@ -34,7 +34,7 @@ use cardo_app::{
     App, Call, Context, Exit, Failure, GraphHandler, GraphSpec, OperationResult, Service, Unfenced,
 };
 use cardo_core::graph::Rules;
-use cardo_core::graph_data::{Candidate, Node};
+use cardo_core::graph_data::Candidate;
 use cardo_core::{
     Context as RulesContext, CoreEdit, CoreRules, Format, OperationDeclaration, Refusal,
 };
@@ -64,11 +64,7 @@ impl Rules for PanicRules {
         CoreRules.apply(candidate, edits, context)
     }
 
-    fn validate(
-        &self,
-        nodes: &im::OrdMap<String, Arc<Node>>,
-        _context: &RulesContext,
-    ) -> Result<(), Refusal> {
+    fn validate(&self, nodes: &cardo_core::Nodes, _context: &RulesContext) -> Result<(), Refusal> {
         if let Some(node) = nodes.values().find(|node| node.payload["panic"] == true) {
             panic!("fixture rules asked to panic by node {}", node.id);
         }

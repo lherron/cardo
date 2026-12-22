@@ -41,6 +41,7 @@ mod service;
 pub mod test;
 
 pub use args::{Args, Paths};
+pub use cardo_core::Nodes;
 pub use cardo_runtime::core_adapter::OperationResult;
 pub use cardo_runtime::operation::{GraphHandler, GraphView};
 pub use cardo_runtime::wire3::{Caller, CallerRequest};

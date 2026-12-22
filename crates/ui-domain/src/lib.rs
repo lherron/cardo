@@ -9,7 +9,7 @@
 //! Graph guard's and the runtime's.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use cardo_core::graph_data::Placements;
 use cardo_core::graph_data::{Candidate, Link, Node, path_segments};
@@ -26,7 +26,6 @@ use cardo_core::{
 };
 use cardo_runtime::core_adapter::OperationResult;
 use cardo_runtime::operation::GraphHandler;
-use im::OrdMap;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -181,7 +180,7 @@ impl Rules for UiRules {
     }
 
     /// The pane law, on the whole candidate (and on every load).
-    fn validate(&self, nodes: &OrdMap<String, Arc<Node>>, _: &Context) -> Result<(), Refusal> {
+    fn validate(&self, nodes: &cardo_core::Nodes, _: &Context) -> Result<(), Refusal> {
         let mut children: BTreeMap<&str, Vec<&Node>> = BTreeMap::new();
         for node in nodes.values() {
             if let Some(parent) = node.hierarchies.get(TREE).and_then(|l| l.parent.as_deref()) {

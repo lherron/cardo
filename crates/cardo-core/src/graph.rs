@@ -25,7 +25,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-type Nodes = OrdMap<String, Arc<Node>>;
+/// A whole graph's nodes by id, as [`Rules::validate`] reads them. Iteration is
+/// in id order.
+pub type Nodes = OrdMap<String, Arc<Node>>;
 
 /// A named value check that Rust rules ask for on a stage, never on a load.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

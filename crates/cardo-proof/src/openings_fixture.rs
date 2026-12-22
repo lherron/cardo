@@ -1,6 +1,6 @@
 //! Section 36's real Rust app. Directory source is supplied by acceptance.
 use cardo_app::{App, Exit, GraphHandler, GraphSpec, Unfenced};
-use cardo_core::graph_data::{Candidate, Changes, Node};
+use cardo_core::graph_data::{Candidate, Changes};
 use cardo_core::{Context, CoreEdit, CoreRules, Format, PreparedCheck, Refusal, Rules};
 use serde_json::json;
 use std::{
@@ -16,7 +16,7 @@ struct HostBatch(Vec<CoreEdit>);
 struct HostRules(Arc<AtomicBool>);
 impl Rules for HostRules {
     type Edit = HostBatch;
-    fn validate(&self, _: &im::OrdMap<String, Arc<Node>>, _: &Context) -> Result<(), Refusal> {
+    fn validate(&self, _: &cardo_core::Nodes, _: &Context) -> Result<(), Refusal> {
         if self.0.load(Ordering::SeqCst) {
             return Err(Refusal::invalid(
                 "fixture_whole_graph",
@@ -54,7 +54,7 @@ impl Rules for HostRules {
     }
     fn checks(
         &self,
-        nodes: &im::OrdMap<String, Arc<Node>>,
+        nodes: &cardo_core::Nodes,
         changes: &Changes,
         _: &Context,
     ) -> Vec<PreparedCheck> {

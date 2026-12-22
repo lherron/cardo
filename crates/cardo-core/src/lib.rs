@@ -70,7 +70,7 @@ pub mod registry;
 pub mod schema;
 
 pub use graph::{
-    Batch, CommitStore, CoreEdit, CoreRules, FenceForm, Graph, HistoryPolicy, Origin,
+    Batch, CommitStore, CoreEdit, CoreRules, FenceForm, Graph, HistoryPolicy, Nodes, Origin,
     PreparedCheck, Receipt, ReceiptKind, Rules, Stage, decode_batch, decode_core_edit,
 };
 pub use persist::{FileStore, Format};
