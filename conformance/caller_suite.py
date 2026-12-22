@@ -28,7 +28,7 @@ def main():
         root = Path(scratch)
         path = str(root / 'host.sock')
         with (out / 'host.log').open('w') as log:
-            host = subprocess.Popen([args.binary, 'serve', '--socket', path],
+            host = subprocess.Popen([args.binary, 'serve', '--socket', path, '--root', str(root / 'host')],
                                     stdout=log, stderr=log,
                                     env={**os.environ, 'CARDO_CALLER': 'wrong-parent',
                                          'PRAESIDIUM_CALLER': 'wrong-parent'})
@@ -74,13 +74,13 @@ def main():
                 assert not call(stream, 'perf.snapshot', client='acceptance/1', caller='stream')['ok']
                 stream.close()
                 sockets[-1].close()
-                opened = call(wire, 'document.open', {'document_id': 'caller-proof',
+                opened = call(wire, 'graph.open', {'graph': 'caller-proof',
                     'durability': {'mode': 'explicit_save', 'path': str(root / 'doc.json')}})
                 assert opened['ok'], opened
                 result = opened['result']
                 marker = root / 'worker.marker'
-                stamped = call(wire, 'nvext.stamp', {'target': {'fence': {'kind': 'whole_document',
-                    'document_id': 'caller-proof', 'session': result['session'], 'revision': result['revision']}},
+                stamped = call(wire, 'nvext.stamp', {'target': {'fence': {'kind': 'whole_graph',
+                    'graph': 'caller-proof', 'session': result['session'], 'revision': result['revision']}},
                     'id': 'stamp', 'marker': str(marker)})
                 assert stamped['ok'], stamped
                 worker = json.loads(marker.read_text())
@@ -93,7 +93,7 @@ def main():
                 host.terminate()
                 host.wait(timeout=15)
         lines = []
-        for line in (out / 'host.log').read_text().splitlines():
+        for line in kernel_log(root / 'host', out / 'host-kernel.jsonl').read_text().splitlines():
             try:
                 value = json.loads(line)
             except ValueError:
@@ -122,6 +122,12 @@ def main():
     print(f'PASS caller standard: {out / "transcript.jsonl"}')
 
 
+def kernel_log(root, copy):
+    """A kernel writes its request lines to its log under its root; keep a copy."""
+    copy.write_bytes((root / 'logs/cardo-proof/kernel.log').read_bytes())
+    return copy
+
+
 def wait_rpc_requests(path, count):
     # Standalone routed/effect fixtures may exit on SIGTERM while a request's
     # scope-bound logger is still writing. Await complete JSON before teardown.
@@ -140,7 +146,8 @@ def wait_rpc_requests(path, count):
 def routed_acceptance(binary, root, out, transcript):
     path = str(root / 'routed.sock')
     with (out / 'routed.log').open('w') as log:
-        host = subprocess.Popen([binary, 'serve', '--socket', path, '--routed', '--no-default'],
+        host = subprocess.Popen([binary, 'serve', '--socket', path, '--routed', '--no-default',
+                                 '--root', str(root / 'routed')],
                                 stdout=log, stderr=log)
         try:
             for _ in range(200):
@@ -159,11 +166,11 @@ def routed_acceptance(binary, root, out, transcript):
                     reply = json.loads(wire.readline())
                     assert reply['ok'] == (op != 'perf.snapshot'), reply
                     transcript.append({'request': request, 'response': reply})
-            wait_rpc_requests(out / 'routed.log', 3)
+            wait_rpc_requests(root / 'routed/logs/cardo-proof/kernel.log', 3)
         finally:
             host.terminate()
             host.wait(timeout=15)
-    logs = [json.loads(line) for line in (out / 'routed.log').read_text().splitlines()
+    logs = [json.loads(line) for line in kernel_log(root / 'routed', out / 'routed-kernel.jsonl').read_text().splitlines()
             if line.startswith('{')]
     requests = [line for line in logs if line.get('event') == 'rpc.request']
     assert len(requests) == 3, requests

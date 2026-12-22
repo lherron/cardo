@@ -237,6 +237,9 @@ def main():
     legs += [("caller-context", [sys.executable, os.path.join(HERE, "caller_context.py"),
         "--binary", proof, "--red-binary", os.path.join(args.bin_dir, "cardo-proof-redproof"),
         "--workdir", os.path.join(args.work, "caller"), "--log-dir", os.path.join(red, "caller")], [])]
+    # Most of this leg's time is one wait past the 60 s request-log sampling window.
+    legs += [("caller-suite", [sys.executable, os.path.join(HERE, "caller_suite.py"),
+        "--binary", proof, "--out", os.path.join(args.work, "attribution")], [])]
     legs += [("embed", [sys.executable, os.path.join(HERE, "embed_suite.py"),
         "--binary", proof, "--cli", os.path.join(args.bin_dir, "cardo"),
         "--workdir", os.path.join(args.work, "emb"), "--prove-red", "--log-dir", os.path.join(red, "embed")], [])]
