@@ -1,4 +1,4 @@
-"""Named value predicates in checks/*.py (lattice v1 section 36.3)."""
+"""Named value predicates in checks/*.py (docs/cardo-lattice-v1.md §3.15)."""
 import importlib.util
 import inspect
 from pathlib import Path
@@ -28,6 +28,7 @@ def check(name):
 
 
 def load(base, directory, app=None, sources=None, reserved=()):
+    """Import a module's checks/*.py; return its checks by name and the violations."""
     from cardo.handlers import _own_prefix, _violation
     folder = Path(base) / 'checks'
     captured = sources.get('checks', {}) if sources is not None else None
@@ -64,6 +65,7 @@ def load(base, directory, app=None, sources=None, reserved=()):
 
 
 def run(function, value, registry):
+    """Run one check on a value and return its violations, or raise Refusal."""
     from cardo.handlers import Refusal
     from cardo.rules import Violation
     try:

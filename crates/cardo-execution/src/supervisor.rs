@@ -14,26 +14,45 @@ pub(crate) type ConfigFactory = Arc<dyn Fn(u64) -> Result<Value, String> + Send 
 pub(crate) type Observer = Box<dyn Fn(&Event) + Send + Sync>;
 pub(crate) type SpawnScope = Box<dyn Fn(&mut Value) -> Box<dyn Send> + Send + Sync>;
 
+/// A change in a supervised child's process.
 #[derive(Clone, Debug)]
 pub struct Event {
+    /// `running`, `restarting`, `stopped`, or `refused`, after which it is not
+    /// restarted.
     pub state: &'static str,
+    /// The running child; `None` in every other state.
     pub pid: Option<u32>,
+    /// The restart count when the event happened.
     pub restarts: u64,
+    /// The wait before the next start, in milliseconds; zero unless restarting.
     pub backoff_ms: u64,
+    /// A description of why the child ended or did not start, when there is one.
     pub error: Option<String>,
+    /// Why the child is not running: `exited`, `violation`, `silent`, `call_timeout`,
+    /// `start_failed` or `containment_unavailable`. `None` while running.
     pub reason: Option<&'static str>,
+    /// When the child this event is about started; `None` if it never did.
     pub started_at: Option<SystemTime>,
+    /// How the child ended. Set only for a program whose child had started.
     pub exit: Option<ChildExit>,
+    /// The error object behind a `refused` state.
     pub refusal: Option<Value>,
 }
 
+/// How one program child ended.
 #[derive(Clone, Debug)]
 pub struct ChildExit {
+    /// The child's pid.
     pub pid: u32,
+    /// Its exit code; `None` when a signal ended it.
     pub status: Option<i32>,
+    /// The signal that ended it; `None` when it exited.
     pub signal: Option<i32>,
+    /// The last line of its stderr, from at most the last 2048 bytes.
     pub stderr_tail: String,
+    /// When the supervisor recorded the exit.
     pub at: SystemTime,
+    /// The deadline it missed, in milliseconds, if a missed one is why it was killed.
     pub deadline_ms: Option<u64>,
 }
 pub(crate) struct Spec {
@@ -197,6 +216,9 @@ impl Supervisor {
     }
 }
 impl ProgramCaller {
+    /// Queues a call, as [`ProgramProcess::call`](crate::program::ProgramProcess::call)
+    /// does. Once the program's handle has been dropped, `done` is answered
+    /// `Unavailable` on this thread before this returns.
     pub fn call(
         &self,
         op: impl Into<String>,

@@ -24,7 +24,9 @@ fn main() {
     println!("cargo:rerun-if-changed={}", root.display());
     let mut entries = Vec::new();
     collect(root, root, &mut entries);
-    let mut code = String::from("pub const PACKAGE: &[(&str, &[u8])] = &[\n");
+    let mut code = String::from(
+        "/// The embedded `cardo` Python package: each file's path and its bytes.\npub const PACKAGE: &[(&str, &[u8])] = &[\n",
+    );
     for (name, path) in entries {
         code.push_str(&format!("({name:?}, include_bytes!({path:?})),\n"));
     }

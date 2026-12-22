@@ -2,6 +2,8 @@
 
 use super::*;
 
+/// Receives the one final answer to an admitted request. Dropping it does not
+/// cancel the request.
 pub struct ReplyWaiter {
     pub(super) receiver: Receiver<CorrelatedReply>,
 }
@@ -9,6 +11,8 @@ impl ReplyWaiter {
     pub(crate) fn into_receiver(self) -> Receiver<CorrelatedReply> {
         self.receiver
     }
+    /// Waits for the answer. It is an error only if the owner ended without
+    /// one.
     pub fn recv(self) -> Result<CorrelatedReply, crossbeam_channel::RecvError> {
         self.receiver.recv()
     }
@@ -36,9 +40,12 @@ impl Subscription {
         };
         self.complete_recv(received)
     }
+    /// The snapshot taken when the subscription began.
     pub fn initial(&self) -> &ServiceSnapshot {
         &self.initial
     }
+    /// The sequence number of the last change received, or of the latest
+    /// snapshot before any.
     pub fn cursor(&self) -> ServiceSeq {
         self.live.cursor()
     }
@@ -85,10 +92,13 @@ impl Subscription {
             .complete_recv_with_previous(received)
             .map(|(observation, _)| observation)
     }
+    /// Waits for the next observation. `None` means the subscription has ended.
     pub fn recv(&mut self) -> Option<Observation> {
         let received = self.receiver().recv();
         self.complete_recv(received)
     }
+    /// Like [`recv`](Self::recv), but waits at most `timeout`. `Disconnected`
+    /// means the subscription has ended.
     pub fn recv_timeout(
         &mut self,
         timeout: std::time::Duration,
@@ -156,6 +166,8 @@ impl LiveSubscription {
 }
 pub(crate) type ResumedEvents = Result<(Vec<RingLine>, LiveSubscription), (ServiceSeq, ServiceSeq)>;
 
+/// A handle for sending requests to an owner from any thread. Clones share the
+/// client id, so one may cancel another's command.
 #[derive(Clone)]
 pub struct KernelClient {
     pub(super) sender: Sender<OwnerMessage>,
@@ -172,6 +184,8 @@ impl KernelClient {
     pub fn host_incarnation(&self) -> u64 {
         self.incarnation
     }
+    /// Sends a request and waits for the owner to admit it. The answer arrives
+    /// later, on the receipt's [`reply`](SubmissionReceipt::reply).
     pub fn request(&self, mut request: Request) -> Result<SubmissionReceipt, AdmissionRefusal> {
         let permit = self.capacity.acquire().ok_or_else(|| {
             refusal(
@@ -193,8 +207,9 @@ impl KernelClient {
                     .as_ref()
                     .is_some_and(|interrupt| interrupt(cancel.target_command_id));
         }
-        // An S3 perform's row is the cause of a command sent without one
-        // (`docs/cardo-wire-v3.md` §18).
+        // A command sent without a cause from inside a cursored
+        // subscription's `perform` gets that subscription's current ledger
+        // row as its cause (`docs/cardo-wire-v3.md` §18).
         if let Request::Command(
             CommandRequest::Unguarded(command) | CommandRequest::Guarded { command, .. },
         ) = &mut request
@@ -224,6 +239,8 @@ impl KernelClient {
             Err(_) => Err(refusal("owner_unavailable", "runtime owner stopped")),
         }
     }
+    /// Asks to cancel a command. The cancel is itself a request with its own
+    /// reply.
     pub fn cancel(
         &self,
         target_command_id: CommandId,
@@ -267,10 +284,10 @@ impl KernelClient {
     /// Resumes after `after` (`docs/cardo-wire-v3.md` §11): the ring's lines with a
     /// greater cursor plus a live subscription, or `Lagged` when the ring
     /// no longer holds every line after `after` (or `after` is ahead of
-    /// the newest seq). With `documents`, only the kernel lane and those
-    /// graphs' lanes are consulted (§3.6), so another graph's
-    /// traffic cannot make it lag; the lines are the consulted lanes'
-    /// and the caller still filters them by graph.
+    /// the newest seq). With `graphs`, only the kernel lane and those
+    /// graphs' lanes are consulted, so another graph's traffic cannot make
+    /// it lag; the lines are the consulted lanes' and the caller still
+    /// filters them by graph.
     pub fn resume(
         &self,
         after: ServiceSeq,
@@ -355,7 +372,8 @@ impl KernelClient {
         )
     }
     /// The adapter's catalogue without admitting a command or emitting a
-    /// settlement. None means the adapter uses the wire's legacy fallback.
+    /// settlement. `None` means the adapter supplies no catalogue, and the
+    /// wire calls `registry.discover` instead.
     pub fn inspect_discovery(&self) -> Result<Option<serde_json::Value>, DispatchFailure> {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
@@ -365,8 +383,8 @@ impl KernelClient {
             .recv()
             .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
     }
-    /// Capture the adapter's immutable current registry at this inspection's
-    /// position in the owner loop. No command admission or settlement occurs.
+    /// Sends [`RegistryPhase::Abort`] without waiting. It is not sent when the
+    /// owner's input queue is full; [`RegistryUpdate::abandoned`] covers that.
     pub fn abort_registry(&self) {
         let (response, _) = crossbeam_channel::bounded(1);
         let _ = self.sender.try_send(OwnerMessage::RegistryPhase {
@@ -374,6 +392,9 @@ impl KernelClient {
             response,
         });
     }
+    /// Runs one phase of a registry change on this owner. `Prepare` waits only
+    /// until its deadline and then abandons the change; the other phases wait
+    /// for the owner.
     pub fn registry_phase(&self, phase: RegistryPhase) -> Result<(), DispatchFailure> {
         let (response, reply) = crossbeam_channel::bounded(1);
         let deadline = if let RegistryPhase::Prepare(update) = &phase {
@@ -406,6 +427,9 @@ impl KernelClient {
         }
     }
 
+    /// The adapter's current registry, read at this call's place in the owner's
+    /// order. No command is admitted and nothing settles. `None` means the
+    /// adapter has no registry.
     pub fn inspect_registry(
         &self,
     ) -> Result<Option<Arc<cardo_core::RegistrySnapshot>>, DispatchFailure> {
@@ -432,6 +456,8 @@ impl KernelClient {
             .recv()
             .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
     }
+    /// The state of every open graph and derived-work job, with the cursor it
+    /// was read at. The adapter first checks that current results still hold.
     pub fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
@@ -455,11 +481,13 @@ fn mint_incarnation() -> u64 {
         .map_or(1, |since| since.as_micros() as u64)
 }
 
+/// An owner thread and the right to stop it.
 pub struct RuntimeOwner {
     client: KernelClient,
     join: Mutex<Option<JoinHandle<Result<ShutdownReport, OwnerFailure>>>>,
 }
 impl RuntimeOwner {
+    /// Starts an owner thread that keeps idempotency keys in memory only.
     pub fn start<A: DispatchAdapter>(
         adapter: A,
         executor: Arc<dyn WorkExecutor>,
@@ -468,7 +496,8 @@ impl RuntimeOwner {
     ) -> Self {
         Self::start_with_keys(adapter, executor, lifecycle, config, Keys::default())
     }
-    /// Starts an owner sharing the app's durable key table.
+    /// Starts an owner thread that uses `keys`, such as a key table shared by
+    /// every owner of a kernel.
     pub fn start_with_keys<A: DispatchAdapter>(
         mut adapter: A,
         executor: Arc<dyn WorkExecutor>,
@@ -514,6 +543,7 @@ impl RuntimeOwner {
             join: Mutex::new(Some(join)),
         }
     }
+    /// A new client with its own id and this role.
     pub fn client(&self, role: ClientRole) -> KernelClient {
         KernelClient {
             sender: self.client.sender.clone(),
@@ -525,9 +555,12 @@ impl RuntimeOwner {
             incarnation: self.client.incarnation,
         }
     }
+    /// Asks the lifecycle participant to replace its resident work.
     pub fn request_actor_reset(&self) -> Result<SubmissionReceipt, AdmissionRefusal> {
         self.client.request(Request::ActorReset)
     }
+    /// Asks the owner to stop. Call [`join`](Self::join) to wait for its
+    /// thread.
     pub fn request_shutdown(
         &self,
         request: ShutdownRequest,
@@ -553,6 +586,9 @@ impl RuntimeOwner {
             .send(OwnerMessage::TestSubscriberCount { response: tx });
         rx.recv().unwrap_or(usize::MAX)
     }
+    /// Waits for the owner thread to end and returns its report. If the owner
+    /// still admits requests, it is first shut down with
+    /// [`ShutdownPolicy::Discard`].
     pub fn join(self) -> Result<ShutdownReport, OwnerFailure> {
         let RuntimeOwner { client, join } = self;
         if let Some(handle) = join.into_inner().map_err(|_| OwnerFailure {

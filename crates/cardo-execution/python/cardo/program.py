@@ -12,6 +12,11 @@ from cardo import Stopped, worker
 
 
 class Program:
+    """A running program's side of its host: config, liveness, stop and calls.
+
+    The host's config object is `config`.
+    """
+
     def __init__(self, config, channel):
         self.config = config
         self._channel = channel
@@ -26,11 +31,13 @@ class Program:
         self._app = None
 
     def ledger(self, name):
+        """One of the module's managed ledgers, by name."""
         from cardo.ledgers import Ledger
         return Ledger(self.config.get("ledgers"), name)
 
     @property
     def stopping(self):
+        """Whether the host has closed stdin."""
         return self._stop.is_set()
 
     def _write(self, line):
@@ -51,6 +58,10 @@ class Program:
         return self._app
 
     def alive(self):
+        """Tell the host the program is alive, at most once a second.
+
+        It does nothing on any thread but the program's own.
+        """
         if threading.get_ident() != self._thread:
             return
         now = time.monotonic()
@@ -59,6 +70,7 @@ class Program:
             self._last_alive = now
 
     def wait(self, seconds):
+        """Sleep while staying alive; raise Stopped once the host closes stdin."""
         end = time.monotonic() + max(0, seconds)
         while True:
             if self.stopping:
@@ -100,8 +112,8 @@ def _contribute(program, module):
     declarations, violations = [], []
     for entry in _DECLARED:
         # Programs use the same signature and Graph/proposal contract as
-        # directory handlers. Their provider has a stable directory.program
-        # identity, while operation names retain the directory prefix.
+        # module handlers. Their provider has a stable module.program
+        # identity, while operation names keep the module prefix.
         prefix = directory or entry['name'].split('.')[0]
         declaration, bad = _declare(
             entry, prefix, base, program.config.get('app'),
@@ -118,8 +130,8 @@ def _contribute(program, module):
         program._stop.wait()
         raise Stopped()
     # Host calls already carry the sourced envelope {arguments, snapshot?}.
-    # A manually composed legacy host sends just the arguments; adapt at this
-    # shell boundary, never by keeping a second table of operation names.
+    # A host that composes ProgramProcess itself may send just the arguments;
+    # adapt here, never by keeping a second table of operation names.
     def handler(name):
         def call(args):
             sourced = 'arguments' in args or 'snapshot' in args
@@ -138,6 +150,7 @@ def _contribute(program, module):
 
 
 def main():
+    """Run the entry named in argv, after taking the channel and the config."""
     channel = os.dup(1)
     os.set_inheritable(channel, False)
     os.dup2(2, 1)

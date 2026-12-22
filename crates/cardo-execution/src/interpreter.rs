@@ -1,10 +1,16 @@
-//! A product's single recorded CPython and the matching embedded package.
+//! The recorded Python interpreter, and the `cardo` package that goes with it
+//! (`docs/cardo-programs-v1.md` §3).
+//!
+//! A product installs once: [`install`] writes the embedded package and records
+//! the interpreter in `runtime.json`. Its kernel then calls [`resolve`]. The
+//! package always matches the cardo revision the product was built with.
 use crate::{ExecutionError, worker::WorkerConfiguration};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 include!(concat!(env!("OUT_DIR"), "/package.rs"));
 
+/// An interpreter, and the directory of the `cardo` package to run it with.
 #[derive(Clone, Debug)]
 pub struct Pin {
     executable: String,
@@ -43,6 +49,7 @@ fn report(executable: &str) -> Result<Value, ExecutionError> {
     serde_json::from_slice(&output.stdout).map_err(|e| refusal("interpreter_invalid", e))
 }
 impl Pin {
+    /// A pin with no record behind it, for a run from a source tree and for tests.
     pub fn from_parts(executable: impl Into<String>, package_dir: impl Into<PathBuf>) -> Self {
         Self {
             executable: executable.into(),
@@ -51,6 +58,8 @@ impl Pin {
             resolved_from: "parts".into(),
         }
     }
+    /// How to run `module` on this interpreter, with the package first on the path and
+    /// then `extra_python_path`.
     pub fn worker(
         &self,
         module: impl Into<String>,
@@ -67,6 +76,8 @@ impl Pin {
                 .into_owned(),
         }
     }
+    /// Runs the interpreter and reports its live version beside the recorded one, and
+    /// where it was resolved from. A difference is reported, not refused.
     pub fn probe(&self) -> Result<Value, ExecutionError> {
         let live = report(&self.executable)?;
         #[cfg(windows)]
@@ -85,7 +96,9 @@ impl Pin {
         )
     }
 }
-/// Resolve the executable from an explicit override or the installed record.
+/// Reads the installed record in `lib_dir`. When the environment variable named
+/// `env_override` is set, its value is the interpreter instead, and the record may
+/// be missing. There is no fallback to a `python3` on `PATH`.
 pub fn resolve(lib_dir: &Path, env_override: &str) -> Result<Pin, ExecutionError> {
     let path = lib_dir.join("runtime.json");
     let override_value = env::var_os(env_override);
@@ -143,7 +156,8 @@ pub fn resolve(lib_dir: &Path, env_override: &str) -> Result<Pin, ExecutionError
         resolved_from,
     })
 }
-/// Resolve symlinks before deriving the product's prefix.
+/// `<prefix>/lib/<product>`, for a running executable in `<prefix>/bin`, with
+/// symlinks resolved.
 pub fn installed_lib(product: &str) -> Result<PathBuf, ExecutionError> {
     let executable = env::current_exe()
         .and_then(fs::canonicalize)
@@ -154,7 +168,10 @@ pub fn installed_lib(product: &str) -> Result<PathBuf, ExecutionError> {
         .ok_or_else(|| refusal("runtime_missing", "executable has no install prefix"))?;
     Ok(prefix.join("lib").join(product))
 }
-/// Install the embedded package and publish the runtime record last.
+/// Installs the embedded package under `lib_dir` and records `interpreter`, which
+/// must be a CPython of at least `minimum_version`; cardo's own floor is 3.11, or
+/// 3.12 on Windows. `extra` is a JSON object merged into the record. The record is
+/// written last, so an interrupted install does not name a package it lacks.
 pub fn install(
     lib_dir: &Path,
     interpreter: &Path,
@@ -165,7 +182,7 @@ pub fn install(
         .as_object()
         .cloned()
         .ok_or_else(|| refusal("invalid_argument", "extra runtime keys must be an object"))?;
-    // Absolute, but as the product named it. Resolving symlinks would record
+    // Absolute, but as the caller named it. Resolving symlinks would record
     // a package manager's versioned path (Homebrew's Cellar), which the next
     // patch upgrade deletes; the named path survives it.
     let executable = std::path::absolute(interpreter)

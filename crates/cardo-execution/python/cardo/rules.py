@@ -1,4 +1,4 @@
-"""Graph-owned Python rules (lattice v1 §3.4), in the handler process."""
+"""Graph-owned Python rules (docs/cardo-lattice-v1.md §3.4), in the handler process."""
 from dataclasses import dataclass
 import importlib.util
 import inspect
@@ -25,6 +25,7 @@ class Violation:
 
 
 def load(base, *, sources=None):
+    """Import a module's rules.py; return its validate, or None, and the violations."""
     from cardo.handlers import _violation
     path = Path(base) / "rules.py"
     if sources is not None and sources["rules"] is None:
@@ -48,6 +49,7 @@ def load(base, *, sources=None):
 
 
 def validate(function, args):
+    """Run the rules on a candidate graph and return their violations."""
     from cardo.handlers import Graph, Refusal
     changes = args["changes"]
     try:

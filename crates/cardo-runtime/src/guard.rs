@@ -1,5 +1,5 @@
-//! The panic boundary around product code on the owner thread (design
-//! `cardo-lattice-v1.md` §9.1, r16 G9): a Rust handler, and `impl Rules`
+//! The panic boundary around product code on the owner thread
+//! (`docs/cardo-lattice-v1.md` §9.1): a Rust handler, and `impl Rules`
 //! while it applies and validates a candidate, including the re-run when
 //! commit rebases a node-scoped stage (`Graph::rebase_for_commit`). Undo
 //! and redo restore history and run no product rules.
@@ -28,6 +28,7 @@ static HOOK: OnceLock<()> = OnceLock::new();
 /// A panic caught at the boundary.
 #[derive(Clone, Debug)]
 pub struct Panic {
+    /// The panic's message, or a fixed text when it had none.
     pub payload: String,
     /// `file:line:column`, when the panic reported one.
     pub location: Option<String>,
@@ -42,7 +43,7 @@ impl Panic {
     /// The `handler_panicked` refusal for a call to `operation`. `effect`
     /// says whether the call may have changed anything outside the graph,
     /// and so whether its idempotency claim is released or kept uncertain
-    /// (design §9.1, r18).
+    /// (`docs/cardo-lattice-v1.md` §9.1).
     pub fn refusal(&self, operation: &str, effect: Effect) -> DispatchFailure {
         let message = format!("{operation} panicked: {}", self.payload);
         DispatchFailure {
@@ -65,6 +66,7 @@ pub enum Effect {
 }
 
 impl Effect {
+    /// The spelling a refusal carries: `none` or `unknown`.
     pub fn as_str(self) -> &'static str {
         match self {
             Effect::None => "none",

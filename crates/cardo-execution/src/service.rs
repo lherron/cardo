@@ -1,25 +1,20 @@
 //! The evaluation service: one executor thread, one backend, one queue.
 //!
-//! Transferred from the host evaluation service as the single reusable
-//! execution/currentness authority. The state machine is unchanged:
+//! * The domain never holds the owner's thread. One job runs at a time on the
+//!   executor thread while the owner keeps answering.
+//! * A job is bound to what it was computed from. When that changes, the host
+//!   says so with [`invalidate`](EvaluationService::invalidate), which records
+//!   why.
+//! * A late result never becomes current. A job that was cancelled or made
+//!   obsolete may still finish; its outcome is recorded as discarded.
+//! * Cancelling the executing job kills its worker, which is replaced before the
+//!   next job. Cancelling a queued job only marks it.
+//! * The owner records completions and releases obsolete results. Only an
+//!   explicit invalidation can keep a finished result, for inspection.
 //!
-//! * evaluation callbacks never hold the command loop; one job runs at a
-//!   time on the executor thread while the loop keeps answering;
-//! * currentness is a binding, compared eagerly with a caller-supplied
-//!   predicate that knows *why* the world moved;
-//! * a late result never becomes current: cancelling does not preempt a
-//!   running provider call, so the result may still arrive and is then
-//!   recorded as discarded, never published;
-//! * cancelling the executing job reclaims the worker (kill and replace),
-//!   cancelling a queued job only marks it;
-//! * the owner records completions and releases obsolete payloads; only
-//!   explicit product invalidation may retain a finished payload for inspection.
-//!
-//! The two product seams are [`ExecutionDomain`], which runs one admitted
-//! request to a composed whole, and [`WorkerBackend`](crate::worker::WorkerBackend),
-//! which owns the process boundary. Neither the scheduler, the job table,
-//! the currentness reducer, cancellation nor retention may be copied
-//! elsewhere: both products instantiate this same service.
+//! A product supplies two things: an [`ExecutionDomain`], which turns one input
+//! into one result, and a [`WorkerBackend`], which owns the
+//! process that does the work, if there is one.
 
 mod backend;
 
@@ -38,42 +33,53 @@ use crate::error::{ExecutionError, codes};
 use crate::job::{ExecutionBinding, Job, JobState, Jobs, encoded_len};
 use crate::worker::{BackendStart, WorkerBackend, kill};
 
-/// Product implementation boundary. The execution layer does not persist,
-/// deserialize, or branch on product request/submission payloads.
-///
-/// The domain snapshots admitted product state into an owned `Send`
-/// submission at submit time, validates the provider response against that
-/// same submission, and atomically admits all outputs against the
-/// submit-time declared port/result contract: partial successful result
-/// publication is forbidden. The returned value is the composed whole; the
-/// service publishes the opaque result and diagnostics, or records the error
-/// as a diagnostic. Associated submission types remain product-owned and never
-/// enter neutral persistence or branching.
-/// Immutable product input: only `worker` is sent across a worker boundary.
+/// One job's whole input, built at submission and never changed. The service
+/// reads neither part.
 #[derive(Clone)]
 pub struct JobInput<S> {
+    /// The request meant for the worker process.
     pub worker: Value,
+    /// The domain's own part, which it keeps to shape the result.
     pub private: S,
 }
 
+/// What a domain is told about the job it is running.
 pub struct JobContext<'a> {
+    /// The job's id.
     pub job_id: &'a str,
+    /// What the job answers.
     pub binding: &'a ExecutionBinding,
+    /// Becomes true when the job is cancelled or made obsolete. Long work should
+    /// check it and stop.
     pub cancel: &'a AtomicBool,
 }
 
+/// What a domain answers for one job.
 pub struct JobOutput {
+    /// The result. The service publishes it whole and does not read it.
     pub result: Value,
+    /// Shown in the job's status; null when there is nothing to say.
     pub diagnostics: Value,
 }
 
+/// A product's derived work: how one input becomes one result.
+///
+/// The service calls it on the executor thread, one job at a time, and does not
+/// read what passes through. It works from its input alone, since the graph may
+/// have moved on. An error or a panic fails that job and nothing else. There are
+/// no partial results: a domain that gathers several outputs checks them all
+/// before it answers.
 pub trait ExecutionDomain: Send + Sync + 'static {
+    /// The private part of the input, which stays in this process.
     type Submission: Clone + Send + 'static;
 
+    /// How to start the backend the domain works through. The default runs no
+    /// process and refuses every call, for a domain that computes in Rust.
     fn backend_start(&self) -> BackendStart {
         Arc::new(|_| Ok((Box::new(NoBackend), json!({}))))
     }
 
+    /// Computes one result from the two parts of the input.
     fn execute(
         &self,
         backend: &mut dyn WorkerBackend,
@@ -81,8 +87,9 @@ pub trait ExecutionDomain: Send + Sync + 'static {
         submission: &Self::Submission,
     ) -> Result<Value, ExecutionError>;
 
-    /// Domains needing identity, cancellation and opaque diagnostics override
-    /// this entry. `execute` remains the minimal worker adapter opening.
+    /// Computes one job's result, given its id, binding and cancel signal. The
+    /// service calls this one. Override it to use those or to report
+    /// diagnostics; by default it calls [`execute`](Self::execute).
     fn execute_job(
         &self,
         backend: &mut dyn WorkerBackend,
@@ -114,38 +121,47 @@ enum Command<D: ExecutionDomain> {
     Shutdown,
 }
 
-/// What `submit` accepted, before any facade presentation.
+/// What a submission was given: a new job, or the live one it joined.
 #[derive(Debug, Clone)]
 pub struct SubmitReceipt {
+    /// The job to follow.
     pub job_id: String,
+    /// Its state now: queued for a new job, or that of the job joined.
     pub state: JobState,
+    /// How many unfinished jobs were ahead of a new job; zero for a joined one.
     pub queued_behind: usize,
 }
 
-/// What `cancel` did, before any facade presentation.
+/// What a cancel did.
 #[derive(Debug, Clone)]
 pub struct CancelReport {
+    /// The job named in the cancel.
     pub job_id: String,
-    /// The publication state. An obsolete job that was cancelled stays
+    /// The state after the cancel. An obsolete job that was cancelled stays
     /// obsolete: how it stopped being publishable is more informative than
     /// the fact that somebody then cancelled it.
     pub state: JobState,
+    /// The state before the cancel.
     pub was: JobState,
+    /// Whether the job had already ended, or become obsolete, before the cancel.
     pub already_terminal: bool,
-    /// Truthful, not decorative: cancelling a job that already succeeded is
-    /// a no-op, and claiming it stopped being publishable would be a claim
-    /// the very next result read contradicts.
+    /// Whether the job's result can still be read as current. Cancelling a job
+    /// that already succeeded changes nothing, so this stays true for one.
     pub publishable: bool,
+    /// Whether the job was inside a domain call.
     pub was_executing: bool,
+    /// Whether nothing runs for the job now: it was not executing, or its worker
+    /// was killed.
     pub execution_stopped: bool,
+    /// Whether the cancel killed the worker.
     pub worker_reclaimed: bool,
-    /// No orphans: jobs that were merely queued never touched the worker, so
-    /// a replacement leaves them queued against the bindings they were
-    /// submitted with.
+    /// The other jobs still queued. They never used the worker, so replacing it
+    /// leaves them queued under the bindings they were submitted with.
     pub queued_jobs_preserved: Vec<String>,
 }
 
-/// The one owner-reduced table and ordered change outbox. Clones never copy jobs.
+/// The job table and its pending changes, for a host that must read or invalidate
+/// jobs without the service itself. Clones share both.
 #[derive(Clone)]
 pub struct JobAuthority {
     jobs: Arc<Mutex<Jobs>>,
@@ -153,15 +169,23 @@ pub struct JobAuthority {
     started: Instant,
 }
 impl JobAuthority {
+    /// The shared job table.
     pub fn jobs(&self) -> Arc<Mutex<Jobs>> {
         self.jobs.clone()
     }
+    /// Nanoseconds since the service was created, the clock of every job time.
     pub fn now_ns(&self) -> u128 {
         self.started.elapsed().as_nanos()
     }
+    /// Takes the status rows of the changes not yet reported.
     pub fn drain(&self) -> Vec<Value> {
         std::mem::take(&mut *self.changes.lock().expect("job changes"))
     }
+    /// Makes each selected queued, running or succeeded job obsolete, signals its
+    /// cancel, and returns `{job_id, previous_state, reason}` for each.
+    ///
+    /// Its result is released, unless `keep_for_inspection` is set and the job had
+    /// succeeded. A selected job that was already kept for inspection is released.
     pub fn invalidate_jobs<F>(
         &self,
         reason: &str,
@@ -232,15 +256,15 @@ pub struct EvaluationService<D: ExecutionDomain> {
     /// -- the backend handle belongs to the executor, which is the only place
     /// that can act on this.
     reclaimed: Arc<AtomicBool>,
-    /// Which job is *actually inside a provider call* right now.
+    /// Which job is actually inside a domain call right now.
     ///
-    /// Deliberately separate from the job's publication state. An edit or a
+    /// Deliberately separate from the job's recorded state. An edit or a
     /// provider change can make a job obsolete while its call still holds
     /// the backend, and "terminal" would then be read as "finished" --
     /// which is exactly how obsolete work strands the queue.
     executing: Arc<Mutex<Option<String>>>,
     /// Set before shutdown so the executor stops replacing backends and
-    /// stops starting work while the session is going away.
+    /// stops starting work while the service is shutting down.
     stopping: Arc<AtomicBool>,
     /// Set by the executor as it returns, so shutdown can tell "the thread is
     /// gone" from "the thread is wedged in a callback" without joining.
@@ -253,6 +277,7 @@ pub struct EvaluationService<D: ExecutionDomain> {
 }
 
 impl<D: ExecutionDomain> EvaluationService<D> {
+    /// A service that is not running yet; [`ensure`](Self::ensure) starts it.
     pub fn new(domain: D) -> Self {
         EvaluationService {
             jobs: Arc::new(Mutex::new(Jobs::default())),
@@ -275,14 +300,16 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         }
     }
 
-    /// The runtime sets this before starting the owner. Hints coalesce;
-    /// every event is retained until the owner drains it.
+    /// Sets what wakes the owner when the executor has something to record. Set it
+    /// before the first job. A wake is only a hint: every event is kept until
+    /// [`poll`](Self::poll) takes it.
     pub fn set_owner_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         *self.waker.lock().expect("waker") = Some(waker);
     }
 
-    /// Apply executor messages on the owner thread. Never call from a reader
-    /// thread; snapshots and result reads observe the table already recorded.
+    /// Records what the executor has reported and returns the status row of every
+    /// job that changed since the last call. Call it on the owner thread only;
+    /// other readers see the table as last recorded.
     pub fn poll(&mut self) -> Vec<Value> {
         while let Ok(event) = self.events.1.try_recv() {
             let (id, now) = match &event {
@@ -369,10 +396,12 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         std::mem::take(&mut *self.changes.lock().expect("job changes"))
     }
 
+    /// The number the next new job will have in its id.
     pub fn next_identity_nonce(&self) -> u64 {
         self.next_job + 1
     }
 
+    /// A handle to the job table and its pending changes.
     pub fn authority(&self) -> JobAuthority {
         JobAuthority {
             jobs: self.jobs.clone(),
@@ -380,15 +409,20 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             started: self.started,
         }
     }
-    /// Runs only before admitting a new successful completion, never on idle polls.
+    /// Sets a callback given a job's id just before its success is recorded, so the
+    /// host can check the job's resource witness and invalidate the job. It is not
+    /// called for a job submitted without a witness.
     pub fn set_completion_observer(&mut self, observer: Arc<dyn Fn(&str) + Send + Sync>) {
         self.completion_observer = Some(observer);
     }
 
+    /// The shared job table, for readers on other threads.
     pub fn shared_jobs(&self) -> Arc<Mutex<Jobs>> {
         self.jobs.clone()
     }
 
+    /// The live job with an equal binding, if there is one: queued, running, or
+    /// succeeded with its result still held.
     pub fn join(&self, binding: &ExecutionBinding) -> Option<SubmitReceipt> {
         self.jobs()
             .iter()
@@ -407,23 +441,27 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             })
     }
 
+    /// Locks the job table.
     pub fn jobs(&self) -> std::sync::MutexGuard<'_, Jobs> {
         self.jobs.lock().expect("evaluation job table poisoned")
     }
 
+    /// Whether the executor has been started and not shut down.
     pub fn running(&self) -> bool {
         self.tx.is_some()
     }
 
+    /// What starting the backend cost; `None` before [`ensure`](Self::ensure).
     pub fn cold_activation(&self) -> Option<crate::worker::ColdActivation> {
         self.cold
     }
 
+    /// The backend's label; `None` before [`ensure`](Self::ensure).
     pub fn adapter(&self) -> Option<&'static str> {
         self.adapter
     }
 
-    /// The job whose provider call is running now, whatever its publication state.
+    /// The job whose provider call is running now, whatever its recorded state.
     pub fn executing(&self) -> Option<String> {
         self.executing
             .lock()
@@ -431,11 +469,12 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             .clone()
     }
 
+    /// Nanoseconds since the service was created, the clock of every job time.
     pub fn now_ns(&self) -> u128 {
         self.started.elapsed().as_nanos()
     }
 
-    /// Queue one immutable product input, or join the same question.
+    /// Queues a job, or joins a live one with an equal binding.
     pub fn submit(
         &mut self,
         binding: ExecutionBinding,
@@ -444,6 +483,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         self.submit_with_resources(binding, input, Value::Null)
     }
 
+    /// As [`submit`](Self::submit), with a resource witness that the completion
+    /// observer can check later. The witness of a joined job is left as it was.
     pub fn submit_with_resources(
         &mut self,
         binding: ExecutionBinding,
@@ -520,25 +561,24 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         })
     }
 
-    /// Cancel a job, and make its work stop mattering *and* stop running.
+    /// Cancels a job: its result stops mattering and its work stops running.
     ///
-    /// One operation, no caller-facing switch. Which of the two things a
-    /// cancel has to do is a fact about the job, not a preference:
+    /// What that takes depends on the job:
     ///
     /// * A **queued** job has no provider call yet. It is marked cancelled and
     ///   never starts. The backend is untouched and every other queued
     ///   job keeps its place -- replacing a worker over a job that was not
-    ///   using it would be pure damage.
+    ///   using it would only do harm.
     ///
     /// * An **executing** job holds the backend, and nothing in the provider
-    ///   can be asked to stop. So the backend is replaced. That is the
-    ///   failure boundary the worker arrangement was adopted for, and it is
-    ///   the only thing that actually frees the queue.
+    ///   can be asked to stop. So the backend is replaced. That is
+    ///   the only thing that frees the queue. A backend with no process to
+    ///   kill runs on, and the report says that execution did not stop.
     ///
     /// Execution is checked against the executing slot, never against the
-    /// publication state: a job that an edit already made obsolete is
-    /// terminal and *still inside its call*, and reading "terminal" as
-    /// "finished" is exactly how obsolete work strands the queue.
+    /// recorded state: a job that an edit already made obsolete is terminal and
+    /// may still be inside its call, and treating it as finished would leave
+    /// the queue waiting behind it.
     pub fn cancel(&mut self, job_id: &str) -> Result<CancelReport, ExecutionError> {
         let recorded = self.poll();
         self.changes.lock().expect("job changes").extend(recorded);
@@ -591,9 +631,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
             state,
             was,
             already_terminal: was.terminal(),
-            // Truthful, not decorative: cancelling a job that already
-            // succeeded is a no-op, and claiming it stopped being publishable
-            // would be a claim the very next result read contradicts.
+            // A cancel changes nothing for a job that already succeeded, and
+            // its result can still be read.
             publishable: state == JobState::Succeeded,
             was_executing: is_executing,
             execution_stopped: if is_executing { reclaimed } else { true },
@@ -602,7 +641,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         })
     }
 
-    /// Every job whose binding no longer describes the world, marked with why.
+    /// Makes obsolete every live job whose binding `current` rejects, and returns
+    /// `{job_id, previous_state, reason}` for each.
     ///
     /// Eager rather than lazy on purpose: the reason a graph went dirty is
     /// known here, at the edit or the provider change, and reconstructing it
@@ -614,7 +654,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         self.invalidate_with_retention(reason, detail, false, current)
     }
 
-    /// The product explicitly elects to keep a finished payload for inspection.
+    /// As [`invalidate`](Self::invalidate), and with `keep_for_inspection` a job that
+    /// had succeeded keeps its result for `allow_stale` reads.
     pub fn invalidate_with_retention<F>(
         &mut self,
         reason: &str,
@@ -630,8 +671,8 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         })
     }
 
-    /// Invalidate exact job selections, including a single id even when
-    /// another retained record has the same binding.
+    /// As [`JobAuthority::invalidate_jobs`]: chooses jobs rather than bindings, so it
+    /// can pick one of two jobs with the same binding.
     pub fn invalidate_jobs<F>(
         &mut self,
         reason: &str,
@@ -647,6 +688,7 @@ impl<D: ExecutionDomain> EvaluationService<D> {
     }
 }
 
+/// The `job_not_found` error for an id the table does not hold.
 pub fn unknown_job(job_id: &str) -> ExecutionError {
     ExecutionError::with_details(
         codes::JOB_NOT_FOUND,

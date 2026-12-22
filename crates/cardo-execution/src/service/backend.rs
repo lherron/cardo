@@ -3,7 +3,7 @@
 use super::*;
 
 /// Native domains need no process backend. Worker-based domains override
-/// `backend_start`; cardo owns its lifecycle and replacement.
+/// `backend_start`; the service owns its lifecycle and replacement.
 pub(super) struct NoBackend;
 impl WorkerBackend for NoBackend {
     fn label(&self) -> &'static str {
@@ -105,7 +105,9 @@ impl<D: ExecutionDomain> EvaluationService<D> {
         Ok(())
     }
 
-    /// Re-activate the evaluation backend against a new provider set.
+    /// Queues a replacement of the backend, activated with these provider
+    /// directories. If it fails, every later job fails with its error until another
+    /// reload succeeds.
     pub fn reload(&self, dirs: &[PathBuf]) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(Command::Reload(dirs.to_vec()));
@@ -114,13 +116,14 @@ impl<D: ExecutionDomain> EvaluationService<D> {
 
     /// Stop the evaluation backend without waiting for the provider.
     ///
-    /// A callback that never returns must not be able to hold the session
-    /// shut. So: raise the stopping flag, kill the backend if a call is
-    /// actually inside one (the executor's read then fails and it unwinds),
-    /// ask the thread to stop, and wait only briefly for it to say it did.
-    /// If it does not, the handle is dropped rather than joined. The child
-    /// process is already dead by then, which is the part that matters --
-    /// a worker must never outlive its host.
+    /// A callback that never returns must not be able to hold the host
+    /// shut. So this raises the stopping flag, kills the backend if a call is
+    /// inside one (the executor's read then fails and it unwinds), asks the
+    /// thread to stop, and waits at most five seconds for it.
+    /// If it does not stop, the thread is detached rather than joined; a child
+    /// process inside a call is already dead by then.
+    ///
+    /// The answer is a JSON report of what was stopped and interrupted.
     pub fn shutdown(&mut self) -> Value {
         if self.tx.is_none() && self.handle.is_none() {
             return json!({ "evaluation_worker_stopped": false, "was_running": false });
@@ -168,13 +171,12 @@ impl<D: ExecutionDomain> Drop for EvaluationService<D> {
     }
 }
 
-/// Bring up a replacement backend, the ONE way it is done.
+/// Brings up a replacement backend.
 ///
 /// Two situations leave the evaluation backend unusable -- a transport failure
 /// discovered by a job, and a cancel that deliberately reclaimed it -- and they
-/// leave it in the same state. Sharing this makes them impossible to drift
-/// apart; a second copy would be two answers to "how do we recover", and the
-/// reclaim path would be the one that rots, because it is the rarer.
+/// leave it in the same state. Sharing this keeps
+/// the two recoveries the same.
 fn bring_up_replacement(
     backend: &mut Box<dyn WorkerBackend>,
     dirs: &[PathBuf],

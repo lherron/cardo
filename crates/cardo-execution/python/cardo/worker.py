@@ -1,5 +1,5 @@
 """The request and response worker loop that WorkerRuntime drives
-(docs/cardo-programs-v1.md §4.3), ported from arris's arris_worker.
+(docs/cardo-programs-v1.md §4.3).
 
     from cardo import worker
     worker.serve({"worker.activate": lambda args: {"activated": []}, ...})

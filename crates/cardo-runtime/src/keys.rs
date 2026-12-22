@@ -1,6 +1,7 @@
 //! The kernel's idempotency table. `Keys::durable` and `Keys::lazy` delegate
-//! to the managed store's single table for owner and unfenced calls (wire v3
-//! §16). The default retains protocol 2's incarnation-local memory table.
+//! to the managed store's single table for owner and unfenced calls
+//! (`docs/cardo-wire-v3.md` §16). The default is an in-memory table that lasts
+//! as long as its owner.
 //! A done key answers the stored outcome; unknown effects retain an uncertain
 //! claim. Only a refusal known to have landed nothing releases a key.
 
@@ -11,8 +12,12 @@ use std::time::{Duration, Instant};
 /// A keyed call: its operation (the scope), its key and the scope's horizon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdempotencyKey {
+    /// The operation's name. The same key under another operation is a
+    /// different call.
     pub scope: String,
+    /// The caller's key, from the argument the operation declares.
     pub key: String,
+    /// How long after the call settles its stored outcome is replayed.
     pub horizon: Duration,
 }
 
@@ -20,8 +25,13 @@ pub struct IdempotencyKey {
 pub enum Claim {
     /// The key is now held by the claiming command.
     Perform,
+    /// A live command holds the key.
     InFlight,
+    /// The call already ended with this outcome, and its horizon has not
+    /// passed.
     Done(CommandOutcome),
+    /// An earlier call's outcome is unknown, or the table could not be read.
+    /// The call must not run.
     Uncertain,
 }
 
@@ -43,6 +53,8 @@ impl Row {
 /// How often a claim sweeps expired done rows out of the map.
 const SWEEP: Duration = Duration::from_secs(1);
 
+/// The table of claimed idempotency keys. The default keeps it in memory for as
+/// long as the owner lives.
 #[derive(Default)]
 pub struct Keys {
     store: Option<cardo_store::Store>,
@@ -52,8 +64,9 @@ pub struct Keys {
 }
 
 impl Keys {
-    /// A shared opener: apps with no store declaration create the database
-    /// only if an operation enabled later actually claims a key.
+    /// Keys kept in the store that `open` returns on the first claim. A kernel
+    /// that declares no store thus creates its database only if an operation
+    /// claims a key. If `open` returns `None`, the claim is uncertain.
     pub fn lazy(
         open: std::sync::Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync>,
     ) -> Self {
@@ -62,6 +75,7 @@ impl Keys {
             ..Self::default()
         }
     }
+    /// Keys kept in `store`, so finished calls replay after a restart.
     pub fn durable(store: cardo_store::Store) -> Self {
         Self {
             store: Some(store),
@@ -69,6 +83,7 @@ impl Keys {
         }
     }
 
+    /// Claims `key` for `command`, or says why the command must not run.
     pub fn claim(&mut self, key: &IdempotencyKey, command: CommandId, now: Instant) -> Claim {
         if self.store.is_none()
             && let Some(open) = &self.lazy

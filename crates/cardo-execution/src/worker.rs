@@ -1,27 +1,20 @@
-//! The process-boundary worker: one child, one call at a time.
+//! The request-and-response worker: one child process, one call at a time.
 //!
-//! Transferred from the host runtime worker with the product configuration
-//! factored out. What moved once, whole, into this neutral home:
+//! * The child is replaceable. A callback that hangs is a hung child, which can
+//!   be killed and replaced, and a new interpreter starts with no old state.
+//! * Calls are correlated. Every request carries an id, and an answer with any
+//!   other id fences the stream, so that one request never receives another's
+//!   result.
+//! * The fence: once the stream cannot be trusted, every call is refused until
+//!   the worker is replaced.
+//! * A bounded call has a deadline, and passing it kills the child, so a
+//!   provider that never answers cannot hold the caller's thread.
 //!
-//! * the `Child`/stdio lifecycle (`spawn`, `start`, `replace`, `shutdown,
-//!   `Drop`): a wedged interpreter is a wedged *child* the host can kill and
-//!   replace, and the replacement genuinely resets interpreter state because
-//!   it is a new interpreter;
-//! * call correlation: every request carries an id and a response with any
-//!   other id poisons the stream rather than attributing somebody else's
-//!   result to a later request;
-//! * the fence: once the stream stops being trustworthy every call is refused
-//!   until the runtime is replaced;
-//! * the bounded call: a deadline that kills the child rather than
-//!   inheriting an unbounded provider callback on the caller's thread.
+//! The host chooses the executable, module and `PYTHONPATH`, in a
+//! [`WorkerConfiguration`]; there is no default. The domain chooses the
+//! operations it sends through [`WorkerBackend::call`].
 //!
-//! What did NOT move: which executable, module and `PYTHONPATH` the child
-//! runs (injected [`WorkerConfiguration`], supplied by product composition),
-//! and which operation strings the domain sends through [`WorkerBackend::call`]
-//! (product protocol vocabulary). This crate contains no bundled-path
-//! default.
-//!
-//! Process separation here is a failure boundary, not a security sandbox.
+//! A separate process contains failures. It is not a security sandbox.
 
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
@@ -47,6 +40,7 @@ pub enum Transport {
 }
 
 impl Transport {
+    /// The name on the wire: `native` or `json`.
     pub fn as_str(self) -> &'static str {
         match self {
             Transport::Native => "native",
@@ -54,6 +48,7 @@ impl Transport {
         }
     }
 
+    /// Reads a wire name; any other is refused `invalid_argument`.
     pub fn parse(text: &str) -> Result<Self, ExecutionError> {
         match text {
             "native" => Ok(Transport::Native),
@@ -68,14 +63,17 @@ impl Transport {
 }
 
 /// Bytes actually serialized for one call. Zero on an in-process native path,
-/// which is a real property of that arrangement, not a missing measurement.
+/// since nothing is serialized there.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TransferBytes {
+    /// Bytes of the request line, its newline included.
     pub request_bytes: usize,
+    /// Bytes of the last line read, its newline included.
     pub response_bytes: usize,
 }
 
 impl TransferBytes {
+    /// Both counts, as a JSON object.
     pub fn to_wire(self) -> Value {
         json!({ "request_bytes": self.request_bytes, "response_bytes": self.response_bytes })
     }
@@ -85,11 +83,14 @@ impl TransferBytes {
 /// the extension import are separable.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ColdActivation {
+    /// Nanoseconds from the spawn to the first answered call.
     pub runtime_ready_ns: u128,
+    /// Nanoseconds the activation took.
     pub activate_ns: u128,
 }
 
 impl ColdActivation {
+    /// Both times and their total, as a JSON object.
     pub fn to_wire(self) -> Value {
         json!({
             "runtime_ready_ns": self.runtime_ready_ns,
@@ -99,17 +100,23 @@ impl ColdActivation {
     }
 }
 
-/// What a runtime replacement actually reset, measured rather than asserted.
+/// What replacing a worker reset, as the old and new workers reported it.
 #[derive(Debug, Clone)]
 pub struct ReplacementReport {
+    /// How many types the old worker had registered, by its last known count.
     pub registrations_dropped: u64,
+    /// Whether a new process was started; false for a backend in this process.
     pub interpreter_process_restarted: bool,
+    /// What the old worker said of its state, or why it could not say.
     pub state_before: Value,
+    /// What the new worker says of its state.
     pub state_after: Value,
+    /// Nanoseconds from stopping the old worker to activating the new one.
     pub elapsed_ns: u128,
 }
 
 impl ReplacementReport {
+    /// The report as JSON, with import and thread counts set side by side.
     pub fn to_wire(&self) -> Value {
         let import_before = self.state_before.get("extension_import_count").cloned();
         let import_after = self.state_after.get("extension_import_count").cloned();
@@ -131,29 +138,36 @@ impl ReplacementReport {
     }
 }
 
-/// Injected process/resource configuration. Worker executable, module,
-/// provider and resource paths are supplied by product composition; the
-/// neutral package contains no product default.
+/// Paths a product can hand to a worker of its own. Nothing in this crate reads
+/// them, and there are no defaults.
 #[derive(Clone, Debug)]
 pub struct RuntimeResources {
+    /// The worker's executable.
     pub worker_executable: String,
+    /// Where the worker finds providers.
     pub provider_paths: Vec<String>,
+    /// A profile file of the product's, if it has one.
     pub profile_path: Option<String>,
+    /// Where the worker finds other resources.
     pub resource_paths: Vec<String>,
+    /// The directory the worker works in.
     pub work_dir: String,
 }
 
-/// The process boundary as one product configures it. Another product
-/// receives neither these locations nor any default from here.
+/// How to launch a Python child: `<executable> -m <module>`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkerConfiguration {
+    /// The Python interpreter.
     pub executable: String,
+    /// The dotted name of the module to run.
     pub module: String,
+    /// The child's `PYTHONPATH`, already joined for this platform.
     pub python_path: String,
 }
 
 impl WorkerConfiguration {
-    /// Shared module resolution for request workers and source watchers.
+    /// A command that runs `module` with this interpreter and path, in a process
+    /// group of its own on Unix.
     pub fn command_for(&self, module: &str) -> Command {
         self.command_with(&[], module)
     }
@@ -174,21 +188,18 @@ impl WorkerConfiguration {
     }
 }
 
-/// The neutral backend boundary: starts work from an immutable request,
-/// reports cancel/reclaim support, and returns the work outcome through
-/// [`call`](WorkerBackend::call). Domains send product operation strings;
-/// this layer owns correlation, fencing and the process lifecycle.
+/// What a domain does its work through: a worker process, or something in this
+/// process that answers the same calls.
 pub trait WorkerBackend: Send {
     /// The adapter label reported on the wire, e.g. `worker`.
     fn label(&self) -> &'static str;
 
-    /// One correlated call. The `op` and `args` are product protocol
-    /// vocabulary; correlation, fencing and error mapping are owned here.
+    /// Sends one operation and waits for its answer. The meaning of `op` and `args`
+    /// is between the domain and the worker.
     fn call(&mut self, op: &str, args: Value) -> Result<Value, ExecutionError>;
 
-    /// One call with a finite reclaim deadline. The default retains
-    /// synchronous semantics; the process worker overrides it with a
-    /// killable call. An in-process adapter honestly does not kill.
+    /// One call with a deadline, after which the worker is killed. The default
+    /// ignores the deadline, because a backend in this process cannot be killed.
     fn call_bounded(
         &mut self,
         op: &str,
@@ -198,11 +209,12 @@ pub trait WorkerBackend: Send {
         self.call(op, args)
     }
 
-    /// The pid and group leader of an owned worker that can be killed from
-    /// outside a stuck call. An in-process adapter returns `None`.
+    /// The pid of a worker that can be killed from outside a stuck call, which
+    /// also leads its process group. `None` for a backend in this process.
     fn abort_pid(&self) -> Option<u32>;
 
-    /// Replace the provider generation and report what was actually reset.
+    /// Replaces the worker, activates `dirs` in the new one, and reports what that
+    /// reset.
     fn replace(&mut self, dirs: &[PathBuf]) -> Result<ReplacementReport, ExecutionError>;
 
     /// Cold activation cost recorded when this runtime was started.
@@ -217,23 +229,24 @@ pub trait WorkerBackend: Send {
     fn shutdown(&mut self);
 }
 
-/// How a session starts an execution boundary, shared with the evaluation
-/// thread. `Arc` rather than `Box` because the executor needs the same
-/// factory the session was built with.
+/// Starts a backend with these provider directories activated, and returns it with
+/// the activation's answer. The executor keeps it to start a fresh backend when a
+/// replacement fails.
 pub type BackendStart = Arc<
     dyn Fn(&[PathBuf]) -> Result<(Box<dyn WorkerBackend>, Value), ExecutionError> + Send + Sync,
 >;
 
 /// A handle that can terminate the worker without holding the runtime.
 ///
-/// A stuck callback can be killed from outside the stuck call: that is the
-/// whole point of the worker arrangement.
+/// This is how a stuck call is ended from another thread.
 #[derive(Debug, Clone, Copy)]
 pub struct WorkerAbort {
+    /// The worker's pid. On Unix it is also the id of its process group.
     pub pid: u32,
 }
 
 impl WorkerAbort {
+    /// Kills the worker and what it started. False when there was nothing to kill.
     pub fn kill(&self) -> bool {
         kill(self.pid)
     }
@@ -257,11 +270,11 @@ pub(crate) fn kill(pid: u32) -> bool {
     unsafe { killpg(group, SIGKILL) == 0 }
 }
 
-/// Map a structured provider-side error onto the neutral vocabulary.
+/// Maps an error object from a worker onto this crate's codes.
 ///
-/// Provider-chosen codes are deliberately *not* neutral codes: the layer
-/// reports the provider failure and preserves the provider's own code,
-/// details and traceback under `details`.
+/// A provider chooses its own codes, so most of them become
+/// `extension_callback_failed`. The provider's code, details and traceback are
+/// kept under `details`.
 pub fn map_backend_error(wire: Value) -> ExecutionError {
     let code = wire
         .get("code")
@@ -291,8 +304,7 @@ pub fn map_backend_error(wire: Value) -> ExecutionError {
 
 /// One worker process: JSON Lines over pipes, correlated and fenced.
 ///
-/// This is the transferred R4 worker authority, not a second implementation:
-/// the host consumes exactly this type and no duplicate remains.
+/// Dropping it kills the worker.
 pub struct WorkerRuntime {
     progress: Option<Box<dyn Fn(Value) + Send>>,
     child: Child,
@@ -354,6 +366,8 @@ fn spawn(
 }
 
 impl WorkerRuntime {
+    /// Starts a worker, waits until it answers, and activates `dirs`. Returns the
+    /// worker and the activation's answer.
     pub fn start(
         configuration: &WorkerConfiguration,
         dirs: &[PathBuf],
@@ -361,7 +375,7 @@ impl WorkerRuntime {
         Self::start_before(configuration, dirs, None)
     }
 
-    /// Start within one enclosing deadline, including readiness and activation.
+    /// As [`start`](Self::start), with one deadline over the whole of it.
     pub fn start_bounded(
         configuration: &WorkerConfiguration,
         dirs: &[PathBuf],
@@ -410,12 +424,15 @@ impl WorkerRuntime {
         Ok((runtime, activated))
     }
 
+    /// A handle that kills this worker from any thread. It names the present child,
+    /// so take a new one after a replacement.
     pub fn abort_handle(&self) -> WorkerAbort {
         WorkerAbort {
             pid: self.child.id(),
         }
     }
 
+    /// The interpreter the worker was started with.
     pub fn interpreter(&self) -> &str {
         &self.interpreter
     }
@@ -579,11 +596,13 @@ impl WorkerRuntime {
         "worker"
     }
 
-    /// Only explicitly opted-in per-call workers accept progress frames.
+    /// Sets what receives the progress lines a call sends before its answer. Without
+    /// it, a progress line is taken for the answer and fails the call.
     pub fn progress(&mut self, callback: impl Fn(Value) + Send + 'static) {
         self.progress = Some(Box::new(callback));
     }
 
+    /// What the worker says of its runtime, with its pid and interpreter added.
     pub fn runtime_info(&mut self) -> Result<Value, ExecutionError> {
         let mut info = self.call_inner("worker.runtime_info", json!({}))?;
         info["adapter"] = json!("worker");
@@ -592,10 +611,12 @@ impl WorkerRuntime {
         Ok(info)
     }
 
+    /// Sends `worker.discover` for these provider directories.
     pub fn discover(&mut self, dirs: &[PathBuf]) -> Result<Value, ExecutionError> {
         self.call_inner("worker.discover", json!({ "extension_dirs": dirs }))
     }
 
+    /// Activates the providers in `dirs` and counts the types they register.
     pub fn activate(&mut self, dirs: &[PathBuf]) -> Result<Value, ExecutionError> {
         self.activate_before(dirs, None)
     }
@@ -627,36 +648,42 @@ impl WorkerRuntime {
         Ok(activated)
     }
 
+    /// Sends `worker.describe`.
     pub fn describe(&mut self) -> Result<Value, ExecutionError> {
         self.call_inner("worker.describe", json!({}))
     }
 
-    /// Execute an arbitrary product operation over this worker's one owned
-    /// transport and lifecycle. Product request construction belongs to the
-    /// product domain; this is the neutral shared seam it uses.
+    /// Sends one operation and waits for its answer, with no deadline.
     pub fn call(&mut self, op: &str, args: Value) -> Result<Value, ExecutionError> {
         self.call_inner(op, args)
     }
 
+    /// Sends `worker.raise`, which asks a test worker to fail as `mode` names.
     pub fn raise_probe(&mut self, mode: &str) -> Result<Value, ExecutionError> {
         self.call_inner("worker.raise", json!({ "mode": mode }))
     }
 
+    /// Sends `worker.block`, which asks a test worker to stop answering for `seconds`
+    /// in the way `mode` names.
     pub fn block(&mut self, mode: &str, seconds: f64) -> Result<Value, ExecutionError> {
         self.call_inner("worker.block", json!({ "mode": mode, "seconds": seconds }))
     }
 
+    /// Sends `worker.interpreter_state`, whose answer a replacement compares.
     pub fn interpreter_state(&mut self) -> Result<Value, ExecutionError> {
         self.call_inner("worker.interpreter_state", json!({}))
     }
 
+    /// Sends `worker.deactivate`.
     pub fn deactivate(&mut self) -> Result<Value, ExecutionError> {
         self.call_inner("worker.deactivate", json!({}))
     }
 
+    /// Kills the worker and starts a new one with `dirs` activated. It works on a dead
+    /// or fenced worker, and clears the fence.
     pub fn replace(&mut self, dirs: &[PathBuf]) -> Result<ReplacementReport, ExecutionError> {
-        // Replacement must work on an already-dead or fenced worker -- that is
-        // the whole point of the arrangement -- so the pre-state is best effort.
+        // Replacement must work on an already-dead or fenced worker, so the
+        // state before it is best effort.
         let (state_before, dropped) = match self.interpreter_state() {
             Ok(state) => {
                 let count = state
@@ -696,10 +723,12 @@ impl WorkerRuntime {
         })
     }
 
+    /// What the first start cost. A replacement does not change it.
     pub fn worker_cold_activation(&self) -> ColdActivation {
         self.cold
     }
 
+    /// Asks the worker to shut down, then kills and reaps it.
     pub fn worker_shutdown(&mut self) {
         let _ = self.call_inner("worker.shutdown", json!({}));
         self.stop_child();
@@ -776,7 +805,8 @@ pub fn declare_component(name: &str) -> Result<(), &'static str> {
     }
 }
 
-/// Service-API caller grammar; attribution is never authentication.
+/// Whether `value` may name a caller: 1 to 128 of letters, digits and
+/// `._:@/+-`. A caller is a label and authenticates nobody.
 pub fn valid_caller(value: &str) -> bool {
     (1..=128).contains(&value.len())
         && value
@@ -840,9 +870,8 @@ mod tests {
     use super::*;
 
     fn test_configuration() -> WorkerConfiguration {
-        // No product default is assumed: the test names an executable that
-        // does not exist and asserts the refusal below, so this test runs
-        // with no interpreter on disk.
+        // The executable does not exist, so the tests that use this need no
+        // interpreter.
         WorkerConfiguration {
             executable: "/nonexistent/test-python".into(),
             module: "test_worker".into(),

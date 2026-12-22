@@ -1,9 +1,8 @@
-//! The transferred R4 authority tests, run against the neutral service.
+//! Tests of the service's scheduling, ordering, cancellation, invalidation,
+//! late results, retention and currentness.
 //!
-//! No worker process, no product code: a scripted in-process backend and
-//! a gated domain prove the scheduler, ordering, cancellation,
-//! invalidation, late-result, retention and currentness rules that both
-//! products instantiate.
+//! There is no worker process: a scripted in-process backend and a domain that
+//! blocks on a gate stand in for one.
 
 use super::*;
 use crate::job::Currentness;
@@ -204,9 +203,8 @@ fn payload_bytes_are_the_length_of_the_encoded_result() {
 fn a_queued_cancel_never_starts_and_preserves_the_queue() {
     let (gate_tx, gate_rx) = std::sync::mpsc::channel();
     let mut service = start_service(Some(gate_rx), composed());
-    // Distinct bindings: this test proves queue preservation, and equal
-    // bindings would let the later success supersede the first one under
-    // the retention policy under test elsewhere.
+    // Distinct bindings, because submitting an equal one would join the
+    // first job instead of queueing another.
     let first = submit_simple(&mut service, 1);
     let second = submit_simple(&mut service, 2);
     let third = submit_simple(&mut service, 3);
@@ -358,9 +356,8 @@ fn a_newer_success_over_the_same_binding_supersedes_and_releases() {
     let released = older.released_wire().expect("release recorded");
     assert_eq!(released["reason"], json!("evaluation_superseded"));
     assert_eq!(released["superseded_by"], json!(second.job_id));
-    // The superseded payload is actually gone, not just unlinked: the
-    // heavy fields read back as empty containers while the record of
-    // why stays.
+    // The superseded payload is actually gone, while the record of why
+    // stays.
     assert!(older.retained_bytes().payload() < before);
     assert!(older.retained_bytes().account() > 0);
 }

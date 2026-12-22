@@ -364,6 +364,7 @@ class Client:
         return error
 
     def close(self):
+        """Close the connection. A connect() client opens a new one on its next call."""
         if self._transport is not None:
             self._transport.close()
             self._transport = None

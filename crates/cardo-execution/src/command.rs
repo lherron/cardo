@@ -1,5 +1,5 @@
 //! One executable run with captured output and a group kill: the runner a
-//! command-bound operation uses (lattice §3.5.1).
+//! command-bound operation uses (`docs/cardo-lattice-v1.md` §3.5.1).
 //!
 //! The child runs in a process group of its own, so a kill reaches what it
 //! started. No shell runs and nothing is looked up on `PATH`: the caller
@@ -23,7 +23,8 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Start a hosted child. Windows containment is mandatory even for probes.
+/// Starts a child. On Windows it is placed in a job object of its own, so that
+/// its whole process tree can be killed; if that fails, the start is refused.
 pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
     #[cfg(windows)]
     return crate::containment::spawn(command);
@@ -31,12 +32,13 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
     command.spawn()
 }
 
-/// Distinguish a mandatory containment refusal from an ordinary start error.
+/// Whether [`spawn`] failed because Windows containment was unavailable, rather
+/// than because the program could not be started.
 pub fn containment_failed(error: &std::io::Error) -> bool {
     cfg!(windows) && error.kind() == std::io::ErrorKind::Unsupported
 }
 
-/// Like Command::output for a hosted interpreter or validation command.
+/// Like [`Command::output`], but started by [`spawn`] and with no stdin.
 pub fn output(command: &mut Command) -> std::io::Result<Output> {
     spawn(
         command
@@ -64,22 +66,31 @@ pub struct CommandSpec {
     /// Written to the child's stdin, which is then closed; `None` gives it
     /// no stdin at all.
     pub stdin: Option<Vec<u8>>,
+    /// The child's working directory.
     pub cwd: PathBuf,
-    /// Added to the kernel's own environment.
+    /// Added to the environment the child inherits from this process.
     pub env: BTreeMap<String, String>,
+    /// The most stdout bytes to keep. A child that writes more is killed.
     pub stdout_cap: usize,
+    /// How many bytes to keep from the end of stderr.
     pub stderr_tail: usize,
 }
 
 /// How the child ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
+    /// It exited with this status code.
     Code(i32),
+    /// This signal ended it. A kill reads as 9 on Windows too, and 0 means the
+    /// system reported neither a code nor a signal.
     Signal(i32),
 }
 
+/// What a finished [`run`] captured.
 pub struct CommandOutput {
+    /// How the child ended.
     pub exit: Exit,
+    /// What the child wrote to stdout, up to the cap.
     pub stdout: Vec<u8>,
     /// Stdout passed the cap; the group was killed.
     pub overflowed: bool,

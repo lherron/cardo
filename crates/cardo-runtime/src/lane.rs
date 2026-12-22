@@ -1,4 +1,4 @@
-//! The per-graph write lane (spec §4.3), shared by every adapter.
+//! The per-graph write lane (`docs/cardo-core-semantics-v1.md` §4.3).
 //!
 //! One command at a time holds a graph's lane while its work runs off the
 //! owner. Any other write to that graph parks behind it as queued work;
@@ -15,11 +15,15 @@ pub const QUEUED_WORK_KIND: &str = "core.queued";
 
 /// A command waiting for its graph's lane.
 pub struct Parked<C> {
+    /// The graph whose lane it waits for.
     pub graph_id: String,
+    /// The command's id.
     pub command_id: CommandId,
+    /// What the adapter needs to run it later.
     pub command: C,
 }
 
+/// Every graph's lane: who holds it and who waits.
 pub struct WriteLanes<C> {
     held: BTreeMap<String, CommandId>,
     queued: BTreeMap<String, VecDeque<WorkId>>,
@@ -37,6 +41,7 @@ impl<C> Default for WriteLanes<C> {
 }
 
 impl<C> WriteLanes<C> {
+    /// The command that holds this graph's lane, if any.
     pub fn holder(&self, graph_id: &str) -> Option<CommandId> {
         self.held.get(graph_id).copied()
     }
@@ -48,6 +53,7 @@ impl<C> WriteLanes<C> {
             .is_some_and(|holder| *holder != command_id)
     }
 
+    /// Gives this graph's lane to `command_id`, replacing any holder.
     pub fn hold(&mut self, graph_id: &str, command_id: CommandId) {
         self.held.insert(graph_id.into(), command_id);
     }
@@ -77,6 +83,7 @@ impl<C> WriteLanes<C> {
         work
     }
 
+    /// Whether this work belongs to a parked command that has not been taken.
     pub fn is_parked(&self, work_id: &WorkId) -> bool {
         self.parked.contains_key(work_id)
     }

@@ -15,6 +15,7 @@ from cardo.handlers import _DECLARED, _Process, _violation
 
 
 def main():
+    """Check the module directory named in argv and print one JSON result."""
     base = Path(sys.argv[1])
     # Imported files may print; stdout remains one machine-readable result.
     with contextlib.redirect_stdout(sys.stderr):

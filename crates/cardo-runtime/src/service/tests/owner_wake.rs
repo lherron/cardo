@@ -343,7 +343,7 @@ fn source_spawn_failure_notifies_status_without_ingest_hint() {
     source.stop();
 }
 
-/// T-12556: a failing binding's due retries back off 1 → 2 → 4 s, and a
+/// A failing binding's due retries back off 1 → 2 → 4 s, and a
 /// failed resync page is retried as that page, with no forced step first.
 #[test]
 fn due_retries_double_the_backoff_and_retry_the_failed_page() {

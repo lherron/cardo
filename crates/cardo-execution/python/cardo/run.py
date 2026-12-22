@@ -13,6 +13,7 @@ import traceback
 
 
 def child(script, original, *arguments):
+    """Run the captured script in this process and return its exit status."""
     from cardo.wire import Refused
     sys.argv = [original, *arguments]
     sys.path.insert(0, str(Path(original).resolve().parent) if original != '-' else os.getcwd())
@@ -42,6 +43,7 @@ def child(script, original, *arguments):
 
 
 def prune(runs):
+    """Delete all but the newest 50 completed runs."""
     # Active runs keep their lock: overlapping invocations never delete
     # another invocation's output. Retain the newest 50 completed runs.
     import shutil
@@ -61,6 +63,7 @@ def prune(runs):
 
 
 def run(root, timeout, cap, script, arguments=(), *, on_start=lambda: None):
+    """Run a script in a child, keep its output and transcript, and show a bounded part."""
     import time
     runs = Path(root) / 'run/cardo/runs'
     runs.mkdir(parents=True, exist_ok=True)
@@ -114,6 +117,7 @@ def run(root, timeout, cap, script, arguments=(), *, on_start=lambda: None):
 
 
 def main():
+    """Run the script named in argv, or one read from stdin."""
     if sys.argv[1:2] == ['--child']:
         return child(*sys.argv[2:])
     import argparse

@@ -142,6 +142,7 @@ class Node:
         return self.payload[field]
 
     def get(self, field, default=None):
+        """One top-level payload field, or `default` when the node has none."""
         return self.payload.get(field, default)
 
     def __repr__(self):
@@ -241,6 +242,7 @@ class Graph:
         return Proposal([_edit(edit) for edit in edits], value)
 
     def reads(self):
+        """The read predicates recorded so far: each node read or found absent."""
         return list(self._reads.values())
 
     def scans(self):
@@ -482,7 +484,7 @@ def _defined(entry, definition, where):
 def _resolved(path):
     """`path` in one comparable form. On Windows the kernel may hand over
     an extended-length path (`\\\\?\\C:\\...`, from Rust's canonicalize) and
-    a module's own file may carry 8.3 short names (`PRAESI~1`); realpath
+    a module's own file may carry 8.3 short names (`PROGRA~1`); realpath
     keeps an existing extended prefix, so drop that first."""
     if os.name == "nt":
         if path.startswith("\\\\?\\UNC\\"):
@@ -809,8 +811,8 @@ def _guard(path):
                 raise Refusal("reentrant_call",
                               "a short handler called its own kernel; the call would wait on the "
                               "handler process it is running in",
-                              "declare the operation long=True so it runs in a process of its own "
-                              "(long operations land with T-13557), or read what it needs from its graph")
+                              "declare the operation long=True so it runs in a process of its own, "
+                              "or read what it needs from its graph")
 
     def guarded(self, address):
         if self.family == getattr(_socket, "AF_UNIX", 1):
@@ -857,14 +859,17 @@ class Context:
         self._ledgers = ledgers
 
     def ledger(self, name):
+        """The module's managed ledger `name`; a graph handler that is not long has none."""
         from cardo.ledgers import Ledger
         return Ledger(self._ledgers, name)
 
     def progress(self, value):
+        """Emit a progress value to watchers; it is not kept."""
         self._progress(value)
 
 
 def main(independent=False):
+    """Serve the handler process's requests on stdio until shutdown or EOF."""
     from cardo import worker
     channel = worker._take_channel()
     process = _Process()

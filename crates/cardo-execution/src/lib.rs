@@ -1,24 +1,55 @@
-//! Product-neutral derived-work authority.
+//! Supervised child processes, and derived work computed from a graph.
 //!
-//! This crate is the one maintained home for the accepted R4
-//! execution/currentness machinery: execution bindings, jobs and states,
-//! provider generations, scheduling, worker lifecycle and reclaim,
-//! cancellation, late-result disposition, retained-result accounting,
-//! applicability and currentness. Both products instantiate the same
-//! [`EvaluationService`](service::EvaluationService); neither may copy the
-//! scheduler, the job table, the currentness reducer, the worker, the
-//! cancellation or the retention machinery.
+//! cardo runs work outside the kernel's owner thread: a command, a Python
+//! worker that answers requests, a long-running Python program, or a job that
+//! computes a result from one revision of a graph. This crate starts that
+//! work, bounds it, kills it with everything it started, and says which
+//! results are still current.
 //!
-//! The public API and dependency graph contain no product domain, facade,
-//! renderer, GUI, Codex, HRC, page, geometry, scene, image, or output type.
-//! Product records travel as [`JobInput::worker`] and private
-//! [`JobInput::private`] values; the domain owns their interpretation and
-//! identity projection. Product error
-//! codes travel as opaque strings; the layer interprets exactly one
-//! predicate over them (transport failure, which decides worker
-//! replacement). Submit-time contracts are product-owned
-//! [`ExecutionDomain::Submission`] values carried opaquely from submit to the
-//! executor thread.
+//! * [`command`] runs one executable to its end with captured output.
+//! * [`worker`] drives a request-and-response child, one call at a time.
+//! * [`program`] and [`source`] keep a long-running Python child alive,
+//!   restarting it with backoff.
+//! * [`service`] and [`job`] queue derived work, join equal questions, cancel,
+//!   and make a result obsolete when what it was computed from has changed.
+//! * [`interpreter`] finds the recorded Python and installs the `cardo`
+//!   package that this crate embeds.
+//! * [`identity`] replaces private ids with public ones in JSON results.
+//!
+//! Most products use `cardo-app`, which does all of this for a kernel's
+//! modules and its derived work. Use this crate directly to supervise children
+//! without a kernel, or to implement [`ExecutionDomain`] for derived work.
+//!
+//! The crate does not interpret a product's inputs, results or error codes. It
+//! reads one thing from an error: whether the worker's transport failed, which
+//! decides whether the worker is replaced.
+//!
+//! # Example
+//!
+//! Run a command with its input, an output cap, and a handle that can kill it:
+//!
+//! ```
+//! # #[cfg(unix)]
+//! # {
+//! use cardo_execution::command::{self, CommandSpec, Exit};
+//!
+//! let spec = CommandSpec {
+//!     argv: vec!["/bin/cat".into()],
+//!     stdin: Some(b"hello".to_vec()),
+//!     cwd: "/".into(),
+//!     env: Default::default(),
+//!     stdout_cap: 64 * 1024,
+//!     stderr_tail: 4 * 1024,
+//! };
+//! let mut group = None;
+//! let output = command::run(spec, |abort| group = Some(abort))?;
+//!
+//! assert_eq!(output.exit, Exit::Code(0));
+//! assert_eq!(output.stdout, b"hello");
+//! assert!(group.is_some()); // `kill()` on it ends a run that is still going
+//! # }
+//! # Ok::<(), std::io::Error>(())
+//! ```
 
 pub mod command;
 #[cfg(windows)]

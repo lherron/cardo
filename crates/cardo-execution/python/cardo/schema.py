@@ -4,6 +4,7 @@ import re
 
 
 def json_schema(schema):
+    """The JSON Schema for one discovery schema."""
     kind = schema['kind']
     if kind in ('number', 'integer'):
         out = {'type': kind}

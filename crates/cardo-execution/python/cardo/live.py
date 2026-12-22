@@ -114,7 +114,7 @@ class Client(wire.Client):
 
     call answers result; reply answers the full envelope (fence, receipt,
     generation). last_reply retains it as well. Pass a read’s fence as
-    args["fence"]; a declared args["target"] remains operation input. Reuse a read's fence only on that same app.
+    args["fence"]; a declared args["target"] remains operation input. Reuse a read's fence only on that same kernel.
     An omitted caller comes from the environment, as the cardo CLI's does.
     """
     def __init__(self, socket, *, program=None, timeout=30.0, owner=None, client='cardo-python/3', caller=None, graph=None, transcript=None, protocol=None, table=_DEFAULT_TABLE):
@@ -257,6 +257,7 @@ class Client(wire.Client):
         return self._raw(op, arguments, timeout, target)
 
     def call(self, op, args=None, timeout=None):
+        """Call an operation and answer its `result`."""
         return self.reply(op, args, timeout).get('result')
 
     def _graph(self, graph=None):
@@ -304,9 +305,11 @@ class Client(wire.Client):
         return Batch(self, fence, graph, live=live)
 
     def card(self):
+        """The kernel's card: the compact description an operator loads."""
         return self.call('registry.discover', {'card': True})
 
     def describe(self, name):
+        """Discovery for one operation or, when no operation has the name, one type."""
         self._refresh()
         if name in self.operations or name in self._retired:
             return self.call('registry.discover', {'operation': name})
@@ -321,6 +324,7 @@ class Client(wire.Client):
         return wire.Watch(self, args)
 
     def watch(self, graph, type=None, where=None, fields=None):
+        """open_watch plus wait() on that one watch: yields Change values."""
         return self._follow(self.open_watch(graph, type, where, fields))
 
     def tools(self):
@@ -363,6 +367,7 @@ class Nodes(list):
 
     @property
     def rows(self):
+        """This same sequence, under the name a query result uses."""
         return self
 
 

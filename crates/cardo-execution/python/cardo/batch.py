@@ -10,12 +10,18 @@ class Result:
 
     @property
     def value(self):
+        """The call's result; raises RuntimeError before the batch commits."""
         if not self._ready:
             raise RuntimeError('the batch result exists after the block commits')
         return self._value
 
 
 class Batch:
+    """Calls on one graph, committed together when the `with` block ends.
+
+    An exception inside the block commits nothing.
+    """
+
     def __init__(self, client, fence, graph=None, *, live=False):
         self.live = live
         self.changed = None
@@ -34,6 +40,7 @@ class Batch:
 
     @property
     def operations(self):
+        """The client's current operation declarations, by name."""
         return self.client.operations
 
     @property
@@ -41,6 +48,7 @@ class Batch:
         return self.client._retired
 
     def call(self, name, args=None, **arguments):
+        """Queue one call and return its Result, or its previewed value when live."""
         if self._state != 'open':
             raise RuntimeError('queue calls inside the batch block')
         args = dict(args or {}, **arguments)

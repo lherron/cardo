@@ -1,4 +1,4 @@
-"""Another local kernel as an ingest source (§7.1).
+"""Another local kernel as an ingest source (docs/cardo-lattice-v1.md §7.1).
 
 The source supplies rows to an unfenced read handler returning ingest edits.
 Only the kernel commits those edits and their exclusive checkpoint together.
@@ -12,6 +12,7 @@ from cardo.wire import Refused, Disconnected, CallTimeout
 
 
 def connect(config):
+    """A client of the source kernel the config names."""
     source = config['source']
     return mount(source['app'], root=config['root'], owner=source.get('owner'))
 
@@ -31,6 +32,7 @@ def check(config):
 
 
 def read(config, cursor, limit):
+    """Rows after `cursor`, at most `limit`: (rows, next cursor, whether more wait)."""
     source = config['source']
     try:
         client = connect(config)
@@ -112,6 +114,7 @@ def read(config, cursor, limit):
 
 
 def main():
+    """Serve the feed on stdio or, with --check, check its source config once."""
     if len(sys.argv) > 1 and sys.argv[1] == '--check':
         try:
             check(json.load(sys.stdin))

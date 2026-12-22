@@ -70,7 +70,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
     }
     /// The ring read and the subscription happen in this one owner turn,
     /// so the first live change is the first seq after the newest. It
-    /// consults the kernel lane and the lanes `documents` names (every
+    /// consults the kernel lane and the lanes `graphs` names (every
     /// lane without it); a named id with no lane, or no filter, also
     /// consults `retired_through` (`docs/cardo-wire-v3.md` §11).
     pub(super) fn resume(

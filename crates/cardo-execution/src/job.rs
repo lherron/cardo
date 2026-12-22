@@ -1,4 +1,4 @@
-//! Neutral job records and payload retention (lattice v1 §9.5).
+//! Job records, bindings and payload retention (`docs/cardo-lattice-v1.md` §9.5).
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -7,41 +7,52 @@ use std::sync::{Arc, OnceLock};
 use crate::error::ExecutionError;
 use cardo_core::WholeGraphFence;
 
-/// Product-neutral execution identity: graph/session identity, source
-/// revision, registry/provider generation, product context identity, and
-/// applicability — without embedding product payloads.
+/// What one job answers. Two submissions are the same question, and share one
+/// job, only when their whole bindings are equal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionBinding {
+    /// The graph, its session and its revision.
     pub fence: WholeGraphFence,
+    /// The registry generation the input was built under.
     pub registry_generation: u64,
+    /// The provider the job depends on; empty in a neutral binding.
     pub provider_id: String,
+    /// That provider's epoch; zero in a neutral binding.
     pub provider_generation: u64,
-    /// Product-defined, stable context identity. It is intentionally not a
-    /// page, geometry, image, or any other product payload.
+    /// A product's stable name for the context, for products that use one. It
+    /// is an identity, not a payload.
     pub context_id: String,
+    /// Further product-named values that must be equal for the result to apply.
     pub applicability: BTreeMap<String, String>,
-    /// The opaque product context the job was asked under. Carried, never
-    /// inspected: peer equality (supersession) is over the whole tuple,
-    /// context included, so a different question keeps its own answer even
-    /// when every other field agrees.
+    /// The product's context the job was asked under. It is compared and never
+    /// interpreted. A newer success releases older results only for the same
+    /// graph and the same context, so a question asked under another context
+    /// keeps its own answer.
     pub context: Value,
 }
 
-/// The current product observation the shared layer compares bindings
-/// against. Comparison, invalidation, obsolete state and late-result
-/// suppression live here; products supply observations.
+/// The present state of everything a binding names, as a product observes it.
+/// A binding that differs from it in any field is out of date.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Currentness {
+    /// The graph's present session and revision.
     pub fence: WholeGraphFence,
+    /// The present registry generation.
     pub registry_generation: u64,
+    /// The provider observed; empty when there is none.
     pub provider_id: String,
+    /// That provider's present epoch.
     pub provider_generation: u64,
+    /// The product's name for the context observed.
     pub context_id: String,
+    /// The present values of the binding's product-named conditions.
     pub applicability: BTreeMap<String, String>,
+    /// The context observed.
     pub context: Value,
 }
 
 impl Currentness {
+    /// Whether every field equals the binding's.
     pub fn matches(&self, binding: &ExecutionBinding) -> bool {
         self.fence == binding.fence
             && self.registry_generation == binding.registry_generation
@@ -56,20 +67,29 @@ impl Currentness {
 /// Supplies the current product identity, revision, provider/resource
 /// observations, and applicability inputs for one product context.
 pub trait CurrentnessObserver<C>: Send + Sync + 'static {
+    /// The present state for `context`, or why it cannot be observed.
     fn observe(&self, context: &C) -> Result<Currentness, ExecutionError>;
 }
 
+/// Where a job stands, as the owner has recorded it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobState {
+    /// Waiting for the executor.
     Queued,
+    /// The executor has started it.
     Running,
+    /// It finished, and its result was admitted.
     Succeeded,
+    /// The domain returned an error or panicked, or the executor had stopped.
     Failed,
+    /// It was cancelled before its result was recorded.
     Canceled,
+    /// What it was computed from has changed, or a newer success replaced it.
     Obsolete,
 }
 
 impl JobState {
+    /// The state's name on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
             JobState::Queued => "queued",
@@ -91,35 +111,62 @@ impl JobState {
     }
 }
 
-/// One job. Product inputs stay in the domain, never in this table.
+/// One job, as the owner records it. The job's input is not kept here.
+///
+/// Times are nanoseconds since the service was created.
 pub struct Job {
+    /// `job-1`, `job-2` and so on, unique within one service.
     pub job_id: String,
+    /// What the job answers.
     pub binding: ExecutionBinding,
+    /// Where the job stands.
     pub state: JobState,
+    /// The result; `None` before the job succeeds and after a release.
     pub result: Option<Arc<Value>>,
-    /// Immutable opaque resource witness, released with the payload.
+    /// The resource witness it was submitted with, or null. It is opaque here and
+    /// is released with the result.
     pub resources: Value,
+    /// The size of the result as compact JSON; zero when there is no result.
     pub payload_bytes: usize,
+    /// The errors that failed the job, each as an error object.
     pub diagnostics: Vec<Value>,
+    /// What the domain reported beside its result; null until it finishes.
     pub domain_diagnostics: Value,
+    /// Why the job became obsolete; `None` if it did not.
     pub invalidation: Option<Value>,
+    /// What became of a job that was already terminal when the executor reached or
+    /// finished it: its outcome, without the result. `None` for any other job.
     pub late_result: Option<Value>,
+    /// Whether cancelling this job killed the worker it was using.
     pub worker_reclaimed: bool,
+    /// Whether a cancel or an invalidation has asked the job to stop.
     pub cancel_requested: bool,
+    /// The signal the domain watches, set with `cancel_requested`.
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// When the job was submitted.
     pub queued_at_ns: u128,
+    /// When the executor started it; `None` if it has not.
     pub started_at_ns: Option<u128>,
+    /// When the executor finished with it, or until then when it was cancelled.
     pub finished_at_ns: Option<u128>,
+    /// Its place in the order of submission, from 1.
     pub sequence: u64,
+    /// Whether the executor is done with it. `status` shows this as `finished`.
     pub executor_retired: bool,
+    /// The reason to record when a job that did not succeed is released; `None`
+    /// uses the name of its state. The service leaves it `None`.
     pub release_pending: Option<String>,
+    /// When and why the result was released; `None` while it has not been.
     pub released: Option<Value>,
+    /// Whether an obsolete job keeps its result for `allow_stale` reads.
     pub inspection_retained: bool,
 }
 
+/// The payload fields a release drops, as its record names them.
 pub const RELEASABLE_FIELDS: [&str; 1] = ["result"];
 
 impl ExecutionBinding {
+    /// The binding as job rows show it: fence, registry generation and context.
     pub fn to_wire(&self) -> Value {
         json!({"fence": {"graph": self.fence.graph_id,
             "session": self.fence.session, "revision": self.fence.revision},
@@ -128,9 +175,12 @@ impl ExecutionBinding {
 }
 
 impl Job {
+    /// Whether the result has been released.
     pub fn is_released(&self) -> bool {
         self.released.is_some()
     }
+    /// Drops the result and the resource witness, and records why, when, and which
+    /// job replaced this one. A second release does nothing.
     pub fn release(&mut self, reason: &str, at_ns: u128, superseded_by: Option<&str>) {
         if self.is_released() {
             return;
@@ -144,24 +194,30 @@ impl Job {
         self.released = Some(json!({"reason": reason, "at_ns": at_ns,
             "superseded_by": superseded_by, "fields": RELEASABLE_FIELDS}));
     }
+    /// The record of the release, if there was one.
     pub fn released_wire(&self) -> Option<&Value> {
         self.released.as_ref()
     }
+    /// The errors that failed the job, as a JSON array.
     pub fn public_diagnostics(&self) -> Value {
         json!(self.diagnostics)
     }
+    /// Why the job became obsolete, or null.
     pub fn public_invalidation(&self) -> Value {
         json!(self.invalidation)
     }
+    /// The record of a discarded outcome, or null.
     pub fn public_late_result(&self) -> Value {
         json!(self.late_result)
     }
-    /// Retained for callers that compare observations explicitly. App result
-    /// reads use the stored state alone, never this predicate.
+    /// Whether the job succeeded and `current` still matches its binding. This is
+    /// for callers that make their own observation; [`result`](Self::result)
+    /// goes by the recorded state alone.
     pub fn is_current(&self, current: &Currentness) -> bool {
         self.state == JobState::Succeeded && current.matches(&self.binding)
     }
-    /// The single result authority used by wire and owner-thread handlers.
+    /// The result of a succeeded job or, with `allow_stale`, one kept for
+    /// inspection. Anything else is refused `result_not_current`.
     pub fn result(&self, allow_stale: bool) -> Result<Arc<Value>, ExecutionError> {
         if (self.state == JobState::Succeeded || (allow_stale && self.inspection_retained))
             && let Some(result) = &self.result
@@ -177,6 +233,7 @@ impl Job {
         ))
     }
 
+    /// The `job.status` row: everything about the job except its result.
     pub fn status(&self) -> Value {
         json!({"job_id": self.job_id, "binding": self.binding.to_wire(),
             "graph": self.binding.fence.graph_id, "revision": self.binding.fence.revision,
@@ -185,6 +242,7 @@ impl Job {
             "invalidation": self.invalidation, "late_result": self.late_result,
             "payload_released": self.released, "payload_bytes": self.payload_bytes})
     }
+    /// What the job holds: its result, and its status row.
     pub fn retained_bytes(&self) -> RetainedBytes {
         RetainedBytes {
             result: self.payload_bytes,
@@ -235,38 +293,50 @@ pub(crate) fn encoded_len(value: &Value) -> usize {
     serde_json::to_writer(&mut count, value).map_or(0, |()| count.0)
 }
 
+/// How many bytes a job or a table holds, measured as compact JSON.
 #[derive(Default, Debug, Clone)]
 pub struct RetainedBytes {
+    /// Bytes of results.
     pub result: usize,
+    /// Bytes of status rows.
     pub account: usize,
 }
 impl RetainedBytes {
+    /// Bytes of results.
     pub fn payload(&self) -> usize {
         self.result
     }
+    /// Bytes of status rows.
     pub fn account(&self) -> usize {
         self.account
     }
+    /// Results and status rows together.
     pub fn total(&self) -> usize {
         self.payload() + self.account()
     }
 }
 
+/// The job table, in order of submission.
 #[derive(Default)]
 pub struct Jobs {
     order: Vec<String>,
     map: BTreeMap<String, Job>,
 }
 impl Jobs {
+    /// The job with this id.
     pub fn get(&self, id: &str) -> Option<&Job> {
         self.map.get(id)
     }
+    /// The job with this id, to change. A change made here is not reported as a job
+    /// change.
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Job> {
         self.map.get_mut(id)
     }
+    /// Every job, oldest first.
     pub fn iter(&self) -> impl Iterator<Item = &Job> {
         self.order.iter().filter_map(|id| self.map.get(id))
     }
+    /// Every job id, oldest first.
     pub fn job_ids(&self) -> Vec<String> {
         self.order.clone()
     }
@@ -274,12 +344,15 @@ impl Jobs {
         self.order.push(job.job_id.clone());
         self.map.insert(job.job_id.clone(), job);
     }
+    /// How many jobs the table holds, finished ones included.
     pub fn len(&self) -> usize {
         self.map.len()
     }
+    /// Whether no job was ever submitted.
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
+    /// What all the jobs hold together.
     pub fn retained_bytes(&self) -> RetainedBytes {
         let mut total = RetainedBytes::default();
         for job in self.iter() {

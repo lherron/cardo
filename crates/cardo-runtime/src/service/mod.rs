@@ -1,6 +1,6 @@
-//! Single-owner service orchestration: admission, clients, subscriptions,
-//! ordered publication, and shutdown. Public contracts live in `contracts`;
-//! private client and owner state stay together here.
+//! The owner: one thread that admits requests, runs them through an adapter
+//! and publishes their changes in order, and the clients and subscriptions
+//! that talk to it. [`RuntimeOwner::start`] starts one.
 
 mod client;
 mod commands;
@@ -30,6 +30,8 @@ pub struct OwnerWaker {
     sender: Sender<()>,
 }
 impl OwnerWaker {
+    /// Asks the owner to poll its adapter soon. Never blocks, and wakes sent
+    /// before the poll coalesce.
     pub fn wake(&self) {
         let _ = self.sender.try_send(());
     }

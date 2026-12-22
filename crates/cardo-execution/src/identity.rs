@@ -1,15 +1,9 @@
-//! Product-neutral private-to-public identity projection.
+//! Private-to-public identity projection over JSON.
 //!
-//! Transferred from a product symbol identity map with its vocabulary
-//! factored out. The mechanism — exact and substring substitution over JSON,
-//! tracking which private identities were consumed — is product-neutral. The
-//! vocabulary — which keys name identities, what kind label is stamped, where
-//! the consumed identities are reported — is product-supplied: each product
-//! registers its entries as opaque values and its key names as a vocabulary.
-//!
-//! Entries stay opaque: the map stores the transport identity plus one
-//! product value (the member reference, whatever shape the product uses) and
-//! never inspects it.
+//! A product can run its derived work under private ids and publish the result
+//! under public ones. An [`IdentityMap`] holds the pairs for one job and rewrites
+//! JSON values, exactly or inside longer strings. A [`ProjectionVocabulary`] says
+//! which keys name an identity and where the public facts are reported.
 
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,37 +17,44 @@ pub struct PublicIdentity {
     pub evaluation_id: String,
     /// The public transport identity. Published in place of the private one.
     pub transport_id: String,
-    /// The product's own reference for this identity. Opaque here.
+    /// The product's own reference for this identity, reported as given.
     pub member: Value,
 }
 
 /// Which JSON keys name identities in one product's records.
+///
+/// The last four fields are not used by the projection. They describe the same
+/// records to a product's own code.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectionVocabulary {
-    /// Keys whose string value is an identity when it matches an entry
-    /// (e.g. the record, surface, edge and source id keys).
+    /// Keys whose string value is an identity when it matches an entry.
     pub direct_keys: &'static [&'static str],
-    /// Key naming the reader of an input, and the `*_ref` key the public
-    /// member reference is reported under.
+    /// Key naming the reader of an input.
     pub reader_key: &'static str,
+    /// Key the reader's member reference is reported under.
     pub reader_ref_key: &'static str,
-    /// Key naming the producer whose output was consumed, and its ref key.
+    /// Key naming the producer whose output was consumed.
     pub producer_key: &'static str,
+    /// Key the producer's member reference is reported under.
     pub producer_ref_key: &'static str,
-    /// Key and label stamped beside every projected identity.
+    /// Key the public id is stamped under, beside a projected identity.
     pub transport_key: &'static str,
+    /// Key the member reference is stamped under.
     pub member_key: &'static str,
+    /// Key the kind label is stamped under.
     pub identity_kind_key: &'static str,
+    /// The kind label itself.
     pub identity_kind_label: &'static str,
     /// Key under which the consumed identities are collected on a projected
     /// public value.
     pub identities_key: &'static str,
-    /// Record-vocabulary keys the dependency derivation reads: the object id
-    /// key, the input kinds that name a reference target or a consumed
-    /// producer output, and the keys holding those names.
+    /// Key holding a record's own id.
     pub object_key: &'static str,
+    /// The input kind that names a reference target.
     pub reference_kind: &'static str,
+    /// Key holding a reference input's target.
     pub reference_target_key: &'static str,
+    /// The input kind that names a producer's consumed output.
     pub result_kind: &'static str,
 }
 
@@ -65,6 +66,7 @@ pub struct IdentityMap {
 }
 
 impl IdentityMap {
+    /// A map of private id to public identity, projected by `vocabulary`.
     pub fn new(
         entries: BTreeMap<String, PublicIdentity>,
         vocabulary: ProjectionVocabulary,
@@ -75,8 +77,7 @@ impl IdentityMap {
         }
     }
 
-    /// A map with no vocabulary projects nothing and holds no entries. Used
-    /// for jobs whose product supplied no identities.
+    /// A map with no entries and no vocabulary. It projects nothing.
     pub fn empty() -> Self {
         IdentityMap {
             entries: BTreeMap::new(),
@@ -84,10 +85,12 @@ impl IdentityMap {
         }
     }
 
+    /// Whether the map holds no identities.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    /// The vocabulary, or `None` for an [`empty`](Self::empty) map.
     pub fn vocabulary(&self) -> Option<&ProjectionVocabulary> {
         self.vocabulary.as_ref()
     }
@@ -97,9 +100,8 @@ impl IdentityMap {
         &self.entries
     }
 
-    /// Serialized size of the map's own keys and projected identities,
-    /// counted the same way as every other retained field so one number
-    /// covers the whole job.
+    /// Bytes the map holds: its keys, its public ids, and its member references as
+    /// compact JSON.
     pub fn retained_bytes(&self) -> usize {
         self.entries
             .iter()
@@ -107,6 +109,9 @@ impl IdentityMap {
             .sum()
     }
 
+    /// Projects each record, replacing strings that equal a private id and leaving
+    /// every `payload` as it is. A record whose `object_id` is private is also stamped
+    /// with its public facts.
     pub fn project_snapshot(&self, values: &[Value]) -> Vec<Value> {
         let Some(vocabulary) = &self.vocabulary else {
             return values.to_vec();
@@ -131,6 +136,8 @@ impl IdentityMap {
             .collect()
     }
 
+    /// A copy of `value` to publish. Every private id is replaced, inside longer
+    /// strings too, and those replaced are listed under the `identities_key`.
     pub fn project_public(&self, value: &Value) -> Value {
         self.project_public_owned(value.clone())
     }
@@ -162,6 +169,8 @@ impl IdentityMap {
         value
     }
 
+    /// A copy of `value` in which only strings that equal a private id are replaced
+    /// and every `payload` is left as it is. Nothing is listed.
     pub fn project_structural(&self, value: &Value) -> Value {
         let mut value = value.clone();
         if let Some(vocabulary) = &self.vocabulary {
@@ -370,8 +379,8 @@ mod tests {
     }
 
     /// Substrings in keys and values, a renamed key colliding with an
-    /// existing one, an unscrubbed structural payload and nested readers:
-    /// the bytes pinned here are what the copying projection produced.
+    /// existing one, an unscrubbed structural payload and nested readers: the
+    /// borrowing and the owning projection both give exactly these bytes.
     #[test]
     fn owned_projection_is_the_borrowed_projection() {
         let map = test_vocabulary::map();

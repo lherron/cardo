@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Product-neutral derived-work scheduling, currentness, and retention"
+description = "Supervised child processes and Python workers, and derived work with currentness"
 
 [lib]
 name = "cardo_execution"

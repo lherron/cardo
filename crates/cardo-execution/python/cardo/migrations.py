@@ -1,4 +1,4 @@
-"""Pure, payload-to-payload migrations (lattice §3.9)."""
+"""Pure, payload-to-payload migrations (docs/cardo-lattice-v1.md §3.9)."""
 import copy
 import importlib.util
 import inspect
@@ -39,6 +39,7 @@ def load(base, sources=None):
 
 
 def call(functions, args):
+    """Run the migration for one type and source version on a copy of the payload."""
     function = functions[(args["type"], args["from_version"])]
     payload = function(copy.deepcopy(args["payload"]))
     if not isinstance(payload, dict):

@@ -3,6 +3,8 @@ import json
 from cardo import local
 
 class Ledger:
+    """One of a module's managed ledgers, by name."""
+
     def __init__(self, config, name):
         self._config, self.name = config, name
 
