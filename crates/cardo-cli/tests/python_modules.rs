@@ -122,3 +122,50 @@ def validate(graph, changes):
         "{answer}"
     );
 }
+
+/// The wire reads `args.graph` as the graph a request addresses, so an
+/// operation with an input of that name could never be called (lattice §5.8).
+#[test]
+fn an_input_named_graph_is_refused() {
+    let scratch = Scratch::new("graph");
+    let handler = r#"from cardo import operation
+
+@operation("notes.publish", graph=None)
+def publish(graph: str) -> dict:
+    """Publish a graph.
+
+    :param graph: The graph's name.
+    """
+    return {}
+"#;
+    let definition = json!({"operations": {"publish": {"description": "Publish a graph.",
+        "fences": "none", "output": {"kind": "json"},
+        "input": {"kind": "object", "fields": {
+            "graph": {"kind": "string", "description": "The graph's name."}}}}}});
+    let binding = json!({"notes.publish": {"command": {
+        "argv": ["/bin/echo"], "stdin": "args", "timeout_s": 5}}});
+    scratch.write("handler/module.json", json!({"name": "notes"}));
+    scratch.write("handler/operations/publish.py", handler);
+    scratch.write("program/module.json", json!({"name": "notes"}));
+    scratch.write(
+        "program/programs/publisher.py",
+        format!("{handler}\ndef main(program):\n    pass\n"),
+    );
+    scratch.write(
+        "command/module.json",
+        json!({"name": "notes", "implements": binding}),
+    );
+    scratch.write("command/interfaces/notes.json", definition);
+    for module in ["handler", "program", "command"] {
+        let answer = scratch.cardo(&["check", module]);
+        let violation = &answer["error"]["details"]["violations"][0];
+        assert_eq!(violation["rule"], "graph_parameter", "{module}: {answer}");
+    }
+    for module in ["handler", "command"] {
+        let answer = scratch.cardo(&["serve", module]);
+        assert_eq!(
+            answer["error"]["code"], "graph_parameter",
+            "{module}: {answer}"
+        );
+    }
+}

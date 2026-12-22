@@ -591,6 +591,12 @@ def _declare(entry, directory, base, app=None, definitions=None, reserved=()):
             bad.append(_violation(at, "variadic_parameter", f"{name} takes *{parameter.name}",
                                   "name every argument as its own annotated parameter"))
             continue
+        if parameter.name == "graph":
+            bad.append(_violation(at, "graph_parameter",
+                                  f"{name} takes an input named graph, which the wire reads as the graph "
+                                  "a request addresses, so no call could pass it",
+                                  "rename the parameter, or remove graph=None if the operation works on a graph"))
+            continue
         if parameter.name not in hints:
             bad.append(_violation(at, "unannotated_parameter",
                                   f"parameter {parameter.name!r} of {name} has no annotation",

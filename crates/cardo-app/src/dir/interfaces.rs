@@ -286,6 +286,19 @@ pub(crate) fn read(
                 );
                 continue;
             }
+            if definition["input"]["fields"].get("graph").is_some() {
+                push(
+                    &format!("{at}.input.fields.graph"),
+                    "graph_parameter",
+                    format!(
+                        "{full} takes an input named graph, which the wire reads as the graph a request addresses, so no call could pass it"
+                    ),
+                    "rename the field; an operation on a graph leaves it out and sets fences: graph",
+                );
+                refused.insert(full.clone());
+                files.entry(stem.clone()).or_default().push(full);
+                continue;
+            }
             match declaration(&full, definition) {
                 Ok(op) => {
                     out.definitions.insert(full.clone(), op);
