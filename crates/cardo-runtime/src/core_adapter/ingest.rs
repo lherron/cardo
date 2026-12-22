@@ -269,7 +269,11 @@ where
                 self.start_run(&key, &mut changes);
             }
         }
-        while let Ok(run) = self.ingest_runs.1.try_recv() {
+        // Drain only runs already completed before this turn; finish_run spawns
+        // follow-up runs, and looping while try_recv() can starve client
+        // requests on the owner's input channel under load.
+        let ready: Vec<_> = self.ingest_runs.1.try_iter().collect();
+        for run in ready {
             let graph_id = run.key.0.clone();
             if self.lanes.holder(&graph_id).is_some() {
                 // Wait for the lane in order behind the commands before it.
@@ -280,6 +284,9 @@ where
             } else {
                 self.finish_run(run, &mut changes);
             }
+        }
+        if !self.ingest_runs.1.is_empty() {
+            self.ingest.waker().notify_owner();
         }
         while !self.ingest_holding.is_empty() {
             for (graph_id, run) in std::mem::take(&mut self.ingest_holding) {
