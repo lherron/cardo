@@ -1180,6 +1180,7 @@ An event that changes a graph carries only the nodes that changed, so a client c
 | Receipts that separate accepted, committed, persisted and replied | Not built. A receipt is the receipt of a commit. The journal is deferred (core semantics §12). |
 | Currentness fields on results | Not built. Core semantics §9 gives currentness to `cardo-execution`. |
 | The node-scoped reads `key`, `children` and `all` | Not built until a writer that contends needs them (ingest §10). |
+| Protocol 3 names throughout a settlement and in messages | Waits for protocol 4, because renaming them would break clients. The fence in `result.settled` (§11) has `document_id`, no `kind`, and `whole_document` in a handler's value. Some violation messages say "document" for a graph and `whole_document` for a `whole_graph` fence. |
 
 **Derived work** (lattice §9.5) is built, for kernels whose Rust host supplies it (`App::derived`). A job computes a result from one state of a graph.
 
