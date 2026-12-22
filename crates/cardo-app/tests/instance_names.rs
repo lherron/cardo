@@ -32,8 +32,8 @@ fn a_file_stem_becomes_a_valid_instance_name() {
 }
 
 #[test]
-fn a_stem_with_no_letter_or_digit_refuses_with_the_instance_remedy() {
-    for path in ["!!!.json", "板.json", "---.json", "/", ""] {
+fn a_stem_that_gives_no_usable_name_refuses_with_the_instance_remedy() {
+    for path in ["Default.json", "!!!.json", "板.json", "---.json", "/", ""] {
         let refusal = derive(path).expect_err(path);
         assert!(refusal.contains("--instance NAME"), "{path}: {refusal}");
     }

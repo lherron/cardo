@@ -93,9 +93,9 @@ fn check_instance(name: &str) -> Result<(), String> {
 /// characters outside `[a-z0-9-_.]` one `-`, leading characters that are
 /// not a letter or digit dropped and trailing `-` trimmed, so
 /// `My Board.json` is `my-board`. A product that runs one instance per file
-/// can name the instance with it; `--instance` accepts what it returns,
-/// except `default`. A stem that leaves nothing is an error that says to
-/// pass `--instance`.
+/// can name the instance with it: `--instance` accepts what it returns. A stem
+/// that leaves nothing, or `default`, which names the unnamed instance, is an
+/// error that says to pass `--instance`.
 pub fn instance_from_path(path: &Path) -> Result<String, String> {
     let stem = path
         .file_stem()
@@ -118,6 +118,12 @@ pub fn instance_from_path(path: &Path) -> Result<String, String> {
     if name.is_empty() {
         return Err(format!(
             "{:?} gives no instance name: its file stem has no letter or digit; pass --instance NAME",
+            path.display().to_string()
+        ));
+    }
+    if name == "default" {
+        return Err(format!(
+            "{:?} gives the instance name \"default\", which the unnamed instance has; pass --instance NAME",
             path.display().to_string()
         ));
     }
