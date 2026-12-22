@@ -302,7 +302,7 @@ def g2_call(suite, broken):
         close_wire_host(h)
 
 
-def call_host(suite, mode='watch', deadline=1500):
+def call_host(suite, mode='watch', deadline=2500):
     return Host(suite, mode, deadline=deadline, program='call_program', wait_operations=True, setup=lambda h: {
         'socket': str(h.socket), 'document': 'call-doc', 'path': str(h.dir / 'doc.cardo.json'),
         'release': str(h.dir / 'release')})

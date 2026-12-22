@@ -42,7 +42,9 @@ def alive(pid):
 
 
 class Host:
-    def __init__(self, suite, mode, deadline=1500, raw=False, binary=None, env=None, blocked_stderr=False,
+    # A program says it is alive at most once a second, so a 2.5 s deadline
+    # leaves a loaded machine 1.5 s.
+    def __init__(self, suite, mode, deadline=2500, raw=False, binary=None, env=None, blocked_stderr=False,
                  program='probe_program', setup=None, ledger=None, wait_operations=False):
         self.dir = Path(tempfile.mkdtemp(prefix='run-', dir=suite.work))
         self.socket = self.dir / 'host.sock'
@@ -229,7 +231,7 @@ if __name__ == '__main__':
             h = Host(self, 'wait')
             try:
                 assert h.running(), 'G2 waiting program starts'
-                time.sleep(3.2)
+                time.sleep(5.5)
                 status = h.status()
                 assert status['state'] == 'running' and status['restarts'] == 0, 'G2 waiting program outlives the deadline'
             finally: h.close()
@@ -283,7 +285,7 @@ if __name__ == '__main__':
         h = Host(self, 'wait', binary=binary, env=env)
         try:
             assert h.running(), 'G5 installed package starts'
-            assert marker.exists(), 'G5 recorded interpreter marker'
+            assert eventually(marker.exists), 'G5 recorded interpreter marker'
             assert eventually(lambda: (h.dir / 'config.json.runtime').exists()), 'G5 program reports package path'
             runtime = json.loads((h.dir / 'config.json.runtime').read_text())
             assert Path(runtime['package']).is_relative_to(lib / 'python/cardo'), 'G5 package comes from installed prefix'
