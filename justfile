@@ -1,5 +1,3 @@
-# wrkp: run.settled
-
 # Builds run on this machine for its own target. `rbuild`, when it is on PATH,
 # is an optional accelerator that runs a build on a remote build host and pulls
 # the binaries back; it cross-builds the binaries that run here (`--mac`) into
