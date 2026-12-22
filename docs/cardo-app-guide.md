@@ -24,8 +24,8 @@ edition = "2024"
 rust-version = "1.95"
 
 [dependencies]
-cardo-app = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.42" }
-cardo-core = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.42" }
+cardo-app = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.43" }
+cardo-core = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.43" }
 serde_json = "1"
 ```
 
@@ -119,7 +119,7 @@ fn main() -> Exit {
 Install the `cardo` command from the same tag, choose a directory for the kernel's files, and start the kernel. It stays in the foreground and prints one line once it accepts calls.
 
 ```sh
-cargo install --git https://github.com/lherron/cardo --tag lattice-v1.42 --locked cardo-cli
+cargo install --git https://github.com/lherron/cardo --tag lattice-v1.43 --locked cardo-cli
 export CARDO_ROOT=/tmp/notes-root
 cargo run
 ```
@@ -155,13 +155,13 @@ Depend on cardo through git, at one revision:
 
 ```toml
 [workspace.dependencies]
-cardo-app     = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.42" }
-cardo-core    = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.42" }
-cardo-runtime = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.42" }
+cardo-app     = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.43" }
+cardo-core    = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.43" }
+cardo-runtime = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.43" }
 ```
 
 - **Every cardo crate names the same revision.** The crates share types. Two revisions give two copies of `cardo-core`, and their types don't unify.
-- **Pin a lattice tag, by `tag =` or by its commit.** Both lock the same commit, and `Cargo.lock` records the full sha. For `rev = "<sha>"`, get the commit with `git rev-parse 'lattice-v1.42^{commit}'`. A bare `git rev-parse lattice-v1.42` answers the annotated tag's object. Cargo accepts it, but the `rev` string then never equals a checkout's HEAD.
+- **Pin a lattice tag, by `tag =` or by its commit.** Both lock the same commit, and `Cargo.lock` records the full sha. For `rev = "<sha>"`, get the commit with `git rev-parse 'lattice-v1.43^{commit}'`. A bare `git rev-parse lattice-v1.43` answers the annotated tag's object. Cargo accepts it, but the `rev` string then never equals a checkout's HEAD.
 - **Any other revision must be reachable from a branch pushed to the repository.**
 - **Declare the dependencies in the workspace** and inherit them in the crates (`cardo-app.workspace = true`).
 - **Bump deliberately.** Change every pin in one commit, rebuild, and run your own acceptance, which includes cardo's wire suite against your kernel.
@@ -197,7 +197,10 @@ Within protocol 3, names, codes and schemas are only added. The Rust API, the su
 | lattice-v1.42 (b49d57f) | `graph.open` refuses `file_exists` when a file is already at `durability.path` and `source` isn't that same file, with `initial` too. It holds for `per_commit` and `explicit_save`. Before, the graph opened without the file's content, and its first commit or plain save replaced the file. | Send `source` with the same path to load the file, or choose another path. `App` graphs and module graphs already do this. |
 | lattice-v1.42 (bbaa3d0) | `graph.save` of a graph that isn't open refuses `graph_unknown`, with or without a fence. Without one it used to answer `save_mode`. | Match `graph_unknown` for a graph that isn't open. `save_mode` still means that the open graph isn't `explicit_save`. |
 | lattice-v1.42 (d3f863b) | `registry.enable` and `registry.reload` refuse `activation_refused` when a provider declares an operation under a built-in's name, such as `graph.inspect`. Before, the built-in still answered, and discovery listed the name twice. | Give the operation a name of the provider's own. Sharing only the first word, as `node.health` does, is fine. |
-| after lattice-v1.42 | A whole-graph fence sent to a Python write handler holds until the commit. If any other commit lands while the handler runs, the call refuses `stale_revision`. It used to commit unless that commit touched something the handler had read. The receipt says `fence: "whole_graph"`. | Read again and decide again, as for any stale fence. To allow unrelated commits, send a node-scoped fence with the nodes your decision rests on. |
+| lattice-v1.43 (80e1195) | A whole-graph fence sent to a Python write handler holds until the commit. If any other commit lands while the handler runs, the call refuses `stale_revision`. It used to commit unless that commit touched something the handler had read. The receipt says `fence: "whole_graph"`. | Read again and decide again, as for any stale fence. To allow unrelated commits, send a node-scoped fence with the nodes your decision rests on. |
+| lattice-v1.43 (3be049a) | `cardo-agent`: a payload over 64 KiB is read back whole when an action is consumed, resumed or delivered again. The journal's marker used to be handed on in its place. An input that the journal couldn't keep, such as one over 1 MiB, now refuses `payload_unavailable` when a delegated action is admitted or a deferred one is resumed. An action that `HostExecutor` runs at once isn't affected. | Match `payload_unavailable`. Keep `max_input_bytes` at 1 MiB or less for a capability that is delegated or may be deferred. |
+| lattice-v1.43 (c2b2a81, df7aa32) | `cardo-agent`: a projector that fails after the effect no longer fails the call or leaves the action open. The projection is `{"status": "delivery_failed", "code", "message"}`. A provider's error on the host route is `{"status": "failed", "code", "message"}` with the provider's own code, where the output schema's complaint could replace it. | Read `status` and `code` in the projection. |
+| lattice-v1.43 (96f7b87) | `instance_from_path` refuses `default.json`. It used to answer `default`, which `--instance` refuses. | Handle the error, or pass `--instance NAME`. |
 
 - **Descriptions are not stable.** Operation, type, error and guide descriptions may be reworded at any tag. If you generate code from live discovery, leave descriptions out of the comparison, or regenerate on each pin move.
 - **Run cardo's suites at your pin.** Import them from Cargo's own checkout of the pinned commit, `~/.cargo/git/checkouts/cardo-*/<short rev>/conformance/`, which a build of your product creates (§3.11). A cardo checkout on `main` moves past every tag. `~/.cargo/lib/cardo/conformance/` is the installed CLI's copy, at the CLI's version.
