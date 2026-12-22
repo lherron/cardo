@@ -55,17 +55,20 @@ def scenario(root):
     refused = cardo(root, "bookings", "patch", "all-hands", "--set", "start=14:30", "--fence", fence(root))
     expect(refused["error"]["code"], "room_taken")
 
-    say("two clients write from the same read: one commits, the other is stale")
+    say("two clients race for one room: exactly one commits")
     seen = fence(root)
     wanted = [{"title": title, "room": "oak", "date": "2027-03-05", "start": "09:00", "end": "10:00", "people": 10}
               for title in ("Supplier workshop", "New-starter training")]
     racing = [start(root, "bookings", "op", "bookings.book", json.dumps(args), "--fence", seen) for args in wanted]
     answers = [answer(process) for process in racing]
-    loser = next(i for i, a in enumerate(answers) if "error" in a)
     expect(sum("receipt" in a for a in answers), 1)
-    expect(answers[loser]["error"]["code"], "stale_revision")
+    loser = next(i for i, a in enumerate(answers) if "error" in a)
+    # The kernel checks the fence when a call starts and the rules when it commits.
+    # A loser that started before the winner committed is stopped by the rule.
+    expect(answers[loser]["error"]["code"] in ("stale_revision", "room_taken"), True)
 
-    say("the loser reads again, learns the room is gone, and takes the next hour")
+    say("the old fence is refused, a new one shows the room is gone, and the next hour is free")
+    expect(op(root, "bookings.book", wanted[loser], seen)["error"]["code"], "stale_revision")
     expect(op(root, "bookings.book", wanted[loser], fence(root))["error"]["code"], "room_taken")
     later = {**wanted[loser], "start": "10:00", "end": "11:00"}
     expect("receipt" in op(root, "bookings.book", later, fence(root)), True)
