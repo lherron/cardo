@@ -6,7 +6,7 @@ Every document cardo keeps, with its kind, the code it describes and what grades
 
 Each fact has one owner. A doc that needs another doc's fact points at it by section and does not restate it. Section numbers are cited from code and from other repos, so a surviving section is never renumbered. Code is cited by file and symbol, never by line number. Plans, findings and review history live in a task's artifact directory, not here.
 
-`../README.md` says what cardo is and how to run its proof and conformance suites; `../CONTRIBUTING.md` says how to build, test and contribute.
+`../README.md` says what cardo is and how to start; `../CONTRIBUTING.md` says how to build, test and contribute.
 
 ## Specs
 
@@ -38,11 +38,6 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 |---|---|---|---|
 | [Diagram maintenance](../diagrams/README.md) | guide | | |
 | [cardo-architecture](../diagrams/cardo-architecture.arris.json) | diagram | | |
-| [cardo-components](../diagrams/cardo-components.arris.json) | diagram | | |
-| [cardo-core-fence](../diagrams/cardo-core-fence.arris.json) | diagram | | |
-| [cardo-arris-extend](../diagrams/cardo-arris-extend.arris.json) | diagram | | |
-| [ecosystem-contract](../diagrams/ecosystem-contract.arris.json) | diagram | | |
-| [Architecture diagram board](../diagrams/cardo.arris-board.json) | diagram | | |
 
 ## Approval records
 

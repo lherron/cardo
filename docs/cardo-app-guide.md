@@ -1,6 +1,6 @@
 # Writing a cardo kernel
 
-cardo is a kernel and kernel modules, the base Praesidium programs grow on (`docs/decisions.md`, first entry). A product's kernel **extends** cardo: cardo runs the kernel's lifecycle, and the kernel fills named **openings** with its own declarations and code (design `docs/cardo-lattice-v1.md` §9). The kernel still compiles into the product's own binary and runs in its own process, so the product's window, daemon or engine shares memory with it. Its `main` is one expression:
+cardo is a general-purpose kernel and kernel modules (`docs/decisions.md`, first entries). A product's kernel **extends** cardo: cardo runs the kernel's lifecycle, and the kernel fills named **openings** with its own declarations and code (design `docs/cardo-lattice-v1.md` §9). The kernel still compiles into the product's own binary and runs in its own process, so the product's window, daemon or engine shares memory with it. Its `main` is one expression:
 
 ```rust
 fn main() -> cardo_app::Exit {
