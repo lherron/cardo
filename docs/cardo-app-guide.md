@@ -1071,14 +1071,14 @@ A kernel watches its modules and reloads a changed one. Filesystem notifications
 
 | Level | Files | What happens |
 |---|---|---|
-| Hot | the manifest, `types/*.json`, `operations/*.py`, `checks/*.py`, `migrations/*.py`, `rules.py`, `guides/*.md`, `ledgers/*.json`, `interfaces/*.json`, every file in `data/` but dotfiles and `__pycache__` (symlinks aren't followed) | The module is checked again and its handlers load in a new process beside the old one. Then one `registry.reload` publishes both. The generation rises by one, and the kernel's pid and incarnation don't change. |
+| Hot | the manifest, `types/*.json`, `operations/*.py`, `checks/*.py`, `migrations/*.py`, `rules.py`, `requirements.txt`, `guides/*.md`, `ledgers/*.json`, `interfaces/*.json`, every file in `data/` but dotfiles and `__pycache__` (symlinks aren't followed) | The module is checked again and its handlers load in a new process beside the old one. Then one `registry.reload` publishes both. The generation rises by one, and the kernel's pid and incarnation don't change. |
 | Warm | `programs/*.py`, and the manifest's `entry` program | That program stops and starts again. A new file starts one, and a removed file stops one. The handler process and other programs aren't touched. Any `.py` change in the module restarts `entry`. A change to `metadata`, an interface or `implements` restarts every program. |
 | Cold | — | A start. |
 
 - **Graphs follow the manifest.** An added graph opens. A removed one closes, and what it saved stays. A changed entry closes and opens again.
 - **A reload refused before the registry takes it changes nothing.** The running generation and its process keep serving. After `ledger_unavailable`, correct the store and save any file of the module again to retry. A changed manifest `name` refuses `name_changed`.
 - **Calls in flight finish.** The old process finishes the call it is running, within its deadline, then exits. An unfenced or read call returns its result across the reload. A write that proposes edits refuses `registry_generation_moved`, so read again and retry. So does a call still waiting for the old process.
-- **`requirements.txt` isn't in the hot set.** A change to it alone is not noticed. The next hot change to the module checks it (see below). Modules in ordered roots do check it alone.
+- **A changed `requirements.txt` refuses the reload** with `dependencies_not_installed`, until its packages are in place (see below).
 - **Save whole files.** An in-place write that pauses can expose a half-written file. Write to a temporary name and rename it over the original.
 
 Each reload is one event on the owner's stream, and is logged:

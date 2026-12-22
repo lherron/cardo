@@ -245,7 +245,7 @@ Python rules cost one process round trip per commit. A kernel that needs faster 
 
 ### 3.5 Hot modification
 
-The kernel watches each loaded module: the manifest, `types/`, `interfaces/`, `operations/`, `checks/`, `migrations/`, `ledgers/`, `rules.py`, `guides/` and, recursively, `data/`. On a change it loads the module's new declarations in a fresh handler process and issues one `registry.reload`. This is the hot level of the reload contract (§3.6).
+The kernel watches each loaded module: the manifest, `types/`, `interfaces/`, `operations/`, `checks/`, `migrations/`, `ledgers/`, `rules.py`, `requirements.txt`, `guides/` and, recursively, `data/`. On a change it loads the module's new declarations in a fresh handler process and issues one `registry.reload`. This is the hot level of the reload contract (§3.6).
 
 - The watcher notices a change by each file's path, size and modification time (§9.6), and then compares the bytes of the hot files with what was last loaded. A reload that changes nothing is a no-op.
 - A load that succeeds raises the generation. Stages in flight at the old generation refuse `registry_generation_moved`.
@@ -253,7 +253,7 @@ The kernel watches each loaded module: the manifest, `types/`, `interfaces/`, `o
 - A graph, feed or ledger added to the module is opened, started or declared by that reload. A graph whose manifest entry changed is closed and opened again. One that is removed is closed, stopped or no longer declared, and what it saved is kept. Every hot reload restarts the module's feeds.
 - A type whose schema changed is checked against the nodes that exist (§3.9). A change that no stored node fails is hot. A change that some nodes fail needs a raised `schema_version` and a migration, or the reload is refused.
 - A change to a file in `programs/` is the warm level and restarts that program. A change to the manifest's metadata, to `implements` or to an interface definition restarts all of the module's programs, because each is started with them.
-- `requirements.txt` does not trigger a reload by itself. When a hot file changes, it is compared too, and a difference refuses that reload (§3.7).
+- A changed `requirements.txt` refuses the reload until its packages are in place (§3.7).
 - `cardo <mount> reload` forces the same path.
 
 ### 3.5.1 Interfaces and command bindings (protocol 3.8)
@@ -380,7 +380,7 @@ This section is about portable modules. A kernel's own modules run in the enviro
   - On success it stores a copy of `requirements.txt` at `venv/requirements.txt`, and the module's source path beside the environment at `state/<name>/directory`. On failure it removes what it built and exits 1 with pip's last lines. The module then has no environment, and does not load until an install succeeds.
   - Installs take `state/<name>/deps.lock` exclusively, so two installs for one module run one after the other. A load holds the same lock, shared, from its check of the environment until the registry record lists the module, so an install can't rebuild an environment that a load has just checked. `cardo check` takes it shared too.
 - **Load.** A module with a `requirements.txt` loads only when the copy stored in its environment matches the file. Its handler process, programs and long calls then start from that environment's interpreter, with cardo's package directory first on the path. If the two differ, or there is no environment, the load is refused `dependencies_not_installed` with the fix `cardo deps install DIR`. For a module that the kernel serves or names with `.module()`, that refuses the kernel's start (§3.6). For a remembered module (§3.8), or a run-time `load`, the kernel serves without it. A module with no `requirements.txt` runs on the pinned interpreter.
-- **New packages need no restart of the kernel.** After `requirements.txt` changes, the next hot reload of the module is refused `dependencies_not_installed`, and its running generation keeps serving. To pick up new packages, run `cardo <mount> unload NAME`, `cardo deps install DIR` and `cardo <mount> load DIR`. The kernel's pid does not change and its other modules are untouched. For a module served alone the steps are stop, install, start.
+- **New packages need no restart of the kernel.** After `requirements.txt` changes, the hot reload of the module is refused `dependencies_not_installed`, and its running generation keeps serving. To pick up new packages, run `cardo <mount> unload NAME`, `cardo deps install DIR` and `cardo <mount> load DIR`. The kernel's pid does not change and its other modules are untouched. For a module served alone the steps are stop, install, start.
 - **Offline check.** `cardo check DIR` runs the loader's static checks and declaration validation. It then imports the module's handlers and other Python files in a scratch process on the selected interpreter, and checks what the files in `programs/` declare as a start would. It starts no kernel and no supervisor. Put a program's main loop behind a main guard, because the check imports the file. A module with a `requirements.txt` needs its environment installed for the check, with `--app` too.
 - **Not cardo's.** Pinning and lock files are the module's. cardo resolves nothing, mirrors nothing and shares no environment between modules. Reaching a package index is the machine's concern.
 

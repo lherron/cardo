@@ -49,11 +49,17 @@ const RETRY: &str = "check the managed store, then save any file of the module a
 /// A directory's files by their path under it, and their bytes.
 pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
-/// The hot set's files (§3.5). `requirements.txt` is not among them: it is
-/// compared at each reload by the environment check (§3.7).
+/// The hot set's files (§3.5). `requirements.txt` is one: a reload with a
+/// changed one is refused by the environment check (§3.7).
 pub(crate) fn hot_files(dir: &Path) -> Files {
     let mut files = Files::new();
-    for name in ["module.json", "app.json", "manifest.json", "rules.py"] {
+    for name in [
+        "module.json",
+        "app.json",
+        "manifest.json",
+        "requirements.txt",
+        "rules.py",
+    ] {
         if let Ok(bytes) = std::fs::read(dir.join(name)) {
             files.insert(name.into(), bytes);
         }

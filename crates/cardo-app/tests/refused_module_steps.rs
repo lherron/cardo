@@ -1,5 +1,5 @@
 //! A load or reload that is refused leaves the kernel as it was, whichever
-//! step refused.
+//! step refused, and a changed `requirements.txt` is a change.
 
 use cardo_app::{App, args::Args, test::Running};
 use cardo_execution::interpreter::Pin;
@@ -188,6 +188,26 @@ fn a_reload_refused_by_the_registry_keeps_the_ledger_schema() {
     let reloaded = call(&kernel, "kernel.reload", json!({"name": "notes"}));
     let hot = &reloaded["result"]["directories"][0]["hot"];
     assert_eq!(hot["outcome"], "reloaded", "the old row schema: {reloaded}");
+    kernel.stop();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_changed_requirements_file_alone_is_noticed() {
+    let (kernel, root, dir) = setup("requirements");
+    assert_eq!(
+        call(&kernel, "kernel.load", json!({"path": dir}))["ok"],
+        true
+    );
+    std::fs::write(dir.join("requirements.txt"), "six\n").unwrap();
+    let reload = call(&kernel, "kernel.reload", json!({"name": "notes"}));
+    let hot = &reload["result"]["directories"][0]["hot"];
+    assert_eq!(hot["code"], "dependencies_not_installed", "{reload}");
+
+    std::fs::remove_file(dir.join("requirements.txt")).unwrap();
+    let reload = call(&kernel, "kernel.reload", json!({"name": "notes"}));
+    let hot = &reload["result"]["directories"][0]["hot"];
+    assert_eq!(hot["outcome"], "reloaded", "{reload}");
     kernel.stop();
     let _ = std::fs::remove_dir_all(root);
 }
