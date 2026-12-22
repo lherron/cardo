@@ -264,9 +264,24 @@ impl AppRouter {
                 }
             }
         }
-        let client = match owner {
-            Some(name) => Some(self.select(name, None, ConnectionId::HOST)?),
-            None => self.default_client(),
+        // The owner can stop after the wire resolved it. The handler has not
+        // run, so a failed selection releases the key.
+        let selected = guard::guarded(name, || match owner {
+            Some(owner) => self.select(owner, None, ConnectionId::HOST).map(Some),
+            None => Ok(self.default_client()),
+        })
+        .unwrap_or_else(|panic| Err(panic.refusal(name, Effect::None)));
+        let client = match selected {
+            Ok(client) => client,
+            Err(refusal) => {
+                if let Some(key) = &key {
+                    let outcome = CommandOutcome::Refused {
+                        failure: refusal.clone(),
+                    };
+                    self.keys().settle(key, command, &outcome, Instant::now());
+                }
+                return Err(refusal);
+            }
         };
         cardo_store::managed::begin_call();
         let call_store = self.store.as_ref().map(cardo_store::Store::for_call);
