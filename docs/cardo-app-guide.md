@@ -246,7 +246,7 @@ A CLI in another language can run the `cardo` binary and read its JSON and exit 
 
 A refusal from step 5 on rewrites the record as `"failed"` with `failure: {at, code, message, fix, log}`, prints `<mount>: start refused: <code>: <message>; fix: <fix>` on stderr, and exits 1. The record stays, so `cardo <mount> status` can say why after the process is gone.
 
-**Stopping.** The kernel stops on SIGTERM, SIGINT, `kernel.stop`, the end of stdin with `--stop-on-stdin-eof`, a service asking (`Context::request_stop`), the main-thread service returning, an essential service failing, the wire's listener ending, or a registry change that can't be saved. SIGTERM and SIGINT stop it in order once step 5 is done. The order is always the same:
+**Stopping.** The kernel stops on SIGTERM, SIGINT, `kernel.stop`, the end of stdin with `--stop-on-stdin-eof`, a service asking (`Context::request_stop`), the main-thread service returning, an essential service failing, the wire's listener ending, or a registry change that can't be saved. SIGTERM and SIGINT stop it in order once step 5 is done. A stop drops unsaved changes in a graph opened with `Durability::ExplicitSave`; save it first with `graph.save`. The order is always the same:
 
 1. The wire. Every connection closes and the socket file is removed.
 2. The main-thread service.
