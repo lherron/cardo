@@ -83,7 +83,7 @@ pub(crate) fn parse(arguments: &Value, subscribe: bool) -> Result<(Filter, Page)
     let graph_id = args
         .get("document_id")
         .and_then(Value::as_str)
-        .ok_or_else(|| invalid("document_id is a string"))?
+        .ok_or_else(|| invalid("graph is a string"))?
         .to_owned();
     let type_name = match args.get("type") {
         None => None,
