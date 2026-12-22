@@ -110,8 +110,9 @@ impl IdentityMap {
     }
 
     /// Projects each record, replacing strings that equal a private id and leaving
-    /// every `payload` as it is. A record whose `object_id` is private is also stamped
-    /// with its public facts.
+    /// every `payload` as it is. A record whose own id, under
+    /// the vocabulary's `object_key`, is private is also stamped with its public
+    /// facts.
     pub fn project_snapshot(&self, values: &[Value]) -> Vec<Value> {
         let Some(vocabulary) = &self.vocabulary else {
             return values.to_vec();
@@ -121,11 +122,11 @@ impl IdentityMap {
             .cloned()
             .map(|mut v| {
                 if let Some(id) = v
-                    .get("object_id")
+                    .get(vocabulary.object_key)
                     .and_then(Value::as_str)
                     .and_then(|id| self.entries.get(id))
                 {
-                    v["object_id"] = json!(id.transport_id);
+                    v[vocabulary.object_key] = json!(id.transport_id);
                     v[vocabulary.transport_key] = json!(id.transport_id);
                     v[vocabulary.identity_kind_key] = json!(vocabulary.identity_kind_label);
                     v[vocabulary.member_key] = json!(id.member);
@@ -365,6 +366,16 @@ mod tests {
         assert_eq!(projected[0]["object_id"], json!("test-symbol-v1-0"));
         assert_eq!(projected[0]["transport_id"], json!("test-symbol-v1-0"));
         assert_eq!(projected[0]["identity_kind"], json!("test_member"));
+    }
+
+    #[test]
+    fn snapshot_projection_stamps_records_under_the_vocabularys_own_id_key() {
+        let mut map = test_vocabulary::map();
+        map.vocabulary.as_mut().unwrap().object_key = "record_id";
+        let projected = map.project_snapshot(&[json!({"record_id": "private-41"})]);
+        assert_eq!(projected[0]["record_id"], json!("test-symbol-v1-0"));
+        assert_eq!(projected[0]["transport_id"], json!("test-symbol-v1-0"));
+        assert_eq!(projected[0]["member_ref"], json!({"instance_id": "i-41"}));
     }
 
     #[test]
