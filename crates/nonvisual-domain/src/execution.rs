@@ -60,7 +60,6 @@ pub struct NonvisualSubmission {
 /// so a running call cannot be killed.
 pub struct NonvisualBackend {
     generation: Arc<AtomicU64>,
-    local_generation: u64,
     calls: u64,
     last_transfer: TransferBytes,
 }
@@ -69,10 +68,8 @@ impl NonvisualBackend {
     /// A backend that keeps its provider generation in `generation`, which the
     /// caller may share and read.
     pub fn new(generation: Arc<AtomicU64>) -> Self {
-        let local_generation = generation.load(Ordering::SeqCst);
         NonvisualBackend {
             generation,
-            local_generation,
             calls: 0,
             last_transfer: TransferBytes::default(),
         }
@@ -208,7 +205,6 @@ impl WorkerBackend for NonvisualBackend {
         // generation moves, so jobs bound to the earlier one are not current.
         let before = self.provider_generation();
         let next = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.local_generation = next;
         Ok(ReplacementReport {
             registrations_dropped: 0,
             interpreter_process_restarted: false,
