@@ -121,7 +121,24 @@ impl AppRouter {
         }
     }
 
+    fn owner_client(&self, name: &str) -> Option<KernelClient> {
+        match &self.owners {
+            Owners::One { client, .. } => Some(client.clone()),
+            Owners::Routed(router) => router.select(name, None, ConnectionId::HOST).ok(),
+        }
+    }
+
+    /// The graphs that only the kernel's own code writes, of the owner that
+    /// `client` speaks to.
+    fn app_written(&self, client: Option<KernelClient>) -> BTreeSet<String> {
+        client
+            .and_then(|client| self.shared.owner_of(&client))
+            .map(|owner| owner.app_written.clone())
+            .unwrap_or_default()
+    }
+
     fn status(&self) -> Value {
+        let app_written = self.app_written(self.default_client());
         // `dirs` and `dirs_failed` keep their split until protocol 4.
         // `modules` lists every module that serves, a refused edit beside
         // it as `refused_edit`; `modules_failed` only those that serve
@@ -144,7 +161,7 @@ impl AppRouter {
                 |fix| json!({"supported":false,"fix":fix})),
             "graphs": self.default_client().and_then(|c| c.inspect_discovery().ok().flatten())
                 .map(|d| d["graphs"].as_array().into_iter().flatten().filter_map(Value::as_str)
-                    .map(|g| json!({"graph":g,"app_written":self.app_written.contains(g)})).collect::<Vec<_>>())
+                    .map(|g| json!({"graph":g,"app_written":app_written.contains(g)})).collect::<Vec<_>>())
                 .unwrap_or_default(),
         });
         if let Some(client) = self.default_client() {
@@ -571,13 +588,13 @@ impl OwnerRouter for AppRouter {
             Owners::Routed(router) => router.graph_metadata(owner),
             Owners::One { .. } => json!({}),
         };
-        for graph in &self.app_written {
+        for graph in self.app_written(self.owner_client(owner)) {
             metadata[graph] = json!({"app_written":true});
         }
         metadata
     }
     fn admit_graph_write(&self, owner: &str, graph: &str) -> Result<(), wire3::Refusal> {
-        if self.app_written.contains(graph) {
+        if self.app_written(self.owner_client(owner)).contains(graph) {
             return Err(Failure::new(
                 "graph_read_only",
                 format!("{graph} is app-written"),

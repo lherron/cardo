@@ -190,6 +190,12 @@ where
         let _ = owner.join();
         Err(failure)
     };
+    let app_written = openings
+        .graphs
+        .iter()
+        .filter(|graph| graph.app_written)
+        .map(|graph| graph.graph.clone())
+        .collect();
     let mut graphs = Vec::new();
     for spec in &openings.graphs {
         let path = spec.path(&setup.graphs);
@@ -283,6 +289,7 @@ where
             feed_waker,
         ))),
         graphs,
+        app_written,
         ingest_diagnostics,
     }));
     Ok(instance)
@@ -362,6 +369,7 @@ pub(super) struct OwnerState {
     report: Mutex<Option<Result<ShutdownReport, Failure>>>,
     feeds: Mutex<Option<crate::feed::FeedWakes>>,
     pub(super) graphs: Vec<String>,
+    pub(super) app_written: BTreeSet<String>,
     pub(super) ingest_diagnostics: cardo_runtime::ingest::Diagnostics,
 }
 impl OwnerState {

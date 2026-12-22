@@ -231,12 +231,6 @@ impl Kernel {
         );
         let caller = openings.caller.take();
         let stop_fix = openings.stop_fix.take();
-        let app_written = openings
-            .graphs
-            .iter()
-            .filter(|g| g.app_written)
-            .map(|g| g.graph.clone())
-            .collect();
         if !routed
             && openings.graphs.is_empty()
             && openings.format.is_none()
@@ -304,7 +298,6 @@ impl Kernel {
             unfenced,
             stop: stop_tx,
             stop_fix,
-            app_written,
             health,
             setup,
             status: Mutex::new(json!({})),
@@ -629,7 +622,6 @@ pub(crate) struct AppRouter {
     unfenced: Vec<Unfenced>,
     stop: Sender<String>,
     stop_fix: Option<String>,
-    app_written: BTreeSet<String>,
     health: Health,
     setup: Setup,
     status: Mutex<Value>,
