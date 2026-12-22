@@ -24,7 +24,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
         if record.deferred_owner.as_deref() != Some(RESUMED_OWNER) {
             return Err(HostError::new(
                 "deferred_not_resumed",
-                "only HostControl resume_deferred may release a deferred action",
+                "record a new decision with resume_deferred before readmit",
             ));
         }
         let record = self.journal().for_use(record);
