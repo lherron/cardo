@@ -3,6 +3,7 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -168,4 +169,49 @@ def publish(graph: str) -> dict:
             "{module}: {answer}"
         );
     }
+}
+
+/// An environment follows its module when the directory moves, and still
+/// refuses a second module of the same name (lattice §3.7).
+#[test]
+fn an_install_after_a_move_succeeds() {
+    let mut scratch = Scratch::new("move");
+    // An interpreter that makes a venv of itself and installs nothing: some
+    // machines' Python has no venv, and the test is about directories.
+    scratch.write(
+        "python",
+        format!(
+            "#!/bin/sh\ncase \"$2\" in\nvenv) mkdir -p \"$3/bin\" && cp \"$0\" \"$3/bin/python3\" && cp \"$0\" \"$3/bin/python\" ;;\npip) ;;\n*) exec {} \"$@\" ;;\nesac\n",
+            scratch.executable
+        ),
+    );
+    let stand_in = scratch.base.join("python");
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    scratch.executable = stand_in.to_string_lossy().into_owned();
+    let module = json!({"name": "notes"});
+    scratch.write("old/module.json", &module);
+    scratch.write("old/requirements.txt", "# no packages\n");
+    let installed = scratch.cardo(&["deps", "install", "old"]);
+    assert!(installed["error"].is_null(), "{installed}");
+
+    scratch.write("other/module.json", &module);
+    scratch.write("other/requirements.txt", "# no packages\n");
+    let conflict = scratch.cardo(&["deps", "install", "other"]);
+    assert_eq!(
+        conflict["error"]["code"], "directory_name_conflict",
+        "{conflict}"
+    );
+    let checked = scratch.cardo(&["check", "old"]);
+    assert_eq!(checked["ok"], true, "{checked}");
+
+    std::fs::rename(scratch.base.join("old"), scratch.base.join("new")).unwrap();
+    let stale = scratch.cardo(&["check", "new"]);
+    assert_eq!(
+        stale["error"]["code"], "dependencies_not_installed",
+        "{stale}"
+    );
+    let moved = scratch.cardo(&["deps", "install", "new"]);
+    assert!(moved["error"].is_null(), "{moved}");
+    let checked = scratch.cardo(&["check", "new"]);
+    assert_eq!(checked["ok"], true, "{checked}");
 }

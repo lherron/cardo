@@ -150,13 +150,18 @@ pub fn install(root: &Path, dir: &Path) -> Result<PathBuf, Value> {
     }
     let env = venv(root, &name);
     let identity = env.parent().unwrap().join("directory");
+    // The recorded directory keeps the name while it still holds this module;
+    // once it has moved, the environment follows it.
     if let Ok(previous) = fs::read_to_string(&identity)
         && previous != dir.to_string_lossy()
+        && self::name(Path::new(&previous)).is_ok_and(|held| held == name)
     {
         return Err(violation(
             "directory_name_conflict",
             format!("{name} already belongs to {previous}"),
-            "give these modules different names",
+            format!(
+                "give these modules different names, or remove {previous} if this one replaces it"
+            ),
         ));
     }
     let requirements = fs::read(dir.join("requirements.txt")).map_err(io)?;
