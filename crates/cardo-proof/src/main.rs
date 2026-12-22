@@ -32,7 +32,7 @@
 //! | `serve --socket PATH --program ENTRY`: one supervised Python program | `programs.rs` |
 //! | `ledger --ledger PATH ...`: write the ledger `serve` reads | `ledger.rs` |
 //! | `seats --ledger PATH ...`: write the seat model `serve` projects | `seats.rs` |
-//! | `NAME-fixture`, `derived-app`, `fixture-app`: a kernel for one feature | the file of that name |
+//! | `NAME-fixture`, `derived-app`, `fixture-app`: a kernel for one feature | `NAME_fixture.rs`, `derived.rs`, `fixture.rs` |
 //! | `registry [--root DIR]`: list registered kernels | `fixture.rs` |
 //! | `install-python LIB PYTHON`: used by `just install-proof` | `programs.rs` |
 //!
@@ -42,18 +42,11 @@
 mod agent_serve;
 mod app;
 mod batch_fixture;
-mod boundaries_fixture;
 mod caller_fixture;
-mod cli_fixture;
-mod conversion_fixture;
 mod derived;
-mod effects_fixture;
-mod feed_fixture;
 mod fixture;
 mod ledger;
 mod long_fixture;
-mod modules_fixture;
-mod openings_fixture;
 mod programs;
 mod scenario;
 mod seats;
@@ -100,11 +93,7 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["openings-fixture", ..] => std::process::exit(openings_fixture::run().0),
-        ["feed-fixture", ..] => std::process::exit(feed_fixture::run().0),
         ["batch-fixture", ..] => std::process::exit(batch_fixture::run().0),
-        ["conversion-fixture", ..] => std::process::exit(conversion_fixture::run().0),
-        ["cli-fixture", ..] => std::process::exit(cli_fixture::run().0),
         ["install-python", lib, executable] => programs::install(lib, executable),
         ["serve", "--socket", socket, rest @ ..] if rest.contains(&"--program") => {
             let ledger = rest
@@ -121,19 +110,8 @@ fn main() {
         ["serve", "--agent-socket", socket] => agent_serve::serve(Path::new(socket)),
         ["serve", ..] => std::process::exit(app::serve().0),
         ["long-fixture", ..] => long_fixture::run(),
-        [
-            "modules-fixture",
-            "--root",
-            root,
-            "--socket",
-            socket,
-            "--modules-dir",
-            directory,
-        ] => modules_fixture::run(Path::new(root), Path::new(socket), Path::new(directory)),
         ["caller-fixture", ..] => std::process::exit(caller_fixture::run().0),
         ["store-fixture", ..] => std::process::exit(store_fixture::run().0),
-        ["boundaries-fixture", ..] => std::process::exit(boundaries_fixture::run().0),
-        ["effects-fixture", ..] => std::process::exit(effects_fixture::run().0),
         ["derived-app", ..] => std::process::exit(derived::run().0),
         ["fixture-app", ..] => std::process::exit(fixture::run().0),
         ["registry", rest @ ..] => fixture::registry(rest),
