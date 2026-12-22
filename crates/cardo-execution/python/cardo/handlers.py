@@ -852,11 +852,23 @@ class Context:
     def __init__(self, socket, progress, ledgers=None, caller=None, owner=None, module=None):
         self.caller = caller
         self.module = module
-        if socket:
-            from cardo import mount
-            self.app = mount(socket=socket, owner=owner)
+        self._socket = socket
+        self._owner = owner
         self._progress = progress
         self._ledgers = ledgers
+
+    def __getattr__(self, name):
+        if name == "app" and self._socket:
+            from cardo import mount
+            client = mount(socket=self._socket, owner=self._owner)
+            self.app = client
+            return client
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def close(self):
+        client = self.__dict__.pop("app", None)
+        if client is not None:
+            client.close()
 
     def ledger(self, name):
         """The module's managed ledger `name`; a graph handler that is not long has none."""
@@ -918,7 +930,11 @@ def main(independent=False):
                         lambda value: worker._write(channel, {"id": request_id, "progress": value}),
                         process.ledgers if entry["graph"] is None or entry["long"] else None,
                         args.get("caller"), args.get("owner"), process.module)
-                result = process.call(op, args, context)
+                try:
+                    result = process.call(op, args, context)
+                finally:
+                    if context is not None:
+                        context.close()
             else:
                 worker._write(channel, {"id": request_id, "ok": False, "error": {
                     "code": "unknown_operation", "message": f"no handler for {op!r}", "details": {}}})

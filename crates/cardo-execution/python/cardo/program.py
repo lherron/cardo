@@ -135,12 +135,12 @@ def _contribute(program, module):
     def handler(name):
         def call(args):
             sourced = 'arguments' in args or 'snapshot' in args
-            context = Context(None, None, program.config.get('ledgers'),
+            context = Context(program.config.get('socket'), None, program.config.get('ledgers'),
                               args.get('caller'), module=program.config.get('identity'))
-            if program.config.get('socket'):
-                from cardo import mount
-                context.app = mount(socket=program.config['socket'])
-            result = process.call(name, args if sourced else {'arguments': args}, context)
+            try:
+                result = process.call(name, args if sourced else {'arguments': args}, context)
+            finally:
+                context.close()
             return result if sourced else result['value']
         return call
     program._operations = {name: handler(name) for name in process.handlers}
