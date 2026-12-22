@@ -230,7 +230,8 @@ check-windows:
         echo "check-windows: cargo-xwin not installed; skipping the Windows cross-check" >&2
         exit 0
     fi
-    RUSTFLAGS="-D warnings" cargo xwin check --locked --target x86_64-pc-windows-msvc --workspace --lib --bins
+    # Always a local build, so it gives way to other work on the machine.
+    RUSTFLAGS="-D warnings" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" nice -n 15 cargo xwin check --locked --target x86_64-pc-windows-msvc --workspace --lib --bins
 
 # Run the bookings example end to end, with no model.
 example-bookings cardo="cardo":
