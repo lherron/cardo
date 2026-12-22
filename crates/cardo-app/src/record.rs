@@ -165,9 +165,9 @@ impl Record {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 
-    /// Live: the pid runs and the lock beside the socket is held.
+    /// Live: not failed, the pid runs and the lock beside the socket is held.
     pub fn is_live(&self) -> bool {
-        pid_runs(self.pid) && lock_held(&lock_path(&self.socket))
+        self.state != State::Failed && pid_runs(self.pid) && lock_held(&lock_path(&self.socket))
     }
 
     pub fn to_json(&self) -> Value {

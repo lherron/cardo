@@ -45,7 +45,7 @@ def mounts(*, root=None):
             with _registry.open_file(path) as source:
                 record = json.load(source)
             pid = record['pid']
-            if type(pid) is not int or pid <= 0 or not _registry.pid_runs(pid):
+            if record.get('state') == 'failed' or type(pid) is not int or pid <= 0 or not _registry.pid_runs(pid):
                 continue
             with _registry.open_file(record['socket'] + '.lock', 'r+b') as lock:
                 if not _registry.locked(lock):

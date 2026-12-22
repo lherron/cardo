@@ -51,6 +51,7 @@ impl Entry {
         // Use the host record's liveness check when the record matches
         // this pin. Keep accepting partial records and future state names.
         let live = pid != 0
+            && state != "failed"
             && serde_json::from_value::<Record>(raw.clone())
                 .map_or_else(|_| is_live(pid, &socket), |record| record.is_live());
         Some(Entry {
