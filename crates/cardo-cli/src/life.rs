@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// `cardo <m> stop [--timeout SECONDS]`: sends the built-in `kernel.stop`
@@ -174,7 +173,7 @@ pub fn conform(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail
         ))
     })?;
     let work = std::env::temp_dir().join(format!("cardo-conform-{}", std::process::id()));
-    let output = Command::new("python3")
+    let output = cardo_runtime::component_command("python3")
         .arg(&suite)
         .args(["--protocol", "3", "--target", target, "--socket"])
         .arg(&s.entry.socket)

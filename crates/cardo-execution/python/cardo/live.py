@@ -103,7 +103,7 @@ class _Arguments(dict):
 
 def _resolve_caller():
     """Who this process calls as, in the wire's order; None when unknown."""
-    for name in ('PRAESIDIUM_CALLER', 'ASP_HANDLE'):
+    for name in ('CARDO_CALLER', 'PRAESIDIUM_CALLER', 'ASP_HANDLE'):
         if wire._valid_caller(os.environ.get(name)):
             return os.environ[name]
     return 'tty' if sys.stdin is not None and not sys.stdin.closed and sys.stdin.isatty() else None

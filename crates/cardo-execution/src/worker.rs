@@ -784,17 +784,24 @@ pub fn valid_caller(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._:@/+-".contains(&byte))
 }
 
-/// Who this process calls as: its component, `PRAESIDIUM_CALLER`,
-/// `ASP_HANDLE`, then `tty` or `unknown`. An environment value outside the
-/// caller grammar is passed over.
+/// The caller the environment names: `CARDO_CALLER`, then
+/// `PRAESIDIUM_CALLER`, then `ASP_HANDLE`. A value outside the caller grammar
+/// is passed over.
+fn environment_caller() -> Option<String> {
+    ["CARDO_CALLER", "PRAESIDIUM_CALLER", "ASP_HANDLE"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| valid_caller(value))
+}
+
+/// Who this process calls as: its component, the caller its environment names,
+/// then `tty` or `unknown`.
 pub fn resolve_caller() -> String {
     use std::io::IsTerminal;
-    let named = |name| std::env::var(name).ok().filter(|value| valid_caller(value));
     COMPONENT
         .get()
         .cloned()
-        .or_else(|| named("PRAESIDIUM_CALLER"))
-        .or_else(|| named("ASP_HANDLE"))
+        .or_else(environment_caller)
         .unwrap_or_else(|| {
             if std::io::stdin().is_terminal() {
                 "tty"
@@ -805,12 +812,22 @@ pub fn resolve_caller() -> String {
         })
 }
 
-/// A command carrying this host's component hint, or ordinary inherited
-/// environment when this process has not declared a component.
+/// A command whose environment names this process as the caller: its declared
+/// component, or else the caller this process was started with.
+///
+/// The child gets that name in `PRAESIDIUM_CALLER` and never inherits
+/// `CARDO_CALLER`. Programs that know only the older name override only that
+/// one for their own children, and a `CARDO_CALLER` left over from a parent
+/// would win over it and name the wrong caller.
 pub fn component_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
+    command.env_remove("CARDO_CALLER");
     if let Some(component) = COMPONENT.get() {
         command.env("PRAESIDIUM_CALLER", component);
+    } else if std::env::var_os("CARDO_CALLER").is_some()
+        && let Some(caller) = environment_caller()
+    {
+        command.env("PRAESIDIUM_CALLER", caller);
     }
     command
 }

@@ -4,7 +4,6 @@ use cardo_app::{App, RunOptions, StopSignal};
 use crossbeam_channel::Receiver;
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
@@ -52,7 +51,7 @@ fn run_child(argv: &[String], signals: Receiver<String>, stopping: &StopSignal) 
     let [program, args @ ..] = argv else {
         unreachable!("serve requires a command");
     };
-    let mut command = Command::new(program);
+    let mut command = cardo_runtime::component_command(program);
     command.args(args).process_group(0);
     let terminal = ForegroundTerminal::find();
     if let Some(terminal) = &terminal {

@@ -44,7 +44,7 @@ pub(crate) fn validate(
         let pin =
             crate::environment::select(root, &name, dir, crate::environment::pinned()?, None)?;
         let config = pin.worker("cardo.check", &[]);
-        let mut command = std::process::Command::new(&config.executable);
+        let mut command = cardo_runtime::component_command(&config.executable);
         command
             .args(["-m", &config.module])
             .env("PYTHONPATH", &config.python_path);

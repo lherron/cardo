@@ -155,7 +155,7 @@ impl Dirs {
         for feed in &checked.feeds {
             let pin = self.interpreter(dir)?;
             let worker = pin.worker("cardo.sources.app", &[]);
-            let mut command = std::process::Command::new(&worker.executable);
+            let mut command = cardo_runtime::component_command(&worker.executable);
             command
                 .args(["-m", &worker.module])
                 .env("PYTHONPATH", &worker.python_path);

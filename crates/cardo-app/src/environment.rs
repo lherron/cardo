@@ -167,13 +167,13 @@ pub fn install(root: &Path, dir: &Path) -> Result<PathBuf, Value> {
     }
     let run = || -> Result<(), Value> {
         command(
-            Command::new(pin.worker("", &[]).executable)
+            cardo_runtime::component_command(pin.worker("", &[]).executable)
                 .args(["-m", "venv"])
                 .arg(&env)
                 .current_dir(&dir),
         )?;
         command(
-            Command::new(env.join(VENV_PYTHON))
+            cardo_runtime::component_command(env.join(VENV_PYTHON))
                 .args(["-m", "pip", "install", "--disable-pip-version-check", "-r"])
                 .arg(dir.join("requirements.txt"))
                 .current_dir(&dir),

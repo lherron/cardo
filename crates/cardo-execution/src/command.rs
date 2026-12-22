@@ -94,7 +94,7 @@ pub fn run(spec: CommandSpec, started: impl FnOnce(WorkerAbort)) -> std::io::Res
         .argv
         .split_first()
         .ok_or_else(|| std::io::Error::other("argv is empty"))?;
-    let mut command = Command::new(program);
+    let mut command = crate::worker::component_command(program);
     command
         .args(args)
         .current_dir(&spec.cwd)

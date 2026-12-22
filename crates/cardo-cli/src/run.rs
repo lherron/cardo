@@ -9,8 +9,6 @@ use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::{net::UnixStream, process::CommandExt};
 use std::path::Path;
-#[cfg(unix)]
-use std::process::Command;
 
 pub fn python_path() -> Result<(), Fail> {
     let missing =
@@ -67,7 +65,7 @@ pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
     };
     let (mut report, supervisor) = UnixStream::pair().map_err(setup_error)?;
     let fd = supervisor.as_raw_fd();
-    let mut command = Command::new(config.executable);
+    let mut command = cardo_runtime::component_command(config.executable);
     command
         .args(["-u", "-m", "cardo.run", "--root"])
         .arg(root)
