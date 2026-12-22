@@ -1,7 +1,8 @@
-//! S6 on the wire (`docs/cardo-wire-v3.md` §17): discovery's
-//! `subscriptions` and the read-only built-in `subscriptions.status`. Both project a [`SubscriptionRegistry`] report,
-//! which reads only memory: the registry's own threads read the product's
-//! databases, and the owner thread never does.
+//! Subscriptions on the wire (`docs/cardo-wire-v3.md` §17): discovery's
+//! `subscriptions` and the read-only built-in `subscriptions.status`. Both
+//! project a [`SubscriptionRegistry`] report, which reads only memory: the
+//! registry's own threads read the product's databases, and the owner thread
+//! never does.
 
 use super::failure;
 use crate::service::DispatchFailure;
@@ -70,8 +71,8 @@ fn entry(entry: &Entry) -> Value {
     }
 }
 
-/// Every §7 key is present on every entry, so a reader never branches on
-/// presence.
+/// Every key is present on every entry (subscriptions spec §7), so a reader
+/// never branches on presence.
 fn running(status: &SubscriptionStatus) -> Value {
     json!({
         "consumer": status.consumer,
@@ -109,8 +110,8 @@ fn running(status: &SubscriptionStatus) -> Value {
     })
 }
 
-/// A C3 row with no running driver: its cursor, must_see and updated_at, and
-/// how far behind the watched head it is.
+/// A stored consumer cursor with no running driver: its cursor, must_see and
+/// updated_at, and how far behind the watched head it is.
 fn dormant_value(dormant: &Dormant) -> Value {
     let stored = &dormant.stored;
     json!({

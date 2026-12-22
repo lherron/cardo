@@ -1,7 +1,7 @@
-//! `resource.attach` (`docs/cardo-wire-v3.md` §29): the descriptor a host turns into
-//! an attached surface for a node of an `attachable` type. The kernel's
-//! product composition supplies one [`Attacher`] per such type; this module
-//! finds the node, checks its type, and frames the answer.
+//! `resource.attach` (`docs/cardo-wire-v3.md` §29): the descriptor a viewer
+//! turns into an attached surface for a node of an `attachable` type. The
+//! kernel's product composition supplies one [`Attacher`] per such type; this
+//! module finds the node, checks its type, and frames the answer.
 
 use super::failure;
 use crate::service::DispatchFailure;
@@ -12,17 +12,21 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// The modes a host may ask for; read-only is the default.
+/// The modes a client may ask for; read-only is the default.
 pub const MODES: &[&str] = &["read-only", "normal", "take-control"];
 
 /// What a kernel answers for one node in the asked `mode`: the descriptor
-/// (`{socket, target, mode, argv?, label?}` for tmux-attach) and the optional
+/// (`{socket, target, mode, argv?, label?}` for a tmux window) and the optional
 /// `{begin, end, args?}` handshake. Refuse with [`unavailable`] when the node
 /// cannot be attached now.
 pub type Attacher = Arc<dyn Fn(&Node, &str) -> Result<Attachment, DispatchFailure> + Send + Sync>;
 
+/// An [`Attacher`]'s answer for one node.
 pub struct Attachment {
+    /// How to reach the resource. The attacher chooses its shape.
     pub descriptor: Value,
+    /// `{begin, end, args?}`, naming two operations that need no fence; `None`
+    /// when the attachment has no handshake.
     pub handshake: Option<Value>,
 }
 

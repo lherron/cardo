@@ -123,9 +123,17 @@ pub struct NodeScopedFence {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReadPredicate {
     /// Node `id` exists with `updated_revision` equal to `revision`.
-    Node { id: String, revision: u64 },
+    Node {
+        /// The node read.
+        id: String,
+        /// The node's `updated_revision` when it was read.
+        revision: u64,
+    },
     /// No node with `id` exists.
-    Absent { id: String },
+    Absent {
+        /// The id that was found absent.
+        id: String,
+    },
 }
 
 /// A write's premise, tagged on the wire (spec §4.1).

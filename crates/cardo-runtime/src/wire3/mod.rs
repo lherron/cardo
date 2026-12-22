@@ -1,8 +1,9 @@
 //! Protocol 3 of the cardo wire (`docs/cardo-wire-v3.md`).
 //!
-//! Binds a JSON Lines Unix socket over a single owner or a routed inventory.
-//! Each request names its owner independently. The transport dispatches to
-//! the runtime owner and renders its result in the protocol's vocabulary.
+//! Binds a JSON Lines socket over one owner ([`bind`]) or a router's owners
+//! ([`bind_routed`]). Each request names its owner independently. The transport
+//! dispatches to the runtime owner and renders its result in the protocol's
+//! vocabulary.
 
 pub mod card;
 mod catalogue;
@@ -35,31 +36,39 @@ use transport::{
 /// The protocol this module speaks, as discovery reports it.
 pub const PROTOCOL: (u64, u64) = (3, 12);
 
-/// Identity assigned by the host that started a module process.
+/// The identity a kernel gives a module process it starts.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ModuleIdentity {
     #[serde(rename = "module")]
+    /// The module's name.
     pub name: String,
+    /// The `metadata` of its manifest; empty when it declares none.
     pub metadata: Map<String, Value>,
 }
 
+/// Finds the running module a request's `credential` was issued to. `None`
+/// refuses the request as `credential_unknown`.
 pub type CredentialResolver = Arc<dyn Fn(&str) -> Option<ModuleIdentity> + Send + Sync>;
 
-/// The protocol 3 envelope without its credential, before admission.
+/// One request as [`OwnerRouter::caller`] sees it, before admission.
 pub struct CallerRequest<'a> {
+    /// The request object as the client sent it, without `credential`.
     pub envelope: &'a Value,
+    /// The connection the request arrived on.
     pub connection: ConnectionId,
+    /// The module the credential resolved to; `None` when none was sent.
     pub module: Option<&'a ModuleIdentity>,
 }
 
-/// Host-owned admission, with no interpretation of the returned JSON.
+/// Chooses the caller recorded for a request. cardo does not interpret the
+/// returned JSON; `None` records no caller.
 pub type Caller = Arc<dyn Fn(&CallerRequest<'_>) -> Option<Value> + Send + Sync>;
 
 /// The owners one protocol 3 socket serves.
 pub struct Owners {
     kind: Kind,
     credentials: Option<CredentialResolver>,
-    /// Names retired by the host and not yet listed again.
+    /// Names retired through a [`RoutedHandle`] and not yet listed again.
     retired: Mutex<BTreeSet<String>>,
     /// Retirements per name: a stream bound to an owner ends when its count moves.
     retirements: Mutex<BTreeMap<String, u64>>,
@@ -87,7 +96,7 @@ pub fn bind(client: KernelClient, owner: &str, socket: &Path) -> io::Result<Wire
     bind_with_credentials(client, owner, socket, None)
 }
 
-/// Binds a single owner with a resolver for credentials it issues locally.
+/// [`bind`] with a resolver for the credentials the kernel issues.
 pub fn bind_with_credentials(
     client: KernelClient,
     owner: &str,
@@ -124,7 +133,7 @@ pub fn bind_routed(router: impl OwnerRouter + 'static, socket: &Path) -> io::Res
     bind_routed_with_credentials(router, socket, None)
 }
 
-/// Binds routed owners with a resolver for credentials issued by the host.
+/// [`bind_routed`] with a resolver for the credentials the kernel issues.
 pub fn bind_routed_with_credentials(
     router: impl OwnerRouter + 'static,
     socket: &Path,
@@ -160,7 +169,8 @@ pub fn bind_routed_with_credentials(
     )
 }
 
-/// A protocol 3 write-at-current route sees the graph named by this request.
+/// Answers the graph an operation runs on when its request has no fence, given
+/// the operation and the graph the request names.
 pub type Current = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
 
 impl Owners {
@@ -297,7 +307,7 @@ impl Owners {
                 && !cached.index.wire.contains_key(op)
                 && cached.index.has_pending_programs
             {
-                // A host can change its pending programs outside the registry
+                // A kernel can change its pending programs outside the registry
                 // transaction. Read the current refusal on this cold path.
                 let catalog = self.catalog(endpoint)?;
                 if catalog["generation"].as_u64() == generation {
@@ -346,7 +356,7 @@ impl Owners {
             Err(failure) => return Err(refusal(&failure.code, &failure.message, failure.details)),
         };
         if reply["ok"] != true && reply["error"]["code"] == "invalid_input" {
-            // An owner that is not cardo's own adapter has no card inputs.
+            // An owner without cardo's own adapter has no card inputs.
             reply = discover(json!({}));
         }
         if reply["ok"] != true {
@@ -529,8 +539,7 @@ impl AdmissionIndex {
     }
 }
 
-/// `owner_required` or `owner_unknown`, naming the live owners and how to
-/// address one.
+/// The refusal for an operation whose program has not declared it yet.
 pub(crate) fn program_unavailable() -> Refusal {
     refusal(
         "program_unavailable",
@@ -539,6 +548,8 @@ pub(crate) fn program_unavailable() -> Refusal {
     )
 }
 
+/// `owner_required` or `owner_unknown`, naming the live owners and how to
+/// address one.
 fn owner_refusal(code: &str, live: &[String]) -> Refusal {
     let (message, fix) = match (code, live.first()) {
         (_, None) => (

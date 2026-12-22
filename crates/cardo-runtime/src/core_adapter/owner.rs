@@ -183,8 +183,9 @@ where
                     self.stop_provider_sources(&update.provider);
                 }
                 // Every worker the owner holds sees the new generation, as on the
-                // non-App registry paths: an in-process worker reads module data
-                // when its registry moves (lattice §3.5.1, `data/`).
+                // paths without a coordinator: an in-process worker reads
+                // module data when its registry moves (lattice §3.5.1,
+                // `data/`).
                 self.publish_registry();
                 changes.push(Self::change(
                     ChangeKind::RegistryChanged,
@@ -566,7 +567,8 @@ where
                     if let Ok(Value::Object(authored)) = &mut readback.authored {
                         authored.insert("node_types".into(), json!(node_types));
                         authored.insert("hierarchies".into(), json!(hierarchies));
-                        // `resync` and `document.query` carry it (§5, R2).
+                        // `resync` and `document.query` carry it (projections
+                        // v1 §5).
                         if let Some(flag) = self.bootstrapping(id) {
                             authored.insert("bootstrapping".into(), json!(flag));
                         }

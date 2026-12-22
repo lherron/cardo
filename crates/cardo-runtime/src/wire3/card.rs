@@ -1,4 +1,4 @@
-//! The card (design `cardo-lattice-v1.md` §6.3, wire v3 §4.2): the compact
+//! The card (`docs/cardo-lattice-v1.md` §6.3, wire v3 §4.2): the compact
 //! description of one owner that an operator loads to operate a kernel, and
 //! the base card that says, once, everything that is the same in every kernel.
 //!
@@ -49,15 +49,18 @@ pub fn module_budget(operations: usize, types: usize) -> usize {
 /// A generated card and its measure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
+    /// The card as an operator reads it.
     pub text: String,
     /// [`estimate_tokens`] of `text`.
     pub tokens: usize,
+    /// The budget it was fitted to, in estimated tokens.
     pub budget: usize,
-    /// Whether descriptions were cut to their first sentence to fit.
+    /// Whether anything was left out to fit.
     pub cut: bool,
 }
 
 impl Card {
+    /// The card as `{text, tokens, budget, cut}`.
     pub fn to_json(&self) -> Value {
         json!({"text": self.text, "tokens": self.tokens, "budget": self.budget, "cut": self.cut})
     }
@@ -176,7 +179,8 @@ fn describe(text: &str, cut: Cut) -> String {
     }
 }
 
-/// A schema's signature at a cut: its fields, or only how many at `Names`.
+/// A schema's signature at a cut: its fields, or only how many at `Counts`
+/// and `Names`.
 fn signature_at(schema: &Value, noun: &str, cut: Cut) -> String {
     if !matches!(cut, Cut::Counts | Cut::Names) {
         return signature(schema);
@@ -318,8 +322,8 @@ fn guide_summary(text: &str) -> &str {
         .unwrap_or("")
 }
 
-/// Generates the card at the first cut that fits `budget` (design §6.3):
-/// as declared, then descriptions cut to first sentences, then names only.
+/// Generates the card at the first [`Cut`] that fits `budget` (lattice §6.3),
+/// or at the last when none fits.
 /// A cut card says on its first line how it was cut.
 fn fit(budget: usize, render: impl Fn(Cut) -> (String, Vec<String>)) -> Card {
     let join = |head: String, body: Vec<String>| {
@@ -363,7 +367,7 @@ fn fit(budget: usize, render: impl Fn(Cut) -> (String, Vec<String>)) -> Card {
     card.expect("a cut was rendered")
 }
 
-/// The kernel host's provider: its lifecycle operations are on the base card.
+/// The provider of a kernel's lifecycle operations, which are on the base card.
 pub const KERNEL_PROVIDER: &str = "kernel";
 
 /// The lifecycle operations every cardo-app kernel serves under
@@ -799,7 +803,7 @@ pub fn module(
 }
 
 /// What is the same in every kernel and is not in discovery: addressing,
-/// fences, the refusal shape and the CLI's exit codes (design §5.1, §6.2).
+/// fences, the refusal shape and the CLI's exit codes (lattice §5.1, §6.2).
 const BASE_TEXT: &[&str] = &[
     "address  cardo <mount>[@<owner>][/<graph>] <verb>. @owner when a kernel has several owners and no default; /graph when the owner serves several graphs.",
     "create   cardo new DIR makes a module, handler and guide; cardo check DIR; cardo serve DIR. cardo new --help explains. Optional rules.py checks its graphs.",

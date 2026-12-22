@@ -1,4 +1,5 @@
-//! Type changes are checked together; persistence remains one commit per graph.
+//! Schema migrations when a node type changes. Every graph is checked together;
+//! persistence is one commit per graph.
 use super::*;
 use cardo_core::{CoreEdit, graph_data::GraphData};
 
@@ -10,13 +11,16 @@ impl<D: Rules + Send + 'static> CoreAdapter<D>
 where
     D::Edit: Send,
 {
-    /// Register the Rust opening. Directories supply versioned functions from
-    /// their replacement worker instead, including chains through older versions.
+    /// Register the Rust migration of `type_name` from the version before the
+    /// declared one. A module's worker supplies its own migrations instead,
+    /// including chains through older versions ([`WorkerCall::migrate`]).
     pub fn migration(&mut self, type_name: &str, migration: Migration) {
         self.migration_step(type_name, None, migration);
     }
 
-    /// An explicit source version permits retained multi-step chains.
+    /// Register a Rust migration of `type_name` from schema version `from`, so
+    /// steps can chain through several versions. `None` means the version
+    /// before the declared one.
     pub fn migration_step(&mut self, type_name: &str, from: Option<u64>, migration: Migration) {
         self.migrations.insert((type_name.into(), from), migration);
     }

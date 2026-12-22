@@ -257,7 +257,7 @@ pub(crate) fn polled_line(
     }
 }
 
-/// Successful polls whose request lines may be sampled (L3). Failures always log.
+/// Successful polls whose request lines may be sampled. Failures always log.
 const SAMPLED_REQUEST_OPS: &[&str] = &["perf.snapshot", "subscriptions.status"];
 struct PollSample {
     at: std::time::Instant,
@@ -358,7 +358,7 @@ impl Drop for RequestLog {
                 Some(std::mem::take(&mut sample.suppressed))
             } else {
                 // Bound attribution cardinality. At capacity, mute new success
-                // keys (also allowed by L3), never failures or other operations.
+                // keys, never failures or other operations.
                 if samples.len() >= 4096 {
                     samples.retain(|_, sample| {
                         now.duration_since(sample.at) < Duration::from_secs(60)

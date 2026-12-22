@@ -3,7 +3,7 @@
 use super::*;
 
 /// An off-ring `after` (wire v3 §11), or a ledger source that is unknown or
-/// can't answer (§3.7), leaves the connection unsubscribed and free to
+/// can't answer (wire v3 §13), leaves the connection unsubscribed and free to
 /// subscribe again.
 pub(crate) fn reusable(answer: &Value) -> bool {
     matches!(

@@ -10,7 +10,7 @@ pub(super) fn failure(code: &str, message: &str) -> DispatchFailure {
     }
 }
 /// Schema evidence kept in process until the protocol writer renders it.
-/// Protocol 2 removes this private field and retains its legacy empty details.
+/// Protocol 2 removes this private field and answers empty details.
 pub(crate) const OUTPUT_VIOLATIONS: &str = "__cardo_output_violations";
 
 // Only failures at the handler boundary imply an untracked service effect.
@@ -35,7 +35,8 @@ pub(super) fn invalid_handler_output(violations: Vec<Violation>, write: bool) ->
     failure
 }
 
-/// An invalid handler result, retaining the legacy message for protocol 2.
+/// The `output_schema` refusal for a handler result that fails its operation's
+/// output schema. Protocol 2 omits the violations.
 pub fn output_refused(violations: Vec<Violation>) -> DispatchFailure {
     let listed: Vec<_> = violations
         .iter()
@@ -54,8 +55,8 @@ pub fn output_refused(violations: Vec<Violation>) -> DispatchFailure {
     }
 }
 
-/// A stale whole-graph fence: the code and message as v1 had them, and
-/// one violation at the fence field with the current value to use.
+/// A stale whole-graph fence: its code and message, and one violation at the
+/// fence field with the current value to use.
 pub(super) fn stale(
     code: &str,
     id: &str,
@@ -89,9 +90,9 @@ pub(super) fn argument_refused(path: &str, message: &str, fix: &str) -> Dispatch
     }
 }
 
-/// Arguments that fail an operation's input schema: the message as v1 had
-/// it, and each violation at its path in the request's args, which the
-/// schema was checked under `prefix` (`docs/cardo-wire-v3.md` §15).
+/// Arguments that fail an operation's input schema: a message, and each
+/// violation at its path in the request's args, which the schema was checked
+/// under `prefix` (`docs/cardo-wire-v3.md` §15).
 pub(crate) fn input_refused(violations: &[Violation], prefix: &str) -> DispatchFailure {
     let listed = violations.iter().map(|v| {
         let path = match v.path.strip_prefix(prefix) {
@@ -108,10 +109,10 @@ pub(crate) fn input_refused(violations: &[Violation], prefix: &str) -> DispatchF
     }
 }
 
-/// A core refusal on the wire: its code and message as before, and its
+/// A core refusal on the wire: its code and message, and its
 /// violations in `details.violations` (`docs/cardo-wire-v3.md` §15). A rule raised with a
 /// bare string is one violation at path "". An invalid candidate's evidence
-/// (`Refusal::with_details`) is the rest of `details` (lattice A.r23).
+/// (`Refusal::with_details`) is the rest of `details`.
 pub fn refused(error: Refusal) -> DispatchFailure {
     let whole = |rule: &str, message: &str| vec![violation_json("", rule, message, None)];
     let listed = |violations: &[Violation], prefix: &str| {

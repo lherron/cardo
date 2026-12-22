@@ -401,8 +401,9 @@ fn two_graphs_bindings_process_worker_timeout_and_events() {
 }
 
 /// A graph whose save path is spelled through a symlinked root (on Windows,
-/// the root's name in another case), under a directory its open creates, saves to its own backing without refusing
-/// its own lock (wire v3 §8.1.2: one normalized identity, no self-conflict).
+/// the root's name in another case), under a directory its open creates, saves
+/// to its own backing without refusing its own lock (wire v3 §8.1.2: one
+/// normalized identity, no self-conflict).
 #[test]
 fn explicit_save_under_aliased_root_saves_to_own_backing() {
     let real = std::env::temp_dir()

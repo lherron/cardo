@@ -37,7 +37,9 @@ static STARTED_MS: LazyLock<u64> = LazyLock::new(|| process_start_ms().unwrap_or
 /// A completed sample, safe to carry between worker and owner threads.
 #[derive(Clone, Copy, Debug)]
 pub struct Measurement {
+    /// Elapsed time.
     pub wall: Duration,
+    /// CPU time of the measured thread; `None` when it wasn't measured.
     pub cpu: Option<Duration>,
 }
 
@@ -56,6 +58,7 @@ impl Default for Timer {
 }
 
 impl Timer {
+    /// Starts timing on this thread.
     pub fn start() -> Self {
         Self {
             wall: Instant::now(),
@@ -64,6 +67,7 @@ impl Timer {
         }
     }
 
+    /// The wall and CPU time since the start.
     pub fn elapsed(&self) -> Measurement {
         Measurement {
             wall: self.wall.elapsed(),
@@ -95,7 +99,7 @@ fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
-/// Adds one wall-only sample, preserving the original meter API.
+/// Adds one sample to the span `name`, with no CPU time.
 pub fn record(name: &str, elapsed: Duration) {
     record_measurement(
         name,
@@ -106,7 +110,8 @@ pub fn record(name: &str, elapsed: Duration) {
     );
 }
 
-/// Adds a finished sample to the existing bounded process meter.
+/// Adds one finished sample to the span `name`. The meter holds at most 1,024
+/// names; a new name past that is not recorded.
 pub fn record_measurement(name: &str, sample: Measurement) {
     if broken("no_span") {
         return;
@@ -138,8 +143,8 @@ pub fn span<T>(name: &str, work: impl FnOnce() -> T) -> T {
     value
 }
 
-/// Hosts may route structured runtime lines (slow runs and wire requests)
-/// into their existing logging path.
+/// Receives the runtime's structured log lines: failed and slow ingest runs,
+/// and wire requests. The default writes each to stderr.
 pub type SlowRunSink = Arc<dyn Fn(Value) + Send + Sync>;
 struct SlowRuns {
     wall: Duration,
@@ -154,8 +159,9 @@ static SLOW_RUNS: LazyLock<Mutex<SlowRuns>> = LazyLock::new(|| {
     })
 });
 
-/// Set process-wide thresholds and optionally replace the warning sink.
-/// Existing per-name rate limits remain intact.
+/// Sets the process-wide wall and CPU thresholds past which an ingest run is
+/// logged as slow, and optionally replaces the log sink. The defaults are
+/// 250 ms wall and 100 ms CPU. Per-name rate limits are kept.
 pub fn configure_slow_runs(wall: Duration, cpu: Duration, sink: Option<SlowRunSink>) {
     let mut config = SLOW_RUNS.lock().unwrap_or_else(PoisonError::into_inner);
     config.wall = wall;
@@ -165,7 +171,7 @@ pub fn configure_slow_runs(wall: Duration, cpu: Duration, sink: Option<SlowRunSi
     }
 }
 
-/// Emit a structured runtime line through the host's existing JSON sink.
+/// Sends one structured log line to the configured sink.
 pub fn emit_log(line: Value) {
     let sink = SLOW_RUNS
         .lock()
@@ -175,8 +181,9 @@ pub fn emit_log(line: Value) {
     sink(line);
 }
 
-/// Emit at most one warning per recorded run name per 60 seconds. The
-/// limiter lives in the existing capped registry, never in a second map.
+/// Logs `ingest.slow_run` when `sample` passes either threshold, at most once
+/// per `name` per 60 seconds. The limiter lives in the capped span table, so a
+/// name with no recorded span never warns.
 pub fn warn_run(
     name: &str,
     graph: &str,
@@ -218,8 +225,8 @@ pub fn warn_run(
     }));
 }
 
-/// The §14 result: process readings, every span, and no ticks of the
-/// kernel's own.
+/// The `perf.snapshot` result (wire v3 §27): process readings and every span.
+/// `ticks` is always empty.
 pub fn snapshot() -> Value {
     let taken_at_ms = now_ms();
     let spans: Map<String, Value> = SPANS

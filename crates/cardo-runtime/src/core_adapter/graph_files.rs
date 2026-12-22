@@ -30,7 +30,8 @@ struct OpenArgs {
     #[serde(default)]
     discard: bool,
 }
-/// A lifecycle guard: the state a close or replacement expects (§8.1.3).
+/// A lifecycle guard: the state a close or replacement expects (wire v3
+/// §8.1.3).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Expected {
@@ -188,8 +189,7 @@ impl<D: Rules + Send + 'static> CoreAdapter<D>
 where
     D::Edit: Send,
 {
-    /// Default location for managed graphs. An owner router gets its default
-    /// from cardo-app's OwnerControl::graphs_directory.
+    /// The default directory for managed graphs.
     pub fn graphs_directory(&mut self, path: impl Into<PathBuf>) {
         self.graphs_directory = Some(path.into());
     }
@@ -207,8 +207,8 @@ where
         args: &OpenArgs,
         held: &Locks,
     ) -> Result<(Locks, Option<PathBuf>), DispatchFailure> {
-        // Source-free memory graphs have no file to protect, including at
-        // the synthetic managed location. Saved GraphSpec paths still lock.
+        // A graph with no source and no path has no file to protect yet, not
+        // even at the managed location. A save locks its own destination.
         if args.source.is_none()
             && matches!(
                 args.durability,
@@ -538,7 +538,7 @@ where
         }
         let args: Close = serde_json::from_value(arguments)
             .map_err(|e| failure("invalid_input", &e.to_string()))?;
-        // Without expected, close stays unconditional (§8.1.3).
+        // Without expected, close is unconditional (wire v3 §8.1.3).
         if let Some(guard) = &args.expected {
             self.admit_lifecycle(&args.graph_id, guard, "expected", args.discard)?;
         }
@@ -652,7 +652,8 @@ where
         // Written at its identity, the file whose sidecar is held: a
         // symlink's target, never the link entry itself.
         match persist::save_staged(graph.graph_data(), &target.identity, format) {
-            // A copy's lock covers its write only (§8.1.2.1).
+            // A copy's lock covers its write only (wire v3
+            // §8.1.2.1).
             Ok(()) if args.copy => drop(handle),
             Ok(()) => {
                 let mut locks = Locks::new();

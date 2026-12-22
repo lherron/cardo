@@ -26,8 +26,7 @@ where
     }
 
     /// All graph-changing paths (including worker and ingest commits) pass
-    /// their changes here before the owner publishes them. Replacements
-    /// made by future load/reload operations use GraphReplaced too.
+    /// their changes here before the owner publishes them.
     pub(super) fn derived_changes(&mut self, changes: &mut Vec<AdapterChange>) -> Option<Value> {
         let _frame = self.derived_frame();
         let service = self.derived.as_mut()?;

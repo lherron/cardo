@@ -197,7 +197,7 @@ pub(crate) fn hierarchies(readback: &GraphReadback) -> Option<Vec<String>> {
 }
 
 pub(crate) fn fence(readback: &GraphReadback) -> Value {
-    // Product adapters may spell their outward read fence differently. Keep
+    // An adapter may spell its outward read fence differently. Keep
     // the typed owner identity as the paging authority; this is output only.
     if let Some(fence) = readback
         .authored
@@ -464,7 +464,7 @@ pub(crate) fn query(
         format!("p:{}", hex(&state.to_string()))
     });
     let mut result = json!({"fence": fence, "cursor": cursor, "rows": rows, "next": next});
-    // A rebuildable graph's flag (projections v1 §5, R2).
+    // A rebuildable graph's flag (projections v1 §5).
     if let Ok(authored) = &readback.authored
         && let Some(flag) = authored.get("bootstrapping")
     {

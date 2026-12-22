@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Neutral single-owner application runtime service"
+description = "The owner thread under a cardo kernel: admission, dispatch, ordered events and the wire"
 
 [lib]
 name = "cardo_runtime"

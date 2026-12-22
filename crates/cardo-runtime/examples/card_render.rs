@@ -1,5 +1,6 @@
-//! Test-only: renders a card from a discovery read on stdin, so a kernel on
-//! an older pin can be shown through this card code (T-14137 acceptance).
+//! Test-only: renders a card from a discovery read on stdin, so the discovery
+//! of a kernel built on another cardo version can be shown through this card
+//! code.
 //!
 //! `card_render OWNER [MODULE] < discovery.json`, where the JSON is a whole
 //! `registry.discover` result with optional `guides` (`{name, provider,

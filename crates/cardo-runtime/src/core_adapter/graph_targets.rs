@@ -77,7 +77,8 @@ where
                 let mut readback = crate::perf::span("owner.readback", || {
                     Self::readback_inner(graph, extent, receipt)
                 });
-                // A closed graph has no current history to observe (§6.1).
+                // A closed graph has no current history to observe
+                // (wire v3 §6.1).
                 if kind == ChangeKind::GraphClosed {
                     readback.history = None;
                 }

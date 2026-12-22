@@ -1,11 +1,12 @@
-//! S5: ledger-backed ingest (docs/cardo-projections-v1.md §2, §3).
+//! Ledger-backed ingest (`docs/cardo-projections-v1.md` §2, §3).
 //!
 //! [`LedgerIngest`] is a [`WorkerCall`] for one ingest operation, registered
 //! with [`CoreAdapter::in_process_worker`](crate::core_adapter::CoreAdapter::in_process_worker).
-//! It is spec 1's cursor rule run by the ingest scheduler: the cursor lives
-//! in the graph's `cardo.ingest_cursor` node, and every step past the
-//! bootstrap goes through [`next_step`]. A [`Projector`] never folds deltas:
-//! each row names keys, and the projector re-reads their current state.
+//! It follows the same cursor rule as a cursored subscription, run by the
+//! ingest scheduler: the cursor lives in the graph's `cardo.ingest_cursor`
+//! node, and every step past the bootstrap goes through [`next_step`]. A
+//! [`Projector`] never folds deltas: each row names keys, and the projector
+//! re-reads their current state.
 
 use super::{BindingKey, IngestWaker};
 use crate::core_adapter::WorkerCall;
@@ -43,8 +44,13 @@ pub trait Projector: Send {
 /// position the state was read at.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BootstrapPage {
+    /// The page's edits, in an ingest operation's answer format
+    /// (`docs/cardo-ingest-v1.md` §3.1).
     pub edits: Vec<Value>,
+    /// The next page's token; `None` on the last page.
     pub next: Option<Value>,
+    /// The ledger position the state was read at. Only a bootstrap's first
+    /// page supplies the cursor; later pages' values are ignored.
     pub at: Cursor,
 }
 
@@ -52,7 +58,10 @@ pub struct BootstrapPage {
 /// prefix, they cover.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Applied {
+    /// The edits for the rows handled, in the same format as
+    /// [`BootstrapPage::edits`].
     pub edits: Vec<Value>,
+    /// How many rows, counted from the first, the edits cover. At least one.
     pub handled: usize,
 }
 
@@ -60,11 +69,14 @@ pub struct Applied {
 /// off; the cursor stays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectorError {
+    /// The error code the run settles with.
     pub code: String,
+    /// What went wrong, in words.
     pub message: String,
 }
 
 impl ProjectorError {
+    /// A refusal with this code and message.
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),

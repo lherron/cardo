@@ -1,4 +1,4 @@
-//! Queued batches: `graph.batch` (design `cardo-lattice-v1.md` §5.7, wire v3
+//! Queued batches: `graph.batch` (`docs/cardo-lattice-v1.md` §5.7, wire v3
 //! §7.1). The owner calls it `document.batch`; protocol 3's wire names it.
 //!
 //! The calls apply in order to one candidate (`cardo_core::Batch`), each
@@ -344,9 +344,9 @@ where
                 op,
             ));
         };
-        // A call never carries a fence: the batch carries it (§5.7). So a
+        // A call never carries a fence: the batch carries it (lattice §5.7). So a
         // non-base operation's declared `target` is its input on every route
-        // into a batch, native, wire, cached or not (§5.8).
+        // into a batch, native, wire, cached or not (lattice §5.8).
         let registry = self.registry.snapshot();
         let target_input = registry.operations().get(op).is_some_and(|entry|
             entry.provider != "cardo" && matches!(&entry.declaration.input, cardo_core::Schema::Object(schema) if schema.fields.contains_key("target")));

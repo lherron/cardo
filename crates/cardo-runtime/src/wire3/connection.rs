@@ -397,7 +397,7 @@ pub(crate) fn connection(stream: Socket, single: Option<Endpoint>, owners: &Owne
 }
 
 /// A `graph.batch` call naming one of the router's host operations, which
-/// are unfenced and served off the owner, so no batch runs them (design
+/// are unfenced and served off the owner, so no batch runs them (lattice
 /// §5.7). The owner judges every other call.
 fn host_call(owners: &Owners, args: &Value) -> Option<Refusal> {
     let calls = args.get("calls")?.as_array()?;
@@ -487,7 +487,7 @@ fn host(
 }
 
 /// The generation observed after answering: clients refresh their catalogue
-/// before their next call when this moves (lattice v1 §7).
+/// before their next call when this moves (lattice §7).
 fn with_generation(mut reply: Value, client: &KernelClient) -> Value {
     let generation = match client.inspect_registry() {
         Ok(Some(registry)) => Some(registry.generation()),

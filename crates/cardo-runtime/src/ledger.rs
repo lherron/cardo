@@ -1,13 +1,13 @@
 //! Ledger sources on the wire (`docs/cardo-wire-v3.md` §13).
 //!
-//! A product registers S1 [`LedgerSource`]s when it composes the kernel.
+//! A product registers [`LedgerSource`]s when it composes the kernel.
 //! Discovery declares each one (`durability: ledger`) beside the kernel's own
 //! ring stream (`kernel`, `durability: ring`). `events.subscribe {source}`
 //! streams one source per connection, from the ledger's own `{incarnation,
 //! seq}` cursor. Replay and live are one `read_after` loop on the
 //! connection's thread: a read that returned rows reads again at once, and
-//! only an empty read waits for the source's wake or the poll (S3's rule,
-//! `cardo-subscriptions-v1.md` §5.4). The ring is never consulted for a
+//! only an empty read waits for the source's wake or the poll
+//! (`docs/cardo-subscriptions-v1.md` §5.4). The ring is never consulted for a
 //! ledger source, and the owner thread never reads one.
 
 use crate::wire3::transport::Socket;
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
-/// The kernel's own stream (§3.1–§3.6), the default `source`.
+/// The kernel's own event stream (wire v3 §11), the default `source`.
 pub const KERNEL: &str = "kernel";
 /// Rows per `read_after`.
 const BATCH: usize = 256;
@@ -38,7 +38,7 @@ struct Registered {
     retention: String,
 }
 
-/// The ledger sources a kernel serves (§3.7 R1). The product builds one and
+/// The ledger sources a kernel serves (wire v3 §13). The product builds one and
 /// hands clones to [`CoreAdapter::ledger_sources`](crate::core_adapter::CoreAdapter::ledger_sources)
 /// for discovery and to [`WireServer::with_ledger_sources`](crate::wire3::WireServer::with_ledger_sources)
 /// to serve them.
@@ -48,6 +48,7 @@ pub struct LedgerSources {
 }
 
 impl LedgerSources {
+    /// An empty set.
     pub fn new() -> Self {
         Self::default()
     }
@@ -98,8 +99,10 @@ impl LedgerSources {
             .contains_key(name)
     }
 
-    /// Publish a directory's sources as one change. Existing subscriptions
-    /// retain their admitted readers; new admissions see either complete set.
+    /// Replace the sources named in `removed` with `added`, each a source, its
+    /// filter schema and its retention in words, as one change. Existing
+    /// subscriptions retain their admitted readers; new admissions see either
+    /// complete set.
     pub fn replace(
         &self,
         removed: &[String],
@@ -143,9 +146,8 @@ impl LedgerSources {
             .remove(name);
     }
 
-    /// Discovery's `sources` (R2): `kernel` with `ring` as its retention,
-    /// and each ledger source, sorted by name.
-    /// Public declaration projection for an App or owner discovery snapshot.
+    /// Discovery's `sources`: `kernel` with `ring` as its retention, and each
+    /// ledger source, sorted by name.
     pub fn discovery(&self, ring: &Value) -> Value {
         let mut entries: Vec<Value> = self
             .sources
@@ -206,7 +208,7 @@ fn source_failure(id: &Value, name: &str, failure: SourceError) -> Value {
     }
 }
 
-/// Admits `events.subscribe {source, after?, incarnation?, filter?}` (R4).
+/// Admits `events.subscribe {source, after?, incarnation?, filter?}`.
 /// The reply on success; on a refusal, the answer to write. A refusal leaves
 /// the connection unsubscribed.
 pub(crate) fn admit(
@@ -376,7 +378,7 @@ fn row_line(name: &str, incarnation: &str, row: &LedgerRow) -> Value {
 }
 
 /// Streams an admitted subscription until the client leaves, the socket is
-/// shut down, or the cursor stops being valid (R5). The connection's other
+/// shut down, or the cursor stops being valid. The connection's other
 /// lines are answered `connection_subscribed`, as on the kernel's stream.
 pub(crate) fn stream_until<R, T>(
     reader: &mut BufReader<R>,
@@ -434,7 +436,7 @@ fn pump(writer: &Mutex<Socket>, stopped: &AtomicBool, admitted: Admitted) {
                     backoff = POLL;
                     batch
                 }
-                // Retried, never skipped (R5).
+                // Retried, never skipped.
                 Err(_) => {
                     let _ = wake.wait(backoff);
                     backoff = (backoff * 2).min(BACKOFF_MAX);

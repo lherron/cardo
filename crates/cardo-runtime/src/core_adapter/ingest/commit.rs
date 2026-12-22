@@ -180,9 +180,9 @@ where
                 Err(failure) => return error(&failure.code, &failure.message),
             };
         // A binding removes only what it holds or what no binding holds. Two
-        // bindings can project one natural key (an HRC peer's stale session
-        // for a scope homed elsewhere); either's remove, explicit or expired,
-        // would delete the other's live node and refuse on its children.
+        // bindings can project one natural key (one source holds a stale copy
+        // of a record another source owns); either's remove, explicit or
+        // expired, would delete the other's live node and refuse on its children.
         let foreign: BTreeSet<Key> = self
             .graphs
             .get(&run.key.0)

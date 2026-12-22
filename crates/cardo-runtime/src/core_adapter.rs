@@ -1,5 +1,6 @@
-//! Core graphs and operation bindings on the existing service owner.
-//! Extension calls leave the owner through a per-graph write lane.
+//! Binds core graphs and operations to the owner thread that
+//! [`crate::service`] runs. [`CoreAdapter`] holds the open graphs, the registry
+//! and the providers' workers. Worker calls run off the owner thread.
 
 pub mod batch;
 mod derived_reports;
@@ -49,9 +50,12 @@ use std::time::Duration;
 /// One replaceable, bounded extension call. The process backend kills a timed
 /// out child; the owner discards its staged candidate on every error.
 pub trait WorkerCall: Send {
+    /// Tells the worker its owner's name and how to announce changes. Called
+    /// before the first registry snapshot, only on an owner that
+    /// [`CoreAdapter::owner_name`] named.
     fn owner_context(&mut self, _name: &str, _announcer: Announcer) {}
 
-    /// Install this call's immutable registry generation. Directory processes
+    /// Install this call's immutable registry generation. Module processes
     /// send it once per generation, never as part of each operation's input.
     fn registry(
         &mut self,
@@ -61,6 +65,8 @@ pub trait WorkerCall: Send {
         Ok(())
     }
 
+    /// Runs `operation` on `input` and answers its result or refusal. The call
+    /// is bounded by `timeout`.
     fn call(
         &mut self,
         operation: &str,
@@ -73,11 +79,14 @@ pub trait WorkerCall: Send {
         None
     }
 
-    /// Captured without taking the serial worker lock at dispatch time.
+    /// Makes independent workers for calls that need not wait for the serial
+    /// one. It is captured when the worker starts, so dispatch takes no lock
+    /// on the serial worker.
     fn fork_factory(&self) -> Option<CallFactory> {
         None
     }
-    /// Existing factories ignore owner-event attribution unless they opt in.
+    /// [`fork_factory`](Self::fork_factory) with the command's id, which a
+    /// worker overrides to attribute its events. The default ignores the id.
     fn contextual_fork_factory(&self) -> Option<ContextualCallFactory> {
         self.fork_factory().map(|factory| {
             Arc::new(move |op: &str, caller: &Value, _command| factory(op, caller))
@@ -88,8 +97,13 @@ pub trait WorkerCall: Send {
     fn call_cancel(&self) -> Option<CallCancel> {
         None
     }
+    /// Ends the worker. Called off the owner thread, after any call in
+    /// progress, when the worker is replaced, its provider is disabled or the
+    /// owner stops.
     fn shutdown(&mut self);
-    /// Pure internal rewrite, absent from operation discovery and wire dispatch.
+    /// Rewrites one node's payload from schema version `from` to the next.
+    /// `None` when the worker has no such migration. It is internal: discovery
+    /// doesn't list it and the wire can't call it.
     fn migrate(
         &mut self,
         _type_name: &str,
@@ -100,26 +114,30 @@ pub trait WorkerCall: Send {
         None
     }
 
+    /// A handle that kills a call in progress from another thread. `None` when
+    /// the worker can't be killed.
     fn abort_handle(&self) -> Option<WorkerAbort> {
         None
     }
     /// Called on the call's thread once its completion has been handed to
     /// the owner. A request the owner receives after this sees the call's
-    /// outcome applied first, which is how a directory's unload drains
-    /// (cardo-app `dir.rs`).
+    /// outcome applied first, which is how a module's unload drains.
     fn finished(&mut self) {}
 }
 
-/// A change the app announces on the owner's event stream from outside a
-/// command: a directory's hot reload and a program's warm restart (design
-/// `cardo-lattice-v1.md` §3.6). The owner emits each on its next poll, which
-/// the announcement wakes.
+/// A change the kernel announces on the owner's event stream from outside a
+/// command: a module's hot reload, a program's warm restart
+/// (`docs/cardo-lattice-v1.md` §3.6) or a tracked call's progress (§3.10). The
+/// owner emits each on its next poll, which the announcement wakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Announcement {
     /// `registry.reloaded`.
     RegistryReloaded,
+    /// `call.started`: a tracked call was admitted.
     CallStarted,
+    /// `call.progress`: a tracked call reported progress.
     CallProgress,
+    /// `call.ended`: a tracked call finished, failed or was cancelled.
     CallEnded,
     /// `program.restarted`.
     ProgramRestarted,
@@ -166,15 +184,21 @@ impl<T: WorkerBackend> WorkerCall for T {
     }
 }
 
+/// What a Rust handler answers.
 pub struct OperationResult<E> {
+    /// The result, checked against the operation's output schema.
     pub value: Value,
+    /// The edits to commit; `None` proposes nothing. A read operation that
+    /// proposes edits refuses.
     pub edits: Option<Vec<E>>,
 }
 
 impl<E> OperationResult<E> {
+    /// A result that proposes no edits.
     pub fn read(value: Value) -> Self {
         Self { value, edits: None }
     }
+    /// A result with the edits to commit.
     pub fn write(value: Value, edits: Vec<E>) -> Self {
         Self {
             value,
@@ -183,8 +207,9 @@ impl<E> OperationResult<E> {
     }
 }
 
-/// Product composition supplies its domain and a strict decoder for worker
-/// proposed edits. No domain vocabulary is compiled into this crate.
+/// The [`DispatchAdapter`] for core graphs: one owner's open graphs, registry
+/// and workers. A product supplies its rules `D` and a strict decoder for the
+/// edits workers propose. No domain vocabulary is compiled into this crate.
 pub struct CoreAdapter<D: Rules + Send + 'static>
 where
     D::Edit: Send,
@@ -261,9 +286,10 @@ where
     clock: crate::clock::Clock,
     /// Graphs only ingest may write (projections v1 §5).
     ingest_only: BTreeSet<String>,
-    /// Each graph's last `bootstrapping` flag (§5, R2), for R3's events.
+    /// Each graph's last `bootstrapping` flag (projections v1 §5), so a
+    /// change of it is an event.
     flags: BTreeMap<String, bool>,
-    /// The deadline of one `graph.batch`, in seconds (design §5.7).
+    /// The deadline of one `graph.batch`, in seconds (lattice §5.7).
     batch_seconds: u64,
     batch_cache: bool,
     batch_connections: Vec<std::sync::Weak<Mutex<Option<Box<dyn std::any::Any + Send>>>>>,
@@ -289,22 +315,28 @@ struct SourceBinding {
     process: SourceProcess,
 }
 
-/// Makes an in-process worker (projections v1 §1, B1).
+/// Makes an in-process worker (projections v1 §1).
 pub type WorkerFactory = Arc<dyn Fn() -> Box<dyn WorkerCall> + Send + Sync>;
 
-/// Makes an independent worker for one operation, or selects the serial worker.
+/// Makes an independent worker for one call, given its operation and caller.
+/// `None` selects the provider's serial worker.
 pub type CallFactory =
     Arc<dyn Fn(&str, &Value) -> Result<Option<Box<dyn WorkerCall>>, DispatchFailure> + Send + Sync>;
 
+/// A [`CallFactory`] that also receives the id of the command it serves.
 pub type ContextualCallFactory = Arc<
     dyn Fn(&str, &Value, CommandId) -> Result<Option<Box<dyn WorkerCall>>, DispatchFailure>
         + Send
         + Sync,
 >;
 
+/// Queues one call: its operation, input, timeout and completion.
 pub type QueuedCalls = Arc<dyn Fn(String, Value, Duration, CallCompletion) + Send + Sync>;
+/// Takes a queued call's answer, once.
 pub type CallCompletion = Box<dyn FnOnce(Result<Value, DispatchFailure>) + Send>;
 
+/// Cancels one independent call and answers the refusal its command settles
+/// with.
 pub type CallCancel = Arc<dyn Fn() -> DispatchFailure + Send + Sync>;
 
 struct WorkerInstance {
@@ -395,6 +427,9 @@ impl<D: Rules + Send + 'static> CoreAdapter<D>
 where
     D::Edit: Send,
 {
+    /// An adapter with no graphs and only cardo's base declarations. `rules`
+    /// makes the validation each graph uses, `decode_edits` reads the edits a
+    /// worker proposes, and `timeout` bounds each worker call.
     pub fn new(
         rules: impl Fn() -> D + Send + Sync + 'static,
         decode_edits: impl Fn(Value) -> Result<Vec<D::Edit>, Refusal> + Send + Sync + 'static,
@@ -459,7 +494,7 @@ where
             waker: Arc::default(),
         }
     }
-    /// A sender of [`Announcement`]s to this owner, for the app to keep.
+    /// A sender of [`Announcement`]s to this owner, for the kernel to keep.
     pub fn announcer(&self) -> Announcer {
         Announcer {
             sender: self.announced.0.clone(),
@@ -472,11 +507,15 @@ where
         self.clock = clock;
         self
     }
+    /// The saved-file format. Without one, reading saved content, per-commit
+    /// persistence and saving refuse `format_required`.
     pub fn with_format(mut self, format: Format) -> Self {
         self.format = Some(format);
         self
     }
 
+    /// Bind a Rust handler to an operation. A second handler for the same
+    /// operation refuses `duplicate_operation`.
     pub fn bind(
         &mut self,
         binding: OperationBinding<Graph<D>, Context, OperationResult<D::Edit>, Refusal>,
@@ -506,7 +545,7 @@ where
         self.worker_configs.insert(provider, config);
     }
     /// Register a provider whose calls a Rust [`WorkerCall`] answers in this
-    /// process (projections v1 §1, B1), with [`worker`](Self::worker)'s
+    /// process (projections v1 §1), with [`worker`](Self::worker)'s
     /// lifecycle: `factory` makes it on enable and again on reload. Calls
     /// run off the owner thread, and a panic in one ends the process. cardo
     /// can't kill a thread, so the worker honours the `timeout` it is passed
@@ -521,7 +560,8 @@ where
         self.worker_configs.remove(&provider);
         self.in_process.insert(provider, Arc::new(factory));
     }
-    /// An independent operation, using sourced snapshot and result semantics.
+    /// Serve one operation with its own worker, apart from its provider's. Its
+    /// calls are served like a [`WorkerSource`]'s.
     pub fn call_worker(&mut self, operation: String, call: Box<dyn WorkerCall>) {
         self.call_workers.insert(
             operation,
@@ -534,9 +574,9 @@ where
         );
     }
 
-    /// Whether directory proposals may use the supplied app edit decoder.
-    /// Hosts with only the generic core decoder disable this to retain the
-    /// directory unknown-kind refusal.
+    /// Whether a module's proposals may use the product's edit decoder; true by
+    /// default. A kernel with only the core decoder turns this off, so an
+    /// unknown edit kind in a module's proposal is refused as such.
     pub fn with_sourced_app_edits(mut self, enabled: bool) -> Self {
         self.sourced_app_edits = enabled;
         self
@@ -545,28 +585,36 @@ where
     /// Workers for providers enabled at run time, asked for by provider
     /// name at `registry.enable` and `registry.reload` when no configured
     /// or in-process worker serves it. Such calls hold no lane and propose
-    /// core or app edits under recorded reads (`sourced.rs`).
+    /// core or product edits under recorded reads (`sourced.rs`).
     pub fn worker_source(&mut self, source: WorkerSource) {
         self.worker_source = Some(source);
     }
-    /// Publish companion state only after a registry mutation succeeds, in
-    /// the owner lane. The boolean is false for disable.
+    /// Call `changed` on the owner thread after this adapter enables, reloads
+    /// or disables a provider, with the provider, whether it is enabled, and
+    /// the new generation. Not called when [`app_registry`](Self::app_registry)
+    /// moved those operations to a coordinator.
     pub fn registry_changed(&mut self, changed: Arc<dyn Fn(&str, bool, u64) + Send + Sync>) {
         self.registry_changed = Some(changed);
     }
-    /// Graph-owned whole-graph rules, enforced by Graph on loads and stages.
+    /// Whole-graph rules added to every graph, open now or later. Each graph
+    /// enforces them on loads and stages.
     pub fn graph_validator(&mut self, validator: cardo_core::graph::GraphValidator) {
         for graph in self.graphs.values_mut() {
             graph.set_validator(Some(validator.clone()));
         }
         self.graph_validator = Some(validator);
     }
+    /// The name later passed to workers' [`WorkerCall::owner_context`].
     pub fn owner_name(&mut self, name: &str) {
         self.owner_name = Some(name.into());
     }
+    /// A copy of the current registry.
     pub fn registry_catalog(&self) -> Registry {
         self.registry.clone()
     }
+    /// Start from a kernel's shared `registry`, and send each `registry.enable`,
+    /// `registry.reload` and `registry.disable` to `coordinator`, which runs on
+    /// its own thread.
     pub fn app_registry(
         &mut self,
         registry: Registry,
@@ -575,12 +623,14 @@ where
         self.registry = registry;
         self.registry_coordinator = Some(coordinator);
     }
-    /// Process-only admission state for configured operations whose
-    /// programs have yet to publish their declarations.
+    /// Names the operations whose programs have yet to publish their
+    /// declarations. A call to one refuses `program_unavailable`.
     pub fn pending_programs(&mut self, pending: Arc<dyn Fn() -> BTreeSet<String> + Send + Sync>) {
         self.pending_programs = Some(pending);
     }
 
+    /// Start a worker for each provider in `endpoints` and give it the current
+    /// registry. Their calls are served like a [`WorkerSource`]'s.
     pub fn app_endpoints(
         &mut self,
         endpoints: &BTreeMap<String, WorkerFactory>,
@@ -605,8 +655,8 @@ where
         Ok(())
     }
     /// Starts a worker for each provider with operations this owner has no
-    /// local handler for. A single-owner App must serve its whole registry,
-    /// so a provider without a worker refuses. A routed App's owners serve
+    /// local handler for. A single-owner kernel must serve its whole registry,
+    /// so a provider without a worker refuses. A routed kernel's owners serve
     /// different parts of the shared registry (lattice §9.2.2): an
     /// operation with no local handler and no worker is unserved on that
     /// owner, and a call to it refuses `worker_unknown`.
@@ -639,7 +689,8 @@ where
         self.publish_registry();
         Ok(())
     }
-    /// Product-supplied process environment used by declared source entries.
+    /// The process configuration that `provider`'s declared ingest sources run
+    /// under (ingest spec §5).
     pub fn source_worker(&mut self, provider: impl Into<String>, config: WorkerConfiguration) {
         self.source_workers.insert(provider.into(), config);
     }
@@ -648,19 +699,21 @@ where
     pub fn ledger_sources(&mut self, sources: crate::ledger::LedgerSources) {
         self.ledger_sources = sources;
     }
-    /// Installs one derived-work service on this owner.
+    /// Installs this owner's derived-work service. Panics if it has one.
     pub fn derived(&mut self, service: impl crate::derived::DerivedWork<D> + 'static) {
         assert!(self.derived.is_none(), "one derived service per owner");
         self.derived = Some(Box::new(service));
     }
 
-    /// Final app directories, also used by provider reloads.
+    /// Tells the derived-work service the kernel's module directories.
     pub fn derived_directories(&mut self, directories: &[PathBuf]) {
         if let Some(service) = &mut self.derived {
             service.directories(directories);
         }
     }
 
+    /// How derived work reads from providers: `reads` makes the capability for
+    /// one registry snapshot.
     pub fn provider_reads(
         &mut self,
         reads: Arc<

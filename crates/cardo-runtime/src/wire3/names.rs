@@ -8,7 +8,7 @@
 //! (`docs/cardo-wire-v3.md` §1). Nothing here renames a node's payload, a
 //! provider's own input or output, or the saved file.
 //!
-//! Every violation leaving the wire carries a `fix` sentence (design §6.2):
+//! Every violation leaving the wire carries a `fix` sentence (lattice §6.2):
 //! the one core gave, phrased from its advisory `{use}`/`{expected}` value,
 //! or the code's own advice. A provider's violation with none is logged as
 //! `provider_contract_violation` and receives a discovery/readback remedy.
@@ -31,7 +31,7 @@ const OPS: &[(&str, &str)] = &[
     ("graph.undo", "document.undo"),
 ];
 
-/// Protocol 3's own codes for a queued batch (`graph.batch`, design §5.7).
+/// Protocol 3's own codes for a queued batch (`graph.batch`, lattice §5.7).
 const BATCH_CODES: &[(&str, &str)] = &[
     (
         "check_missing",
@@ -234,7 +234,7 @@ pub(super) fn request_in(
 }
 
 /// Protocol 3 refuses a provider whose operation has an input field with no
-/// description (design §6.1). Declarations that do not parse are left to the
+/// description (lattice §6.1). Declarations that do not parse are left to the
 /// owner, which refuses them in full.
 fn undescribed(args: &Value) -> Result<(), Refusal> {
     let Ok(declarations) = cardo_core::ProviderDeclarations::from_json(args) else {
@@ -748,14 +748,15 @@ fn fix(code: &str, rule: &str, path: &str, advisory: Option<&Value>) -> String {
 }
 
 /// A message that is a JSON object or array: structured data a provider may
-/// not carry there (design §6.2).
+/// not carry there (lattice §6.2).
 fn structured(message: &str) -> bool {
     let text = message.trim();
     (text.starts_with('{') || text.starts_with('['))
         && serde_json::from_str::<Value>(text).is_ok_and(|v| v.is_object() || v.is_array())
 }
 
-/// The kernel log's line for a provider that broke §6.2's refusal contract.
+/// The kernel log's line for a provider that broke lattice §6.2's refusal
+/// contract.
 fn contract_violation(code: &str, rule: &str, path: &str, reason: &str) {
     perf::emit_log(json!({
         "ts": crate::clock::format_rfc3339(crate::clock::millis(std::time::SystemTime::now())),

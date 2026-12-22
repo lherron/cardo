@@ -1,7 +1,9 @@
-//! The ingest runtime's run state (ingest spec §4, §6, §7): bindings, wake
-//! coalescing, backoff and the safety-net schedule. The owner drives it; a
-//! provider never sees it. Runs themselves are started and committed by the
-//! adapter that owns the graphs ([`crate::core_adapter`]).
+//! The run state of ingest bindings (`docs/cardo-ingest-v1.md` §4, §6, §7):
+//! wake coalescing, backoff and the safety-net schedule. A binding is what the
+//! docs call a feed: a named link from a source to a graph through an ingest
+//! operation. The owner drives this state; a provider never sees it. Runs
+//! themselves are started and committed by the adapter that owns the graphs
+//! ([`crate::core_adapter`]).
 //!
 //! [`LedgerIngest`] is the ledger-backed ingest provider over a
 //! [`Projector`] (docs/cardo-projections-v1.md §2).
@@ -19,7 +21,10 @@ use std::time::{Duration, Instant};
 
 /// The most edits one ingest call may return; `more` asks for another run.
 pub const INGEST_LIMIT: usize = 1000;
+/// The safety-net interval, in ms, of a binding attached without `interval_ms`
+/// (ingest spec §6).
 pub const DEFAULT_INTERVAL_MS: u64 = 60_000;
+/// The smallest `interval_ms` or `resync_every_ms` an attach accepts.
 pub const MIN_INTERVAL_MS: u64 = 1_000;
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
@@ -29,7 +34,7 @@ pub fn cursor_id(binding: &str) -> String {
     format!("ingest-cursor:{binding}")
 }
 
-/// A binding is named per graph.
+/// A graph's id and a binding's name, which is unique within that graph.
 pub type BindingKey = (String, String);
 
 /// Wakes a binding from outside the owner: a source supervisor, a hook, a
@@ -59,10 +64,15 @@ impl IngestWaker {
     }
 }
 
+/// Whether a binding is running, and whether it must run again (ingest
+/// spec §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunState {
+    /// No run is in flight.
     Idle,
+    /// A run is in flight.
     Running,
+    /// A run is in flight and a wake arrived during it, so another follows.
     RunningDirty,
 }
 
@@ -81,12 +91,18 @@ impl RunState {
 pub enum Settled {
     /// Edits and the cursor committed.
     Committed {
+        /// The commit's receipt.
         receipt_id: String,
         /// The receipt's cause (`docs/cardo-wire-v3.md` §18).
         cause: Option<Value>,
+        /// How many edits committed, not counting the cursor's own.
         edits: usize,
+        /// How many nodes this run newly refused or refused again (ingest
+        /// spec §3.3).
         quarantined: usize,
+        /// Whether the commit moved the cursor.
         cursor_changed: bool,
+        /// Whether the provider asked for another run at once.
         more: bool,
     },
     /// Nothing new: no edits and the same cursor, so no commit.
@@ -94,15 +110,21 @@ pub enum Settled {
     /// The provider could not read its cursor; the binding was reset and
     /// bootstraps next.
     Reset {
+        /// The reset commit's receipt; `None` when there was nothing to
+        /// remove.
         receipt_id: Option<String>,
     },
     /// The cursor moved, the graph was reset or the registry changed
     /// during the call: the batch was dropped and the binding runs again.
     Discarded {
+        /// What changed during the call, in words.
         reason: String,
     },
+    /// The provider failed or the batch was refused. Nothing committed.
     Error {
+        /// The refusal's code.
         code: String,
+        /// The refusal's message.
         message: String,
     },
 }
@@ -196,7 +218,9 @@ pub enum RunKind {
 pub struct Pass {
     /// The next page's token; `null` before the first page.
     pub page: Value,
+    /// When the pass started, in ms since the epoch.
     pub started_at_ms: u64,
+    /// How many of its pages have settled.
     pub pages: u64,
     /// Every `(type, key)` an upsert of this binding committed since the
     /// pass started, by a page or a steady-state call.
@@ -205,9 +229,13 @@ pub struct Pass {
     pub added: u64,
 }
 
+/// One attached binding and its run state.
 pub struct Binding {
+    /// The ingest operation its runs call.
     pub operation: String,
+    /// The `config` it was attached with, passed to every call.
     pub config: Value,
+    /// How long after its last settled run it runs again without a wake.
     pub interval: Duration,
     /// How often a resync pass runs; `None` is off, the default.
     pub resync_every: Option<Duration>,
@@ -256,14 +284,15 @@ pub struct Binding {
     source_retry_at: Option<Instant>,
 }
 
-/// Retained failure evidence for an app's protocol 3 health view. The legacy
-/// ingest status serialization remains unchanged.
+/// Each binding's last failed run and its number of failed runs, for a
+/// kernel's health view. `ingest.status` does not carry them.
 #[derive(Clone, Default)]
 pub struct Diagnostics {
     failures: Arc<Mutex<BTreeMap<BindingKey, (Value, u64)>>>,
 }
 impl Diagnostics {
-    /// Add protocol 3 health evidence to the owner's binding snapshots.
+    /// Add `last_failure` (`{at_ms, code, message}` or `null`) and
+    /// `failed_runs` to each binding status in the array `feeds`.
     pub fn enrich(&self, feeds: &mut Value) {
         let failures = self.failures.lock().unwrap_or_else(|p| p.into_inner());
         for feed in feeds.as_array_mut().into_iter().flatten() {
@@ -304,10 +333,12 @@ impl Default for Bindings {
 }
 
 impl Bindings {
+    /// A handle to these bindings' recorded failures. Clones share them.
     pub fn diagnostics(&self) -> Diagnostics {
         self.diagnostics.clone()
     }
 
+    /// A handle that wakes these bindings from any thread.
     pub fn waker(&self) -> IngestWaker {
         IngestWaker {
             sender: self.wakes.0.clone(),
@@ -446,7 +477,7 @@ impl Bindings {
         binding.resync_due = binding.resync_every.map(|every| Instant::now() + every);
     }
 
-    /// The earliest pending `live_until` of the binding's nodes.
+    /// Set the earliest pending `live_until` of the binding's nodes.
     pub fn sweep_at(&mut self, key: &BindingKey, at: Option<i64>) {
         if let Some(binding) = self.bindings.get_mut(key) {
             binding.sweep_at = at;
@@ -460,6 +491,8 @@ impl Bindings {
         }
     }
 
+    /// Remove a binding and its recorded failures; false when it wasn't
+    /// attached. A run in flight is dropped when it answers.
     pub fn detach(&mut self, key: &BindingKey) -> bool {
         self.diagnostics
             .failures
@@ -469,6 +502,7 @@ impl Bindings {
         self.bindings.remove(key).is_some()
     }
 
+    /// Remove every binding of a graph, and their recorded failures.
     pub fn detach_graph(&mut self, graph_id: &str) {
         self.diagnostics
             .failures
@@ -478,10 +512,13 @@ impl Bindings {
         self.bindings.retain(|(graph, _), _| graph != graph_id);
     }
 
+    /// The binding attached under `key`.
     pub fn get(&self, key: &BindingKey) -> Option<&Binding> {
         self.bindings.get(key)
     }
 
+    /// Record the state of a binding's source process, which `ingest.status`
+    /// reports as `source`. A nonzero `backoff_ms` counts down from now.
     pub fn source_state(&mut self, key: &BindingKey, source: Value) {
         if let Some(binding) = self.bindings.get_mut(key) {
             binding.source_retry_at = source["backoff_ms"]
@@ -492,6 +529,7 @@ impl Bindings {
         }
     }
 
+    /// The key of every attached binding, sorted.
     pub fn keys(&self) -> impl Iterator<Item = &BindingKey> {
         self.bindings.keys()
     }
@@ -521,7 +559,7 @@ impl Bindings {
     ///
     /// Unlike [`Bindings::wake`] it keeps the backoff, so a failing binding's
     /// retries double up to BACKOFF_MAX, and it asks for no step, so a failed
-    /// resync page is retried as that page (T-12556). `due` names only idle
+    /// resync page is retried as that page. `due` names only idle
     /// bindings. The retry itself is consumed; the next settle sets a new one.
     pub fn due_wake(&mut self, key: &BindingKey) -> bool {
         let Some(binding) = self.bindings.get_mut(key) else {
@@ -722,7 +760,7 @@ impl Bindings {
     /// The next deadline of the same idle bindings considered by `due`.
     /// Backoff overrides every other schedule; running bindings have none.
     /// Translate expiry sweeps using the adapter's wall clock, not the
-    /// process's system clock (hosts may supply a different clock).
+    /// process's system clock (a kernel may supply a different clock).
     pub fn next_deadline(&self, now: Instant, wall: i64) -> Option<Instant> {
         self.bindings
             .values()
@@ -763,8 +801,8 @@ impl Bindings {
                 let run_map = run.as_object_mut().expect("event is an object");
                 run_map.remove("document_id");
                 run_map.remove("binding");
-                // Quarantine is durable binding status, not an extension of
-                // the historical last_run shape (unit isolation §3).
+                // Quarantine is durable and lives on the cursor node, so
+                // `last_run` omits it (ingest spec §7).
                 run_map.remove("quarantined");
                 run_map.insert("started_at_ms".into(), json!(started_at_ms));
                 run_map.insert("settled_at_ms".into(), json!(settled_at_ms));

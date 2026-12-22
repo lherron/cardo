@@ -195,8 +195,8 @@ fn fence(
         ))
     })?;
     // Constant for the owner's life (`docs/cardo-wire-v3.md` §12). Reading it from the
-    // client costs nothing; a snapshot here was a Full readback of every
-    // graph on each fenced write (T-12539 measurement).
+    // client costs nothing; a snapshot here would read back every graph in
+    // full on each fenced write.
     let host_incarnation = client.host_incarnation();
     Ok(Some(match fence {
         Fence::WholeGraph(fence) => TargetFence {

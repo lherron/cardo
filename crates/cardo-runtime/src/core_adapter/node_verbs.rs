@@ -77,9 +77,9 @@ fn parse<T: DeserializeOwned>(arguments: Value) -> Result<T, DispatchFailure> {
     serde_json::from_value(arguments).map_err(|e| failure("invalid_input", &e.to_string()))
 }
 
-/// Refuses unless `type_name` is declared `edits: generic` (or, for a
-/// handler's proposal, `generic` is not required); nothing is staged
-/// before this check.
+/// Refuses unless `type_name` is declared `edits: generic`. With `generic`
+/// false, as for a handler's proposal, any declared type passes. Nothing is
+/// staged before this check. Answers the type's natural key.
 fn require_generic(
     type_name: &str,
     context: &Context,
@@ -111,7 +111,7 @@ fn key_field(path: &str) -> &str {
     path.split('.').next().unwrap_or(path)
 }
 
-/// The core edits one verb stages on `doms`'s candidate.
+/// The core edits one verb stages on `graph_data`.
 pub(super) fn edits(
     verb: &str,
     arguments: Value,
@@ -122,7 +122,7 @@ pub(super) fn edits(
 }
 
 /// [`edits`], where `generic` says whether the type must be declared
-/// `edits: generic`. A directory handler's proposal (`sourced.rs`) may
+/// `edits: generic`. A module handler's proposal (`sourced.rs`) may
 /// write any type, `handlers_only` included.
 pub(super) fn verb_edits(
     verb: &str,

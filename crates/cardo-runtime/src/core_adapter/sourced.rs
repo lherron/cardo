@@ -1,6 +1,6 @@
 //! Workers from a run-time source (`CoreAdapter::worker_source`): the
-//! handler process of a directory loaded into a running app (design
-//! `cardo-lattice-v1.md` §3.3, §3.8; cardo-app's `dir` module).
+//! handler process of a module loaded into a running kernel
+//! (`docs/cardo-lattice-v1.md` §3.3, §3.8; cardo-app's `dir` module).
 //!
 //! A provider whose worker comes from the source is served differently from
 //! a configured worker in three ways:
@@ -21,8 +21,8 @@
 //!   any other node rebases (wire v3 §5, lattice §3.3). The caller's own
 //!   fence is checked when the call is dispatched.
 //! - **Its edits use one vocabulary.** Core edits use `stage_core`;
-//!   app edits pass as one ordered list to the host decoder and use
-//!   ordinary staging. Both paths use the same premise and checks.
+//!   product edits pass as one ordered list to the product's decoder and
+//!   use ordinary staging. Both paths use the same premise and checks.
 //!
 //! The commit enters the graph's lane: a proposal that arrives while
 //! another command holds it parks and commits when the lane is handed on.
@@ -290,7 +290,7 @@ where
         }
         // A call that finished across a reload commits nothing it proposed:
         // only an unfenced or read call returns its result across one
-        // (design `cardo-lattice-v1.md` §3.6, calls in flight finish).
+        // (lattice §3.6, calls in flight finish).
         if sourced.generation != self.registry.generation() {
             return Err(failure(
                 "registry_generation_moved",
@@ -354,7 +354,7 @@ where
         result
     }
 
-    /// Keep a proposal whole: an app decoder may return one batch for
+    /// Keep a proposal whole: a product's decoder may return one batch for
     /// several wire edits. Core decoding still uses the current candidate.
     pub(super) fn decode_proposal(
         &self,
@@ -510,7 +510,7 @@ fn answered(value: Value, fence: Option<WholeGraphFence>) -> AdapterDispatchRepo
     }
 }
 
-/// Decode a directory proposal against its current candidate.
+/// Decode a module's proposal against its current candidate.
 pub(super) fn decode_edits(
     wire: Value,
     data: &cardo_core::graph_data::GraphData,

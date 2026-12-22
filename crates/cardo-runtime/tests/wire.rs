@@ -624,8 +624,8 @@ fn fuzz_lines(client: &KernelClient, discovery: &Value) -> Vec<Vec<u8>> {
     lines
 }
 
-/// A kernel socket is owner-only whatever the process umask (Foundry
-/// stage B, T-13727): no group or other bits.
+/// Only its user may open a kernel socket, whatever the process umask: no
+/// group or other bits.
 #[cfg(unix)]
 #[test]
 fn a_kernel_socket_is_owner_only() {

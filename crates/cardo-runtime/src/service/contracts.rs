@@ -159,13 +159,25 @@ pub struct DispatchFailure {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PersistenceIntent {
     /// A save to `destination`.
-    Save { destination: String },
+    Save {
+        /// The path to write to.
+        destination: String,
+    },
     /// A save-as to `destination`.
-    SaveAs { destination: String },
+    SaveAs {
+        /// The path to write to.
+        destination: String,
+    },
     /// A copy to `destination`.
-    Copy { destination: String },
+    Copy {
+        /// The path to write to.
+        destination: String,
+    },
     /// A load from `source`.
-    Load { source: String },
+    Load {
+        /// The path to read from.
+        source: String,
+    },
 }
 /// Process-only connection state. The wire owns its lifetime; commands may
 /// borrow it while executing. Its single opaque slot holds optional work
@@ -327,7 +339,10 @@ pub enum ExecutionCancel {
     /// The executor cannot stop work. It runs on, and its result is ignored.
     Unsupported,
     /// The executor could not stop the work; `failure` says why.
-    Failed { failure: ExecutorFailure },
+    Failed {
+        /// Why the executor could not stop it.
+        failure: ExecutorFailure,
+    },
 }
 /// How a cancel request ended.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -377,12 +392,21 @@ pub enum LifecycleOutcome {
     /// The request was not carried out: the caller is not the owner, another
     /// reset is active, or the adapter refused the shutdown policy. `failure`
     /// says which.
-    Refused { failure: DispatchFailure },
+    Refused {
+        /// Why it was refused.
+        failure: DispatchFailure,
+    },
     /// The request may have taken partial effect; `failure` says why.
-    Uncertain { failure: DispatchFailure },
+    Uncertain {
+        /// Why the outcome is unknown.
+        failure: DispatchFailure,
+    },
     /// The request could not be carried out, or a shutdown superseded it;
     /// `failure` says why.
-    Unavailable { failure: DispatchFailure },
+    Unavailable {
+        /// Why it could not be carried out.
+        failure: DispatchFailure,
+    },
 }
 /// How a request ended, by the kind of request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -860,7 +884,12 @@ pub enum ShutdownPersistence {
     /// Nothing was saved.
     NotSaved,
     /// `revision` was written to `destination`.
-    Saved { destination: String, revision: u64 },
+    Saved {
+        /// The path written to.
+        destination: String,
+        /// The graph revision that was saved.
+        revision: u64,
+    },
 }
 /// What one adapter call produced.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -888,7 +917,10 @@ pub enum AdapterCancelDisposition {
     Suppressed,
     /// The command ends with `outcome`, which the adapter had already
     /// determined.
-    AlreadyTerminal { outcome: CommandOutcome },
+    AlreadyTerminal {
+        /// How the command ended.
+        outcome: CommandOutcome,
+    },
 }
 /// What [`DispatchAdapter::cancel_work`] did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1109,7 +1141,10 @@ pub enum LifecycleRequest {
     /// Replace the resident work with a fresh incarnation and keep running.
     ResetActor,
     /// Stop for good, for `reason`.
-    Stop { reason: CloseReason },
+    Stop {
+        /// Why the owner is stopping.
+        reason: CloseReason,
+    },
 }
 /// Which request a participant failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

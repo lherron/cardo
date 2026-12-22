@@ -33,7 +33,9 @@ pub(super) fn tools(names: &[&str]) -> Vec<Value> {
 /// The event ring bound discovery reports (`docs/cardo-wire-v3.md` §11), per lane.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct RingBound {
+    /// The most event lines one lane keeps.
     pub events: usize,
+    /// The most serialized bytes one lane keeps.
     pub bytes: usize,
 }
 
@@ -112,6 +114,8 @@ pub(super) fn attaches(snapshot: &RegistrySnapshot) -> bool {
         .any(|item| item.declaration.attachable.is_some())
 }
 
+/// `registry.discover`'s protocol 2 answer for `snapshot`, without
+/// `subscriptions.status`.
 pub fn project(snapshot: &RegistrySnapshot, ring: RingBound) -> Value {
     project_with(snapshot, ring, false)
 }
@@ -217,7 +221,7 @@ pub(super) fn project_with(
                 value
             })
             .collect::<Vec<_>>(),
-        // Each lane is bounded on its own: one per open graph (§3.6).
+        // Each lane is bounded on its own: one per open graph (wire v3 §11).
         // The ring backs the live class (docs/cardo-subscriptions-v1.md §7).
         "ring": {"events": ring.events, "bytes": ring.bytes, "per": "document", "class": "live"},
         "operations": operations,
@@ -234,7 +238,7 @@ pub(super) fn project_with(
 }
 
 /// The base provider's discovery alone, as every kernel composes it: the
-/// built-ins that are the same in every app (no optional capability), the
+/// built-ins that are the same in every kernel (no optional capability), the
 /// base types, edit kinds and errors. The base card is built from it.
 pub(crate) fn base_catalog() -> Value {
     let registry = cardo_core::Registry::with_base(vec![base_declarations(
@@ -263,7 +267,7 @@ pub(super) fn is_built_in(name: &str) -> bool {
         || built_ins().iter().any(|built_in| built_in.name == owner)
 }
 
-/// Protocol 3's queued batch (design `cardo-lattice-v1.md` §5.7): the
+/// Protocol 3's queued batch (lattice §5.7): the
 /// `document.batch` built-in (`graph.batch` on the wire) and the deadline
 /// of one batch, `batch_seconds_max`. Protocol 2 has neither.
 pub(super) fn with_batch(discovery: &mut Value, seconds: u64) {
@@ -301,7 +305,9 @@ pub(super) fn with_batch(discovery: &mut Value, seconds: u64) {
     }
 }
 
-/// Shared protocol-3 declaration augmentation, without any owner projection.
+/// Adds to a discovery `catalog` what only protocol 3 reports about
+/// declarations: `replaces`, `address_fields`, guides and the queued batch.
+/// Facts about one owner, such as its open graphs, are not added here.
 pub fn protocol3(catalog: &mut Value, registry: &RegistrySnapshot, batch_seconds: u64) {
     for operation in catalog["operations"].as_array_mut().into_iter().flatten() {
         if let Some(entry) = operation["name"]

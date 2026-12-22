@@ -1,6 +1,6 @@
 use super::*;
 
-// T-12641: exercise real ingest calls, commits, stamps and the automatic clock
+// Exercise real ingest calls, commits, stamps and the automatic clock
 // sweep without a cascading reference that could hide parent-first deletion.
 struct ExpiryWorker(Arc<std::sync::Mutex<Vec<Value>>>);
 impl cardo_runtime::core_adapter::WorkerCall for ExpiryWorker {
@@ -148,7 +148,7 @@ fn expiry_case(class: &str) {
     } else {
         let mut edits = expiry_upserts("1970-01-01T00:00:00.500Z");
         if class == "split" {
-            // Live HRC shape: the provider resends only the parent, expired,
+            // The hard shape: the provider resends only the parent, expired,
             // then an unrelated live upsert; the sweep appends the expired
             // children after it, so no adjacent run holds the whole subtree.
             edits = vec![
@@ -222,8 +222,8 @@ fn expiry_hierarchy_split_parent_and_sweep() {
     expiry_case("split");
 }
 
-// Two bindings project the same natural key (HRC: a scope's home node and a
-// stale session for it on a peer). Neither the peer's expired observation
+// Two bindings project the same natural key: `home` owns the record and `peer`
+// holds a stale copy of it. Neither the peer's expired observation
 // nor its explicit remove may delete the node the home binding holds.
 struct OwnerWorker;
 impl cardo_runtime::core_adapter::WorkerCall for OwnerWorker {

@@ -113,12 +113,13 @@ impl<D: Rules + Send + 'static> CoreAdapter<D>
 where
     D::Edit: Send,
 {
-    /// Retained failure history for the owning app's health view.
+    /// The ingest bindings' recorded failures, for the kernel's health view.
     pub fn ingest_diagnostics(&self) -> crate::ingest::Diagnostics {
         self.ingest.diagnostics()
     }
 
-    /// The seam a source supervisor or any other waker uses (ingest §4).
+    /// Wakes a binding from any thread, as a source's supervisor does (ingest
+    /// spec §4).
     pub fn ingest_waker(&self) -> IngestWaker {
         self.ingest.waker()
     }
@@ -186,10 +187,11 @@ where
             "limit": INGEST_LIMIT,
         });
         match &kind {
-            // A pass's page: a fresh read of the next key range (§2.1).
+            // A pass's page: a fresh read of the next key range
+            // (projections v1 §2.1).
             RunKind::Page(page) => input["resync"] = json!({"page": page}),
             // Until it catches up, a reporting binding is told the target
-            // it sampled, or that it has none yet (§5).
+            // it sampled, or that it has none yet (projections v1 §5).
             RunKind::Step if reports && self.ingest.caught_up(key) == Some(false) => {
                 input["catch_up"] = json!({"target": self.ingest.catch_up_target(key).cloned()});
             }
@@ -260,7 +262,7 @@ where
             self.wake_binding(&key, &mut changes);
         }
         let wall = crate::clock::millis((self.clock)());
-        // A due binding keeps its backoff and asks for no step (T-12556);
+        // A due binding keeps its backoff and asks for no step;
         // only a real wake resets them.
         for key in self.ingest.due(Instant::now(), wall) {
             if self.ingest.due_wake(&key) {
@@ -327,9 +329,9 @@ where
         self.ingest.sweep_at(key, at);
     }
 
-    /// A rebuildable graph's `bootstrapping` flag (projections v1 §5,
-    /// R2): true until every binding has answered `caught_up: true` since
-    /// its last attach or reset. Only a graph whose every binding's
+    /// A rebuildable graph's `bootstrapping` flag (projections v1 §5):
+    /// true until every binding has answered `caught_up: true` since its
+    /// last attach or reset. Only a graph whose every binding's
     /// operation reports catch-up has one; an `ingest_only` graph has it
     /// from open, before any binding attaches.
     pub(super) fn bootstrapping(&self, graph_id: &str) -> Option<bool> {
@@ -349,7 +351,7 @@ where
         Some(!caught_up)
     }
 
-    /// Every change of the flag is a `document.bootstrapping` event (R3),
+    /// Every change of the flag is a `document.bootstrapping` event,
     /// in either direction.
     pub(super) fn update_bootstrapping(
         &mut self,

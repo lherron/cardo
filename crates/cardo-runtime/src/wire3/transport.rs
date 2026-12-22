@@ -45,9 +45,12 @@ pub struct WireServer {
 /// One stable address in a routed socket's inventory.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OwnerInfo {
+    /// The name a request puts in `owner`.
     pub name: String,
+    /// Whether the owner is running.
     pub started: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Labels of the clients attached to it; `None` when the router reports none.
     pub attached: Option<Vec<String>>,
 }
 
@@ -56,24 +59,26 @@ pub struct OwnerInfo {
 pub struct ConnectionId(pub(crate) u64);
 
 impl ConnectionId {
-    /// The id a host uses for a call it makes itself, never a socket's.
+    /// The id a kernel uses for a call it makes itself, never a socket's.
     pub const HOST: ConnectionId = ConnectionId(u64::MAX);
 }
 
-/// A router refusal, including host-supplied recovery details.
+/// A router's refusal: code, message and details.
 pub type Refusal = DispatchFailure;
 
 /// Product-owned inventory and lazy owner resolution.
 /// Names must keep referring to the same retained owner while served.
 pub trait OwnerRouter: Send + Sync {
-    /// Protocol 3 admission. The result replaces the envelope's caller.
+    /// Admits a request's caller. The result replaces the envelope's `caller`;
+    /// `None` removes it.
     fn caller(&self, request: &crate::wire3::CallerRequest<'_>) -> Option<Value> {
         request
             .module
             .map(|module| json!(module))
             .or_else(|| request.envelope.get("caller").cloned())
     }
-    /// Protocol 3 host dispatch with the admitted caller kept outside args.
+    /// [`host_op`](Self::host_op) with the admitted caller, which is never part
+    /// of `args`. The default ignores the caller.
     fn host_op_with_caller(
         &self,
         conn: ConnectionId,
@@ -84,7 +89,8 @@ pub trait OwnerRouter: Send + Sync {
         self.host_op(conn, name, args)
     }
 
-    /// Additive owner-aware host dispatch; existing routers keep their hook.
+    /// [`host_op_with_caller`](Self::host_op_with_caller) with the owner the
+    /// request names. The default ignores the owner.
     fn host_op_for_owner(
         &self,
         conn: ConnectionId,
@@ -95,12 +101,13 @@ pub trait OwnerRouter: Send + Sync {
     ) -> Result<Value, Refusal> {
         self.host_op_with_caller(conn, name, args, caller)
     }
-    /// App-addressed discovery, independent of owner inventory.
+    /// The kernel's own discovery catalog, independent of any owner; `None` when
+    /// the router has none.
     fn app_catalog(&self) -> Result<Option<Value>, Refusal> {
         Ok(None)
     }
 
-    /// Lists addresses and optional host-owned presence labels without starting owners.
+    /// Lists the owners this router serves, without starting any.
     fn list(&self) -> Vec<OwnerInfo>;
     /// Resolves or starts an owner and attaches this connection's optional label.
     /// Unknown names refuse `owner_unknown`; refusal details pass through unchanged.
@@ -114,11 +121,12 @@ pub trait OwnerRouter: Send + Sync {
     fn release(&self, _conn: ConnectionId) {}
     /// Owner used when the request names none, unless it has retired.
     fn default(&self) -> Option<String>;
-    /// Provider identity used for host operations in discovery.
+    /// The provider name discovery gives host operations.
     fn provider_name(&self) -> &str {
         "host"
     }
-    /// Unfenced operations available even without an owner selection.
+    /// Host operations: unfenced operations the router answers itself, whether
+    /// or not the request names an owner.
     fn host_operations(&self) -> Vec<OperationDeclaration> {
         Vec::new()
     }
@@ -169,7 +177,7 @@ pub(crate) struct Endpoint {
     pub(crate) ledger: LedgerSources,
 }
 
-/// Host-only control of routed owners. Retirement ends streams bound to
+/// The kernel's control of routed owners. Retirement ends streams bound to
 /// that owner. Requests naming it refuse until the router lists it again.
 #[derive(Clone)]
 pub struct RoutedHandle {
@@ -177,6 +185,7 @@ pub struct RoutedHandle {
 }
 
 impl RoutedHandle {
+    /// Retires `name`.
     pub fn retire(&self, name: &str) {
         self.owners.retire(name);
     }
@@ -264,20 +273,20 @@ pub(crate) fn socket_server(
 }
 
 impl WireServer {
-    /// Host-only owner retirement control, available on routed servers.
+    /// Retires owners by name. `None` for a single-owner server.
     pub fn routed_handle(&self) -> Option<RoutedHandle> {
         self.owners.routed().then(|| RoutedHandle {
             owners: self.owners.clone(),
         })
     }
 
-    /// Sets a single-owner [`bind`] server's `"current"` map. Routed servers
-    /// use [`OwnerRouter::current`] instead. A request that names no
-    /// `args.target`, and whose op `current` maps to `Some(document_id)`, is
-    /// submitted in-process with `document_id` and `target: "current"`. A
-    /// client-sent `"current"` is still refused `fence_required`, and a
-    /// client-sent fence passes through untouched: the hook only fills in a
-    /// target the client left out.
+    /// Sets a single-owner [`bind`](crate::wire3::bind) server's `"current"`
+    /// map. Routed servers use [`OwnerRouter::current`] instead. A request that
+    /// names no `args.target`, and whose op `current` maps to
+    /// `Some(document_id)`, is submitted in-process with `document_id` and
+    /// `target: "current"`. A client-sent `"current"` is still refused
+    /// `fence_required`, and a client-sent fence passes through untouched: the
+    /// hook only fills in a target the client left out.
     ///
     /// Mapping an op here is the product's declaration that the op is safe
     /// without a client fence (a read, or a write outside the graph).
@@ -291,9 +300,9 @@ impl WireServer {
         self
     }
 
-    /// Sets a single-owner [`bind`] server's ledger sources. Routed servers
-    /// use [`OwnerRouter::ledger_sources`] instead.
-    /// Serves `sources` on `events.subscribe {source}` (wire v3 §11). Hand
+    /// Serves `sources` on `events.subscribe {source}` (wire v3 §13), for a
+    /// single-owner [`bind`](crate::wire3::bind) server. Routed servers use
+    /// [`OwnerRouter::ledger_sources`] instead. Hand
     /// the same value to the adapter so discovery declares them.
     pub fn with_ledger_sources(mut self, sources: LedgerSources) -> Self {
         self.ledger = sources;

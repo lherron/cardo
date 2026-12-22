@@ -198,7 +198,7 @@ where
             self.start_source(&key, worker, entry, config, 0);
         }
         // A new binding hasn't caught up, so the graph is bootstrapping
-        // again from this attach (R3).
+        // again from this attach.
         self.refresh_sweep(&key);
         self.update_bootstrapping(&key.0, changes);
         self.wake_binding(&key, changes);
@@ -409,7 +409,8 @@ where
         Some(status)
     }
 
-    /// App-source edges are declarations, not inferred from node data.
+    /// The bindings whose source is another kernel, from their declarations
+    /// rather than from node data.
     pub(in crate::core_adapter) fn app_feed_declarations(&self) -> Value {
         json!(
             self.ingest
