@@ -19,6 +19,7 @@ use uuid::Uuid;
 fn payloads(r: &mut ActionRecord) -> Vec<(&'static str, &mut Value)> {
     let mut found = vec![("request", &mut r.original_proposal.input)];
     if let Some(x) = r.final_request.as_mut() {
+        found.push(("request", &mut x.proposal.input));
         found.push(("tool_result", &mut x.final_input));
     }
     if let Some(Decision::Proceed { final_input, .. }) = r.decision.as_mut() {

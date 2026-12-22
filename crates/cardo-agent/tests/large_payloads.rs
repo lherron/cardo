@@ -243,6 +243,7 @@ fn consume_hands_over_the_input_and_the_record_keeps_its_capture() {
     assert_eq!(before.original_proposal.input["status"], "captured");
     let request = before.final_request.as_ref().unwrap();
     assert_eq!(request.final_input["status"], "captured");
+    assert_eq!(request.proposal.input["status"], "captured");
 
     let ConsumeOutcome::Ready { final_input } = host.consume(&authorization).unwrap() else {
         panic!("expected the input");
