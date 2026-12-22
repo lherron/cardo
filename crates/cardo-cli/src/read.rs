@@ -40,7 +40,21 @@ pub fn describe(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         .try_into()
         .expect("one");
     use cardo_client::Declaration;
-    let (call, mut result) = match cardo_client::cli::session_describe(s, &name)? {
+    let declaration = cardo_client::cli::session_describe(s, &name).map_err(|error| {
+        let mut fail = Fail::from(error);
+        // `describe query` asks about a verb, which has its own help.
+        if let Fail::Refused(error) = &mut fail
+            && error["code"] == "unknown_declaration"
+            && crate::surface::mount_names().any(|verb| verb == name)
+        {
+            error["details"]["violations"][0]["fix"] = json!(format!(
+                "{name} is a verb of the cardo command: {} {name} --help",
+                call::prefix(s)
+            ));
+        }
+        fail
+    })?;
+    let (call, mut result) = match declaration {
         Declaration::Operation(result) => (call::example(s, &result["operation"]), result),
         Declaration::Type(result) => (format!("{} query {name}", call::prefix(s)), result),
     };
