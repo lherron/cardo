@@ -4,14 +4,14 @@
 //! runtime calling an MCP server it is configured with, hence the module's
 //! name. This host keeps everything that makes that call accountable: durable
 //! admission under the same rule order as the in-process route, host-owned
-//! deferral, a one-use dispatch authorization, ownership of the single serial dispatch slot across
-//! the transport call, a durable completion acknowledgment that must precede
-//! model visibility, and a conservative abandon transition.
+//! deferral, a one-use dispatch authorization, ownership of the single serial
+//! dispatch slot across the transport call, a durable completion acknowledgment
+//! that must precede model visibility, and a conservative abandon transition.
 
 mod transitions;
 
 use crate::events::EventBus;
-use crate::journal::SqliteActionStore;
+use crate::journal::{SqliteActionStore, is_marker};
 use crate::rules;
 use crate::{
     ControlState, HostConfiguration, HostHandle, Journal, fresh_action_id, lock_journal, now_ms,
@@ -355,8 +355,8 @@ impl DelegatedExecutionHost {
         SteeringGeneration(self.state.steering.load(Ordering::Acquire))
     }
 
-    /// Changes the durable decision of a deferred
-    /// action; the waiting call then re-enters admission through `readmit`.
+    /// Changes the durable decision of a deferred action; the waiting call then
+    /// re-enters admission through `readmit`.
     pub fn resume_deferred(
         &self,
         action_id: &ActionId,
@@ -606,14 +606,21 @@ impl DelegatedExecutionHost {
                 });
                 record.facts.accepted = true;
                 match self.transition(record, ActionStatus::DispatchPrepared) {
-                    Ok(record) => Ok(AdmissionOutcome::Authorized {
-                        authorization: DispatchAuthorization {
-                            action_id: record.action_id,
-                            opaque_token,
-                            record_version: record.record_version,
-                            provider: descriptor.provider,
-                        },
-                    }),
+                    Ok(record) => {
+                        // `consume` reads the input back from the journal, so
+                        // an input the journal did not keep is refused here.
+                        if let Some(refused) = self.refuse_unkept_input(&action_id)? {
+                            return Ok(refused);
+                        }
+                        Ok(AdmissionOutcome::Authorized {
+                            authorization: DispatchAuthorization {
+                                action_id: record.action_id,
+                                opaque_token,
+                                record_version: record.record_version,
+                                provider: descriptor.provider,
+                            },
+                        })
+                    }
                     Err(error) => {
                         // Nothing executed, because nothing may execute before
                         // DispatchPrepared commits.
@@ -623,6 +630,21 @@ impl DelegatedExecutionHost {
                 }
             }
         }
+    }
+
+    fn refuse_unkept_input(&self, action_id: &ActionId) -> HostResult<Option<AdmissionOutcome>> {
+        let stored = self.require(action_id)?;
+        let stored = self.journal().for_use(stored);
+        let kept = stored
+            .final_request
+            .as_ref()
+            .is_some_and(|request| !is_marker(&stored, &request.final_input));
+        if kept {
+            return Ok(None);
+        }
+        let refused = self.refuse(stored, rules::input_not_kept())?;
+        self.slot.release_action(action_id);
+        Ok(Some(refused))
     }
 
     fn acquire_slot(&self, action_id: &ActionId) -> HostResult<String> {

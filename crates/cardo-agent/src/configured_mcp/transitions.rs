@@ -27,6 +27,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
                 "only HostControl resume_deferred may release a deferred action",
             ));
         }
+        let record = self.journal().for_use(record);
         let decision = record.decision.clone().ok_or_else(|| {
             HostError::new("deferred_not_resumed", "resume recorded no new decision")
         })?;
@@ -37,7 +38,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
         if let Err(refusal) = self.slot.check(authorization, false) {
             return Ok(ConsumeOutcome::Refused { refusal });
         }
-        let mut record = self.require(&authorization.action_id)?;
+        let record = self.require(&authorization.action_id)?;
         if record.status != ActionStatus::DispatchPrepared
             || record.record_version != authorization.record_version
         {
@@ -49,6 +50,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
                 ),
             );
         }
+        let mut record = self.journal().for_use(record);
         let bound = record.final_request.clone().ok_or_else(|| {
             HostError::new("missing_final_request", "prepared dispatch has no request")
         })?;

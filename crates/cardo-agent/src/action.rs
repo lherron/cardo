@@ -1,6 +1,7 @@
 //! Ordinary action execution, known effects, and recovery and delivery.
 
 use super::*;
+use crate::journal::is_marker;
 
 /// The projection for an `OutcomeKnown` record whose provider bytes were
 /// omitted over the capture limit: the effect is known, its output is not.
@@ -71,10 +72,7 @@ impl HostExecutor {
         decision: Decision,
         delivery: DeliveryDirective,
     ) -> HostResult<ActionRecord> {
-        let record = self
-            .journal()
-            .inspect(action_id)?
-            .ok_or_else(|| HostError::new("unknown_action", action_id.as_str()))?;
+        let mut record = require_live(&self.journal(), action_id)?;
         if record.status != ActionStatus::Deferred
             || record.record_version != expected_record_version
         {
@@ -83,7 +81,10 @@ impl HostExecutor {
                 "deferred action/version no longer current",
             ));
         }
-        self.decide_and_dispatch(record, Some(decision), delivery)
+        record.decision = Some(decision);
+        let record = self.journal().for_use(record);
+        let decision = record.decision.clone();
+        self.decide_and_dispatch(record, decision, delivery)
     }
 
     /// Retries delivery with a fixed result: `Deliver` succeeds at the first
@@ -109,7 +110,8 @@ impl HostExecutor {
 
     /// Calls `deliver` with the stored projection until it succeeds, sleeping
     /// for [`DELIVERY_RETRY_DELAYS_MS`] before each attempt. Every attempt is
-    /// recorded. If all fail the action stays `DeliveryPending`. The effect is
+    /// recorded. A projection the journal did not keep is delivered as
+    /// `effect_known_capture_omitted`. If all fail the action stays `DeliveryPending`. The effect is
     /// never run again.
     pub fn retry_delivery_cycle<F>(
         &self,
@@ -126,7 +128,7 @@ impl HostExecutor {
                 "delivery retry cannot re-enter dispatch",
             ));
         }
-        let projection = record.delivered_projection.clone().ok_or_else(|| {
+        let projection = self.projection_for_use(&record).ok_or_else(|| {
             HostError::new(
                 "missing_projection",
                 "delivery pending record has no projection",
@@ -151,6 +153,18 @@ impl HostExecutor {
             }
         }
         Ok(record)
+    }
+
+    /// A stored record's projection with its value read back, or the
+    /// capture-omitted one when that value was not kept.
+    pub(crate) fn projection_for_use(&self, record: &ActionRecord) -> Option<DeliveredProjection> {
+        let record = self.journal().for_use(record.clone());
+        let projection = record.delivered_projection.clone()?;
+        Some(if is_marker(&record, &projection.value) {
+            capture_omitted_projection()
+        } else {
+            projection
+        })
     }
 
     /// Asks the provider whether an uncertain effect happened.

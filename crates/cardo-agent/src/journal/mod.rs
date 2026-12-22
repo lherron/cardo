@@ -15,6 +15,7 @@
 //! and `JournalStats`. This module is the store both files sit behind.
 
 mod captures;
+pub(crate) use captures::is_marker;
 mod file;
 mod host_events;
 mod records;
@@ -178,6 +179,13 @@ impl SqliteActionStore {
     /// omitted.
     pub fn rehydrate_provider_output(&self, record: &ActionRecord) -> HostResult<Option<Value>> {
         captures::rehydrate_provider_output(&self.inner.borrow().captures, record)
+    }
+    /// A stored record with its captured payloads read back, for handing on to
+    /// a provider, a caller or a recipient. The rules refuse an input that is
+    /// still a marker afterwards, because its bytes were not kept.
+    pub(crate) fn for_use(&self, mut record: ActionRecord) -> ActionRecord {
+        captures::restore(&self.inner.borrow().captures, &mut record);
+        record
     }
     /// The record's own transition log, oldest first; empty for an unknown
     /// action.

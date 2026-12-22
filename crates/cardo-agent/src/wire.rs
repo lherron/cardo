@@ -450,7 +450,7 @@ fn propose(hosts: &Hosts, args: ProposeArgs) -> HostResult<Value> {
     if let Some(correlation) = args.correlation.as_ref()
         && let Some(record) = executor.lookup_correlation(correlation)?
     {
-        return Ok(replay(&record));
+        return Ok(replay(executor, &record));
     }
     let proposal = Proposal {
         caller: args.caller,
@@ -464,7 +464,7 @@ fn propose(hosts: &Hosts, args: ProposeArgs) -> HostResult<Value> {
             .client
             .try_invoke_correlated(proposal, correlation, DeliveryDirective::Await)
             .and_then(|queued| queued.wait())
-            .map(|record| host_result(&record)),
+            .map(|record| host_result(executor, &record)),
         Route::Delegated => hosts
             .delegated
             .admit_correlated(proposal, correlation)
@@ -479,20 +479,20 @@ fn propose(hosts: &Hosts, args: ProposeArgs) -> HostResult<Value> {
                 .as_ref()
                 .expect("a conflict has a correlation");
             let record = executor.lookup_correlation(correlation)?.ok_or(failure)?;
-            Ok(replay(&record))
+            Ok(replay(executor, &record))
         }
         answered => answered,
     }
 }
 
-fn host_result(record: &ActionRecord) -> Value {
+fn host_result(executor: &crate::HostExecutor, record: &ActionRecord) -> Value {
     match record.status {
         ActionStatus::Refused => refused(record),
         ActionStatus::Deferred => json!({"action_id": record.action_id, "disposition": "defer"}),
         _ => {
             let mut result = with_outcome(record);
             result["action_id"] = json!(record.action_id);
-            if let Some(projection) = projection(record) {
+            if let Some(projection) = projection(executor, record) {
                 result["projection"] = json!(projection);
             }
             result
@@ -513,6 +513,7 @@ fn delegated_result(
         }
         AdmissionOutcome::Authorized { authorization } => {
             let record = live(executor, &authorization.action_id)?;
+            let record = executor.journal().for_use(record);
             let final_input = record
                 .final_request
                 .map(|request| request.final_input)
@@ -527,10 +528,10 @@ fn delegated_result(
 
 /// A correlation re-propose never re-admits or re-executes: it answers from
 /// the live record (spec §3.3).
-fn replay(record: &ActionRecord) -> Value {
+fn replay(executor: &crate::HostExecutor, record: &ActionRecord) -> Value {
     let action_id = json!(record.action_id);
     match record.status {
-        ActionStatus::Delivered | ActionStatus::DeliveryPending => host_result(record),
+        ActionStatus::Delivered | ActionStatus::DeliveryPending => host_result(executor, record),
         ActionStatus::Running | ActionStatus::OutcomeKnown => {
             json!({"action_id": action_id, "in_flight": true})
         }
@@ -569,12 +570,15 @@ fn outcome_sequence(record: &ActionRecord) -> Option<u64> {
     .flatten()
 }
 
-fn projection(record: &ActionRecord) -> Option<&DeliveredProjection> {
+fn projection(
+    executor: &crate::HostExecutor,
+    record: &ActionRecord,
+) -> Option<DeliveredProjection> {
     matches!(
         record.status,
         ActionStatus::DeliveryPending | ActionStatus::Delivered
     )
-    .then_some(record.delivered_projection.as_ref())
+    .then(|| executor.projection_for_use(record))
     .flatten()
 }
 

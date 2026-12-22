@@ -6,6 +6,7 @@
 //! claim about two copies.
 
 use crate::ControlState;
+use crate::journal::is_marker;
 use crate::schema;
 use cardo_agent_contracts::*;
 use std::sync::atomic::Ordering;
@@ -49,6 +50,9 @@ pub(crate) fn resolve_checks(
             "descriptor provider generation is not current",
         ));
     }
+    if is_marker(record, &proposal.input) {
+        return Err(input_not_kept());
+    }
     schema::validate_closed(
         &descriptor.input_schema,
         &proposal.input,
@@ -66,6 +70,13 @@ pub(crate) fn resolve_checks(
         "proceed",
     ));
     Ok(descriptor)
+}
+
+pub(crate) fn input_not_kept() -> HostError {
+    HostError::new(
+        "payload_unavailable",
+        "the journal did not keep this action's input, so it cannot run",
+    )
 }
 
 pub(crate) fn check_fence(state: &ControlState, caller: &CallerContext) -> HostResult<()> {
