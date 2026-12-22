@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -351,6 +352,37 @@ def worker_loop(suite):
     assert replies[3]['error'] == {'code': 'product_failed', 'message': 'x', 'details': {}, 'python_type': 'Custom'} \
         and replies[5]['error']['code'] == 'product_contract', \
         f'worker a product to_error builds the whole error object: {replies[3]} {replies[5]}'
+
+
+def handler_process(suite):
+    """A module's handler process answers what contract 4.3's loop answers for a
+    malformed line, and refuses a short handler that calls its own kernel with
+    a fix its author can act on."""
+    work = Path(tempfile.mkdtemp(prefix='handlers-', dir=suite.work))
+    (work / 'operations').mkdir()
+    (work / 'operations' / 'probe.py').write_text(
+        'from cardo import local, operation\n\n'
+        '@operation("probe.reenter", graph=None, effect="read")\n'
+        'def reenter() -> dict:\n    """Connect to the kernel that called."""\n'
+        f'    local.connect({str(work / "kernel.sock")!r})\n    return {{}}\n')
+    env = dict(os.environ, PYTHONPATH=suite.env['CARDO_PROOF_PACKAGE_DIR'])
+    lines = ['not json', '[]', '7', json.dumps({'id': 1, 'op': 'worker.runtime_info'}),
+             json.dumps({'id': 2, 'op': 'handlers.load', 'args': {
+                 'name': 'probe', 'dir': str(work), 'socket': str(work / 'kernel.sock')}}),
+             json.dumps({'id': 3, 'op': 'probe.reenter', 'args': {'arguments': {}}})]
+    done = subprocess.run([sys.executable, '-m', 'cardo.handlers'], input='\n'.join(lines) + '\n',
+                          env=env, text=True, capture_output=True, timeout=20)
+    replies = [json.loads(line) for line in done.stdout.splitlines()]
+    assert [r['id'] for r in replies] == [None, None, None, 1, 2, 3], \
+        f'handlers one reply per line, malformed ones included: {replies} {done.stderr[-300:]}'
+    assert all(r['error']['code'] == 'malformed_request' for r in replies[:3]) and replies[3]['ok'], \
+        f'handlers a malformed line is answered and the loop goes on: {replies[:4]}'
+    assert replies[4]['ok'] and not replies[4]['result']['violations'], f'handlers setup: the probe loads: {replies[4]}'
+    refused = replies[5]['error']
+    fix = refused['details']['violations'][0]['fix']
+    assert refused['code'] == 'reentrant_call' and 'long=True' in fix and 'timeout=' in fix \
+        and 'ctx.app' in fix and not re.search(r'\bT-\d', fix), \
+        f'handlers the reentrant_call fix says what to do now and names no task: {refused}'
 
 
 def wait_nothing(suite):

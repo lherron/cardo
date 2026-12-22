@@ -7,7 +7,7 @@ import harness
 import json
 import long_suite
 
-from program_process import Host, Suite, wait_nothing, worker_loop
+from program_process import Host, Suite, handler_process, wait_nothing, worker_loop
 from program_wire_cases import g2_call, g2_watch, g4, g6, g7
 
 
@@ -106,7 +106,7 @@ def main():
     # Every gate serves its own hosts in its own directories, so they all run
     # at once; each gate's red leg still follows its green one. The first
     # failure, in this order, fails the suite once every gate has ended.
-    jobs = [plain('worker', worker_loop), plain('wait-nothing', wait_nothing),
+    jobs = [plain('worker', worker_loop), plain('handlers', handler_process), plain('wait-nothing', wait_nothing),
             plain('long-host-kill-child', lambda s: long_suite.long_host_kill(
                 s.binary, s.work / 'long-host-kill', env=s.env))]
     jobs += [wire_gate(gate, run, claim) for gate, (run, claim) in WIRE_GATES.items()]

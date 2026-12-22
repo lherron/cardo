@@ -811,8 +811,9 @@ def _guard(path):
                 raise Refusal("reentrant_call",
                               "a short handler called its own kernel; the call would wait on the "
                               "handler process it is running in",
-                              "declare the operation long=True so it runs in a process of its own, "
-                              "or read what it needs from its graph")
+                              "read what it needs from its graph, or declare the operation long=True, "
+                              "timeout=SECONDS and call the kernel through ctx.app; a graph write "
+                              "cannot be long")
 
     def guarded(self, address):
         if self.family == getattr(_socket, "AF_UNIX", 1):
@@ -891,6 +892,8 @@ def main(independent=False):
             continue
         try:
             request = json.loads(line)
+            if not isinstance(request, dict):
+                raise ValueError("request must be a JSON object")
             request_id, op, args = request.get("id"), request.get("op"), request.get("args") or {}
         except ValueError as exc:
             worker._send(channel, worker._strict({"id": None, "ok": False, "error": {
