@@ -65,7 +65,7 @@ pub struct AddressSchema {
     /// What the address points at, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// The node type a reader can expect there; `None` when not declared.
+    /// The node type a reader can expect there, when declared.
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub type_name: Option<String>,
 }
@@ -77,10 +77,10 @@ pub struct NumberSchema {
     /// What the value means, in prose; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// The lowest value admitted; `None` for no lower bound.
+    /// The lowest value admitted; no lower bound when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<f64>,
-    /// The highest value admitted; `None` for no upper bound.
+    /// The highest value admitted; no upper bound when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maximum: Option<f64>,
     /// Refuse a value equal to `minimum`.
@@ -168,7 +168,7 @@ pub struct ArraySchema {
     pub description: String,
     /// The schema of every item.
     pub items: Box<Schema>,
-    /// The most items admitted; `None` for no limit.
+    /// The most items admitted; no limit when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_length: Option<u64>,
 }
