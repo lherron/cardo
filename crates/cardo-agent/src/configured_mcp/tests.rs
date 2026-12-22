@@ -148,7 +148,7 @@ pub(super) fn proposal() -> Proposal {
 }
 
 pub(super) fn workspace_root(label: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("arris-configured-{label}-{}", Uuid::new_v4()));
+    let path = std::env::temp_dir().join(format!("cardo-delegated-{label}-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&path).unwrap();
     path
 }

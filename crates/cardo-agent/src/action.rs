@@ -14,6 +14,8 @@ fn capture_omitted_projection() -> DeliveredProjection {
 }
 
 impl HostExecutor {
+    /// Runs one proposal to the end on this thread and returns its record. A
+    /// refusal is a record with status `Refused`, not an error.
     pub fn invoke(
         &self,
         proposal: Proposal,
@@ -59,6 +61,9 @@ impl HostExecutor {
         self.decide_and_dispatch(record, None, delivery)
     }
 
+    /// Settles a deferred action with `decision` and, if that is to proceed,
+    /// runs it. Every check runs again. Refused `stale_action_record` if the
+    /// action is not deferred at this version.
     pub fn resume_deferred_with(
         &self,
         action_id: &ActionId,
@@ -81,6 +86,8 @@ impl HostExecutor {
         self.decide_and_dispatch(record, Some(decision), delivery)
     }
 
+    /// Retries delivery with a fixed result: `Deliver` succeeds at the first
+    /// attempt and `Fail` fails every one. The other directives are refused.
     pub fn retry_delivery_with(
         &self,
         action_id: &ActionId,
@@ -100,6 +107,10 @@ impl HostExecutor {
         }
     }
 
+    /// Calls `deliver` with the stored projection until it succeeds, sleeping
+    /// for [`DELIVERY_RETRY_DELAYS_MS`] before each attempt. Every attempt is
+    /// recorded. If all fail the action stays `DeliveryPending`. The effect is
+    /// never run again.
     pub fn retry_delivery_cycle<F>(
         &self,
         action_id: &ActionId,
@@ -142,6 +153,9 @@ impl HostExecutor {
         Ok(record)
     }
 
+    /// Asks the provider whether an uncertain effect happened.
+    /// `effect_confirmed` moves the action to `DeliveryPending`; any other
+    /// answer is recorded and the action stays `OutcomeUncertain`.
     pub fn reconcile_uncertain(&self, action_id: &ActionId) -> HostResult<ActionRecord> {
         let mut record = require_live(&self.journal(), action_id)?;
         if record.status != ActionStatus::OutcomeUncertain {
@@ -179,7 +193,7 @@ impl HostExecutor {
                 .get(&record.original_proposal.capability)?
                 .ok_or_else(|| HostError::new("capability_missing", "reconciled capability"))?;
             // A confirmed effect establishes the fact its descriptor
-            // declares, exactly as ordinary execution does (spec §3.5, F8).
+            // declares, exactly as ordinary execution does (spec §3.5).
             record_effect_fact(&mut record.facts, descriptor.effect_kind);
             record = self.transition(record, ActionStatus::OutcomeKnown)?;
             let outcome = record.provider_outcome.clone().ok_or_else(|| {
@@ -289,13 +303,13 @@ impl HostExecutor {
                 record.final_request = Some(bound.clone());
                 record.facts.accepted = true;
                 record = self.transition(record, ActionStatus::DispatchPrepared)?;
-                // R5 executor boundary: no dispatch-slot lease is held across
-                // the provider call. Serialization lives in the durable
+                // No dispatch slot is held across the provider call.
+                // Serialization lives in the durable
                 // per-action version chain and the journal mutex, not in
                 // occupying the dispatch thread: independent providers run on
                 // their own worker while this pipeline records Running before
-                // the call and the outcome after it. The configured-MCP
-                // one-use authorization discipline keeps its own slot checks.
+                // the call and the outcome after it. The delegated route's
+                // one-use authorizations keep their own slot checks.
                 record = self.transition(record, ActionStatus::Running)?;
                 // A provider panic is caught inside the pipeline, where the
                 // ActionId and record exist: after durable Running the action

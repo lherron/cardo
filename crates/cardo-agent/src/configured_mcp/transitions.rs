@@ -197,7 +197,7 @@ impl DelegatedExecution for DelegatedExecutionHost {
             self.transition(record, ActionStatus::DeliveryPending)?
         };
         // The durable acknowledgment releases the slot; only now may the
-        // adapter expose the projection to the model.
+        // caller expose the projection.
         self.slot.release_action(&authorization.action_id);
         Ok(JournalAck {
             action_id: record.action_id,
@@ -292,7 +292,7 @@ impl DelegatedExecutionHost {
         record.decision = Some(Decision::Refuse {
             refusal: refusal.clone(),
         });
-        // A refused consume performs no MCP and frees the slot immediately.
+        // A refused consume makes no call and frees the slot immediately.
         let action_id = record.action_id.clone();
         self.transition(record, ActionStatus::Refused)?;
         self.slot.release_action(&action_id);

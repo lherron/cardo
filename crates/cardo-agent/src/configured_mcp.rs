@@ -1,9 +1,10 @@
-//! Host side of the delegated configured-MCP execution cycle (contract section 8).
+//! Host side of the delegated execution cycle (`docs/cardo-agent-v1.md` §3.3).
 //!
-//! The runtime adapter keeps Codex's own configured transport call. This host
-//! keeps everything that makes that call accountable: durable admission under
-//! the same rule order as the in-process route, host-owned deferral, a one-use
-//! dispatch authorization, ownership of the single serial dispatch slot across
+//! The caller makes the transport call itself. The usual case is an agent
+//! runtime calling an MCP server it is configured with, hence the module's
+//! name. This host keeps everything that makes that call accountable: durable
+//! admission under the same rule order as the in-process route, host-owned
+//! deferral, a one-use dispatch authorization, ownership of the single serial dispatch slot across
 //! the transport call, a durable completion acknowledgment that must precede
 //! model visibility, and a conservative abandon transition.
 
@@ -26,7 +27,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 /// How long a ready action waits for the single serial dispatch slot before the
-/// host refuses rather than holding a Codex turn open indefinitely.
+/// host refuses rather than holding the caller's turn open indefinitely.
 const SLOT_WAIT: Duration = Duration::from_secs(30);
 
 /// The single capability-dispatch slot. It is acquired when an admitted action
@@ -49,10 +50,8 @@ pub(crate) struct SlotGate {
 }
 
 impl SlotGate {
-    // R5 executor boundary: the ordinary dispatch path no longer takes a
-    // slot lease across provider execution (that lease was the dispatch
-    // stall). The gate remains the configured-MCP one-use authorization
-    // mechanism below; its holder/release discipline is unchanged.
+    // Only the delegated route uses this gate. The ordinary route takes no
+    // slot across provider execution, because that would stall dispatch.
     pub(crate) fn holder(&self) -> Option<ActionId> {
         self.held
             .lock()
@@ -185,12 +184,12 @@ fn verify(
 
 /// Everything one workspace shares across every dispatch route: the run
 /// directory whose journal is authoritative for it, its fences, its active turn
-/// and actor instance, its single serial dispatch slot, and its single host
-/// event sequence.
+/// and actor instance, its single serial dispatch slot (which only delegated
+/// calls of serial capabilities take), and its single host event sequence.
 ///
-/// Contract section 7 scopes "at most one active turn and one serial capability
-/// dispatch" to the workspace, not to a route, and orders proposals, provider
-/// results and model events by one host sequence. Both hosts are therefore
+/// A workspace has at most one active turn and one serial capability dispatch,
+/// whatever the route, and one host sequence orders its proposals, provider
+/// results and model events. Both hosts are therefore
 /// built from one of these rather than each constructing its own. The run root
 /// lives here too, so a route joined to a workspace cannot address a different
 /// action journal: there is no parameter with which to say so.
@@ -247,6 +246,8 @@ impl WorkspaceControl {
     }
 }
 
+/// Authorizes and records calls that the caller makes itself. The cycle is the
+/// [`DelegatedExecution`] trait.
 pub struct DelegatedExecutionHost {
     run_root: PathBuf,
     catalog: Arc<dyn CapabilityCatalog>,
@@ -260,8 +261,9 @@ pub struct DelegatedExecutionHost {
 }
 
 impl DelegatedExecutionHost {
-    /// A configured-MCP host that owns a fresh workspace. Used by the
-    /// configured-only driver, where no ordinary executor exists.
+    /// A delegated host on a workspace of its own, for a product with no
+    /// [`HostExecutor`](crate::HostExecutor). With one, use
+    /// [`HostExecutor::configured_mcp_host`](crate::HostExecutor::configured_mcp_host).
     pub fn open(
         run_root: impl AsRef<Path>,
         configuration: HostConfiguration,
@@ -279,7 +281,7 @@ impl DelegatedExecutionHost {
         )
     }
 
-    /// A configured-MCP host joined to an existing workspace, so its fences,
+    /// A delegated host joined to an existing workspace, so its fences,
     /// active turn, actor instance and dispatch slot are the same ones the
     /// ordinary executor observes. Both constructors share this body, so the
     /// two cannot drift apart.
@@ -303,6 +305,7 @@ impl DelegatedExecutionHost {
         })
     }
 
+    /// A handle to this workspace's controls.
     pub fn handle(&self) -> HostHandle {
         HostHandle {
             journal: self.journal.clone(),
@@ -314,12 +317,13 @@ impl DelegatedExecutionHost {
         lock_journal(&self.journal)
     }
 
+    /// The run directory whose action journal this host appends to.
     pub fn run_root(&self) -> &Path {
         &self.run_root
     }
 
-    /// True while an admitted action owns the single dispatch slot. A deferred
-    /// action never appears here.
+    /// The action holding the single serial dispatch slot, if any. Deferred
+    /// actions and those of concurrent capabilities never hold it.
     pub fn slot_holder(&self) -> Option<ActionId> {
         self.slot.holder()
     }
@@ -334,12 +338,14 @@ impl DelegatedExecutionHost {
         self.journal().history(action_id)
     }
 
+    /// Every record that is not `Refused` or `Delivered`.
     pub fn pending(&self) -> HostResult<Vec<ActionRecord>> {
         self.journal().list_pending()
     }
 
-    /// Applies the durable restart rule to unresolved dispatches without
-    /// replaying their provider operation.
+    /// Settles the dispatches a stopped host left unresolved, without
+    /// replaying them. An `OutcomeKnown` record is left as it is;
+    /// [`HostExecutor::reopen`](crate::HostExecutor::reopen) settles that too.
     pub fn reopen(&self) -> HostResult<Vec<ActionRecord>> {
         self.journal().reopen()
     }
@@ -349,7 +355,7 @@ impl DelegatedExecutionHost {
         SteeringGeneration(self.state.steering.load(Ordering::Acquire))
     }
 
-    /// Contract section 8 step 2. Changes the durable decision of a deferred
+    /// Changes the durable decision of a deferred
     /// action; the waiting call then re-enters admission through `readmit`.
     pub fn resume_deferred(
         &self,
@@ -371,7 +377,9 @@ impl DelegatedExecutionHost {
         self.transition(record, ActionStatus::Deferred)
     }
 
-    /// Reconciles an uncertain action against the provider's own receipt.
+    /// Asks the reconciler whether an uncertain effect happened.
+    /// `effect_confirmed` moves the action to `OutcomeKnown`, with no
+    /// projection; any other answer leaves it `OutcomeUncertain`.
     pub fn reconcile(&self, action_id: &ActionId) -> HostResult<ActionRecord> {
         let mut record = self.require(action_id)?;
         if record.status != ActionStatus::OutcomeUncertain {
@@ -701,8 +709,8 @@ fn refusal(code: impl Into<String>, message: impl Into<String>) -> Refusal {
 #[cfg(test)]
 mod tests;
 
-/// One workspace, two routes. Contract section 7 scopes the single active turn
-/// and the single serial capability dispatch to the workspace, so these prove
+/// One workspace, two routes. The single active turn and the single serial
+/// capability dispatch belong to the workspace, so these prove
 /// the two routes observe one set of fences and one slot rather than each being
 /// correct alone.
 #[cfg(test)]

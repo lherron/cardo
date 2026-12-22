@@ -58,7 +58,7 @@ fn bounded_pool_keeps_controls_responsive_and_permits_recycle() {
     )
     .unwrap();
     let client = start_host_service(executor);
-    // Astra R5 ruling: HOST_COMMAND_CAPACITY bounds queued plus active
+    // HOST_COMMAND_CAPACITY bounds queued plus active
     // accepted commands. Fill it exactly: 1 active plus K-1 queued.
     let first = client
         .try_invoke(proposal(), DeliveryDirective::Deliver)

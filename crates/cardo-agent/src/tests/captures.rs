@@ -82,8 +82,7 @@ struct OversizedEffectProvider;
 impl CapabilityProvider for OversizedEffectProvider {
     fn execute(&self, _: BoundRequest) -> HostResult<ProviderOutcome> {
         Ok(ProviderOutcome {
-            // Deliberately just over the inline ceiling, never the historical
-            // multi-gigabyte incident.  It crossed the provider effect point.
+            // Just over the inline ceiling, and past the provider's effect.
             value: json!({"name":"x".repeat((INLINE_PAYLOAD_LIMIT + 1) as usize)}),
             receipt: Some(json!({"receipt":"effect-observed"})),
             effect_observed: true,
@@ -324,7 +323,7 @@ fn reopened_after_known_with(
     (path, known, reopened)
 }
 
-// cardo-agent v1 §3.5 (F7): a captured provider output is rehydrated from its
+// cardo-agent v1 §3.5: a captured provider output is rehydrated from its
 // capture and projected through the ordinary path, never the storage marker.
 #[test]
 fn reopen_rebuilds_a_known_projection_from_the_rehydrated_capture() {

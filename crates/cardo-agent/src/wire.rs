@@ -3,8 +3,8 @@
 //! A host composes a [`HostExecutor`](crate::HostExecutor), runs its startup
 //! recovery, starts the host service, derives the delegated host on the same
 //! workspace, and hands both to [`bind`]; [`AgentWireServer::run`] serves
-//! them. The envelope is the cardo wire's (`cardo-wire-v1` §1), JSON Lines on
-//! a Unix socket: `{"id","op","args"}` in, `{"id","ok":true,"result"}` or
+//! them. The envelope is the cardo wire's (`docs/cardo-wire-v3.md` §1), JSON
+//! Lines on a Unix socket: `{"id","op","args"}` in, `{"id","ok":true,"result"}` or
 //! `{"id","ok":false,"error":{"code","message","details"}}` out. It is
 //! re-implemented here because `cardo-agent` never depends on the runtime.
 //!
@@ -56,10 +56,10 @@ pub struct AgentWireServer {
     socket: PathBuf,
 }
 
-/// Replaces a stale socket at `socket` and binds it. `client` runs route-host
-/// actions on the host service's worker pool; `delegated` is the delegated
-/// host on the same workspace (`HostExecutor::configured_mcp_host`), so both
-/// routes share one journal, one set of fences and one event sequence.
+/// Binds `socket`, first removing any file already at that path. `client` runs
+/// route-host actions on the host service's worker pool; `delegated` is the
+/// delegated host on the same workspace (`HostExecutor::configured_mcp_host`),
+/// so both routes share one journal, one set of fences and one event sequence.
 pub fn bind(
     client: HostClient,
     delegated: DelegatedExecutionHost,

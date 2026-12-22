@@ -257,7 +257,7 @@ fn uncertain_reconciliation_appends_its_evidence_durably() {
     crate::remove_scratch_dir(path);
 }
 
-// cardo-agent v1 §3.5 (F8): reconciliation sets the fact the descriptor's
+// cardo-agent v1 §3.5: reconciliation sets the fact the descriptor's
 // effect kind declares, not a hard-coded externally_effected.
 #[test]
 fn reconciled_effect_sets_the_fact_its_effect_kind_declares() {

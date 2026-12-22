@@ -68,8 +68,8 @@ struct Inner {
     events: HostEventRing,
     replacements: Vec<StoreReplacement>,
     counters: Counters,
-    /// The cap and pass size: the contract constants, smaller only in this
-    /// crate's tests.
+    /// The cap and pass size: the constants in `cardo-agent-contracts`,
+    /// smaller only in this crate's tests.
     file_cap: u64,
     pass_bytes: u64,
 }
@@ -101,8 +101,9 @@ impl Inner {
     }
 }
 
-/// One workspace's journal: one connection to each file, shared by every
-/// route (`WorkspaceControl`).
+/// One workspace's journal: its action records and its host events, with one
+/// connection to each file. A host opens its own; open one directly to read
+/// or test a journal without a host.
 pub struct SqliteActionStore {
     inner: RefCell<Inner>,
 }
@@ -146,6 +147,7 @@ impl SqliteActionStore {
         inner.guard(result)
     }
 
+    /// The directory this journal was opened under.
     pub fn run_root(&self) -> PathBuf {
         self.inner.borrow().run_root.clone()
     }
@@ -153,9 +155,11 @@ impl SqliteActionStore {
     pub fn path(&self) -> PathBuf {
         self.inner.borrow().actions.path.clone()
     }
+    /// The action journal's SQLite `journal_mode` and `synchronous` level.
     pub fn pragmas(&self) -> HostResult<(String, u32)> {
         self.with(|inner| inner.actions.storage_pragmas())
     }
+    /// The total size of the capture files.
     pub fn capture_bytes(&self) -> HostResult<u64> {
         captures::capture_bytes(&self.inner.borrow().captures).map_err(captures::io_error)
     }
@@ -187,6 +191,7 @@ impl SqliteActionStore {
         inner.events.append(event, &mut inner.replacements);
         Ok(())
     }
+    /// Every stored host event, oldest first.
     pub fn replay_host_events(&self) -> HostResult<Vec<HostEvent>> {
         let inner = &mut *self.inner.borrow_mut();
         inner.events.replay(&mut inner.replacements)

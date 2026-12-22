@@ -10,6 +10,13 @@ struct Subscriber {
     latest_progress: Option<HostEvent>,
 }
 
+/// Fans a workspace's events out to its subscribers and allocates their
+/// sequences.
+///
+/// Each subscriber has a bounded queue. When it is full, progress events are
+/// merged into a gap that [`flush_coalesced`](Self::flush_coalesced) reports
+/// later, and other events are dropped for that subscriber. The host-event
+/// journal still has those.
 pub struct EventBus {
     next_sequence: u64,
     subscribers: Vec<Subscriber>,
@@ -24,6 +31,7 @@ impl Default for EventBus {
     }
 }
 
+/// One subscriber's queue of events. It ends when the bus is dropped.
 pub struct EventSubscription {
     receiver: Receiver<HostEvent>,
 }
@@ -69,12 +77,13 @@ impl EventSubscription {
         self.complete_recv(self.receiver.recv())
     }
 
+    /// The next event if one is queued. `None` also means the stream has ended.
     pub fn try_recv(&self) -> Option<HostEvent> {
         self.receiver.try_recv().ok()
     }
 
     /// Waits up to `timeout` for the next event. `Disconnected` means the bus
-    /// dropped this subscriber and no event will follow.
+    /// is gone and no event will follow.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<HostEvent, RecvTimeoutError> {
         self.receiver
             .recv_timeout(timeout)
@@ -94,6 +103,7 @@ impl EventBus {
         }
     }
 
+    /// Adds a subscriber. It receives events published from now on.
     pub fn subscribe(&mut self) -> EventSubscription {
         let (sender, receiver) = crossbeam_channel::bounded(SUBSCRIBER_EVENT_CAPACITY);
         self.subscribers.push(Subscriber {
@@ -104,6 +114,8 @@ impl EventBus {
         EventSubscription { receiver }
     }
 
+    /// Sends a progress event without journaling it. A subscriber whose queue
+    /// is full gets a gap instead, once `flush_coalesced` runs.
     pub fn publish_progress(&mut self, value: String) {
         let sequence = self.allocate_sequence();
         let event = HostEvent::Progress { sequence, value };
@@ -138,6 +150,8 @@ impl EventBus {
         Ok(())
     }
 
+    /// Builds an action event with the next sequence. It is not sent until it
+    /// is passed to `publish_durable`.
     pub fn next_action_event(
         &mut self,
         action_id: cardo_agent_contracts::ActionId,
@@ -150,6 +164,8 @@ impl EventBus {
         }
     }
 
+    /// Builds a named event with the next sequence. It is not sent until it is
+    /// passed to `publish_durable`.
     pub fn next_terminal_event(&mut self, name: impl Into<String>) -> HostEvent {
         HostEvent::Terminal {
             sequence: self.allocate_sequence(),
@@ -157,6 +173,9 @@ impl EventBus {
         }
     }
 
+    /// Sends each subscriber that missed progress a journaled `Gap`, then the
+    /// latest progress event it missed. Returns how many gaps were sent. The
+    /// host does not call this itself; whoever publishes progress does.
     pub fn flush_coalesced(&mut self, journal: &mut SqliteActionStore) -> HostResult<usize> {
         let mut flushed = 0;
         for subscriber in &mut self.subscribers {

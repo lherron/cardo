@@ -179,8 +179,9 @@ fn a_route_composed_beside_the_primary_provider_is_admitted_under_its_own_bindin
 
 #[test]
 fn replacing_the_primary_binding_does_not_retire_a_co_composed_route() {
-    // The kernel epoch moving is exactly the case the separate binding exists
-    // for: the drawing route goes stale, the host-owned route does not.
+    // The primary provider's generation moving is exactly the case the separate
+    // binding exists for: the primary route goes stale, the one beside it does
+    // not.
     let path = root("co-provider-epoch");
     let mut beside = descriptor();
     beside.id = CapabilityId {

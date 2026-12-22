@@ -1,7 +1,6 @@
-//! The workspace's one bundled SQLite carries FTS5 and JSON1 (pre-HRC A4,
-//! docs/cardo-app-guide.md §8). HRC's `transcript_turns_fts` and every product that
-//! embeds cardo depend on both, so a rusqlite or libsqlite3-sys bump that
-//! drops either one fails here.
+//! The workspace's one bundled SQLite carries FTS5 and JSON1
+//! (docs/cardo-app-guide.md §8). Products that embed cardo depend on both, so a
+//! rusqlite or libsqlite3-sys bump that drops either one fails here.
 use rusqlite::Connection;
 
 #[test]
@@ -20,12 +19,11 @@ fn bundled_sqlite_has_fts5_and_json1() {
         "bundled SQLite lacks FTS5: {options:?}"
     );
 
-    // FTS5: an external-content-shaped table like transcript_turns_fts,
-    // queried with MATCH and ranked by bm25.
+    // FTS5: a table with an unindexed key column, queried with MATCH and ranked by bm25.
     db.execute_batch(
         "CREATE VIRTUAL TABLE turns_fts USING fts5(session_id UNINDEXED, body);
          INSERT INTO turns_fts(session_id, body) VALUES
-           ('s1', 'the projector replays hrc events from the ledger'),
+           ('s1', 'the projector replays host events from the ledger'),
            ('s2', 'a durable timer fires once on start'),
            ('s3', 'replay past the ring for durable sources');",
     )

@@ -1,4 +1,148 @@
-//! Neutral capability admission, durable execution, delivery, and controls.
+//! The effect authority for agent tool calls: every call is checked, journaled
+//! and fenced before and after it acts.
+//!
+//! A product describes its capabilities, supplies a policy and a provider that
+//! performs effects, and opens a [`HostExecutor`] on a directory. For each
+//! proposal the executor runs a fixed order of checks, asks the policy, writes
+//! the decision to a SQLite journal, runs the provider, and records the
+//! outcome. After a crash the journal says which effects happened, which did
+//! not, and which are uncertain. An uncertain effect is never replayed. If the
+//! journal file itself fails, the host sets it aside and carries on with a
+//! fresh one, so earlier records are then no longer visible to it.
+//!
+//! Use this crate directly to put that authority in front of your own tools.
+//! It is independent of cardo's graph kernel: use `cardo-app` when you want
+//! typed state and operations rather than a gate on side effects. It runs no
+//! agent and no model. If you only implement a policy or a provider, depend on
+//! `cardo-agent-contracts`, which holds the shared types.
+//!
+//! There are three ways in:
+//! - [`HostExecutor`] runs the provider on the calling thread, and
+//!   [`start_host_service`] puts it behind a bounded worker pool.
+//! - [`DelegatedExecutionHost`] authorizes a call that the caller then makes
+//!   itself.
+//! - [`wire`] serves both to other processes over a local socket.
+//!
+//! Section numbers written `§3.5` refer to `docs/cardo-agent-v1.md`.
+//!
+//! # Example
+//!
+//! One capability, executed once and read back from the journal. The lines the
+//! page leaves out are the other required methods, which do nothing here.
+//!
+//! ```
+//! use cardo_agent::{DeliveryDirective, HostConfiguration, HostExecutor};
+//! use cardo_agent_contracts::*;
+//! use serde_json::{Value, json};
+//! use std::sync::Arc;
+//!
+//! # fn binding() -> ProviderBinding {
+//! #     ProviderBinding { provider_id: "notes".into(), generation: 1 }
+//! # }
+//!
+//! struct Notes;
+//!
+//! impl CapabilityCatalog for Notes {
+//!     fn list(&self) -> HostResult<Vec<CapabilityDescriptor>> {
+//!         let text = json!({"type": "object", "properties": {"text": {"type": "string"}},
+//!                           "required": ["text"], "additionalProperties": false});
+//!         Ok(vec![CapabilityDescriptor {
+//!             id: CapabilityId { name: "notes.write".into(), version: 1 },
+//!             namespace: None,
+//!             title: "Write a note".into(),
+//!             input_schema: text.clone(),
+//!             output_schema: text,
+//!             target_kind: TargetKind::Workspace,
+//!             effect_kind: EffectKind::ExternalEffect,
+//!             provider: binding(),
+//!             cancellation: Cancellation::Unsupported,
+//!             reconciliation: ReconciliationKind::None,
+//!             max_input_bytes: 4096,
+//!             max_output_bytes: 4096,
+//!             delegated_dispatch: DelegatedDispatch::Serial,
+//!         }])
+//!     }
+//! #     fn get(&self, id: &CapabilityId) -> HostResult<Option<CapabilityDescriptor>> {
+//! #         Ok(self.list()?.into_iter().find(|capability| &capability.id == id))
+//! #     }
+//! }
+//!
+//! impl Admission for Notes {
+//!     fn decide(
+//!         &self,
+//!         proposal: &Proposal,
+//!         _: &CapabilityDescriptor,
+//!         _: SteeringGeneration,
+//!     ) -> HostResult<Decision> {
+//!         Ok(Decision::Proceed { final_input: proposal.input.clone(), intervention: None })
+//!     }
+//! }
+//!
+//! impl CapabilityProvider for Notes {
+//!     fn execute(&self, request: BoundRequest) -> HostResult<ProviderOutcome> {
+//!         // The effect itself goes here.
+//!         Ok(ProviderOutcome { value: request.final_input, receipt: None, effect_observed: true })
+//!     }
+//! #     fn cancel(&self, _: &ActionId) -> HostResult<CancelReceipt> {
+//! #         Ok(CancelReceipt { requested: false, cleanup_proven: false })
+//! #     }
+//! #     fn reconcile(&self, _: &ActionId, _: Option<Value>) -> HostResult<Reconciliation> {
+//! #         Ok(Reconciliation { disposition: "unknown".into(), evidence: None })
+//! #     }
+//! }
+//!
+//! # impl ResultProjector for Notes {
+//! #     fn project(&self, outcome: ProviderOutcome, _: u64) -> HostResult<DeliveredProjection> {
+//! #         Ok(DeliveredProjection { value: outcome.value, capture_id: None, truncated: false })
+//! #     }
+//! # }
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let root = std::env::temp_dir().join(format!("cardo-agent-example-{}", std::process::id()));
+//! let workspace_id = WorkspaceId::parse("workspace:example")?;
+//! let host = HostExecutor::open(
+//!     &root,
+//!     HostConfiguration {
+//!         workspace_id: workspace_id.clone(),
+//! #         actor_instance_id: None,
+//! #         turn_id: None,
+//!         provider: binding(),
+//!     },
+//!     Arc::new(Notes),
+//!     Arc::new(Notes),
+//!     Box::new(Notes),
+//!     Arc::new(Notes),
+//! )
+//! .map_err(|error| error.message)?;
+//!
+//! let proposal = Proposal {
+//!     caller: CallerContext {
+//!         workspace_id: workspace_id.clone(),
+//!         caller_id: CallerId::parse("caller:example")?,
+//! #         actor_id: None,
+//! #         actor_instance_id: None,
+//! #         assignment_id: None,
+//! #         turn_id: None,
+//! #         call_id: None,
+//!         steering_generation: SteeringGeneration(0),
+//!     },
+//!     capability: CapabilityId { name: "notes.write".into(), version: 1 },
+//!     target: CommandTarget::Workspace { workspace_id },
+//!     input: json!({"text": "hello"}),
+//! };
+//! let record = host
+//!     .invoke(proposal, DeliveryDirective::Deliver)
+//!     .map_err(|error| error.message)?;
+//! assert_eq!(record.status, ActionStatus::Delivered);
+//! assert!(record.facts.externally_effected);
+//!
+//! let stored = host.inspect_ledger(&record.action_id).map_err(|error| error.message)?;
+//! assert_eq!(stored.expect("journaled").status, ActionStatus::Delivered);
+//! # drop(host);
+//! # std::fs::remove_dir_all(root)?;
+//! # Ok(())
+//! # }
+//! ```
 
 mod action;
 mod configured_mcp;
@@ -32,17 +176,25 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+/// A fixed description of this host, for a product to report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostFoundationStatus {
+    /// The host's identity string. Consumers match it exactly.
     pub service_boundary: &'static str,
+    /// `optional`: direct callers need no actor.
     pub actor_state: &'static str,
+    /// Whether serial delegated dispatch is supported.
     pub serial_dispatch: bool,
+    /// The name of this implementation.
     pub implementation: &'static str,
+    /// [`HOST_COMMAND_CAPACITY`].
     pub command_capacity: usize,
+    /// [`SUBSCRIBER_EVENT_CAPACITY`].
     pub subscriber_capacity: usize,
 }
 
+/// The description of this build. It does not look at any running host.
 pub fn foundation_status() -> HostFoundationStatus {
     HostFoundationStatus {
         service_boundary: "arris-agent-host",
@@ -54,11 +206,16 @@ pub fn foundation_status() -> HostFoundationStatus {
     }
 }
 
+/// What a workspace starts with.
 #[derive(Debug, Clone)]
 pub struct HostConfiguration {
+    /// The workspace's id. Proposals must name it.
     pub workspace_id: WorkspaceId,
+    /// The agent instance resident callers must name, if any.
     pub actor_instance_id: Option<ActorInstanceId>,
+    /// A turn that is already active, if any.
     pub turn_id: Option<TurnId>,
+    /// The binding of the primary provider.
     pub provider: ProviderBinding,
 }
 
@@ -72,11 +229,11 @@ struct ControlState {
     provider: Mutex<ProviderBinding>,
     /// Bindings of routes composed BESIDE the primary provider.
     ///
-    /// The primary binding tracks the primary provider's generation -- for the
-    /// Arris route, the kernel epoch. A host-owned route composed next to it
-    /// never depended on that epoch, so letting the primary binding decide its
-    /// currency would retire a working route the moment the kernel restarted.
-    /// Each co-composed route answers for its own binding instead.
+    /// The primary binding tracks the primary provider's generation, which may
+    /// change whenever that provider restarts. A route composed next to it does
+    /// not depend on that generation, so letting the primary binding decide its
+    /// currency would retire a working route on an unrelated restart. Each
+    /// co-composed route answers for its own binding instead.
     co_providers: Mutex<Vec<ProviderBinding>>,
     steering: AtomicU64,
     stopped: AtomicBool,
@@ -104,6 +261,8 @@ pub(crate) fn lock_journal(journal: &Journal) -> MutexGuard<'_, SqliteActionStor
     journal.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A cheap handle to a workspace's controls. It reads the journal and moves the
+/// fences without waiting for a running provider.
 #[derive(Clone)]
 pub struct HostHandle {
     journal: Journal,
@@ -111,16 +270,20 @@ pub struct HostHandle {
 }
 
 impl HostHandle {
+    /// One action's record, or `None` if the journal does not hold it.
     pub fn inspect_action(&self, action_id: &ActionId) -> HostResult<Option<ActionRecord>> {
         self.state.accepted_controls.fetch_add(1, Ordering::Relaxed);
         lock_journal(&self.journal).inspect(action_id)
     }
 
+    /// Every record that is not `Refused` or `Delivered`.
     pub fn inspect_pending(&self) -> HostResult<Vec<ActionRecord>> {
         self.state.accepted_controls.fetch_add(1, Ordering::Relaxed);
         lock_journal(&self.journal).list_pending()
     }
 
+    /// Refuses resident callers from now on and raises the steering generation.
+    /// Direct callers and effects already running are not affected.
     pub fn stop(&self) -> HostResult<()> {
         self.state.stopped.store(true, Ordering::Release);
         self.state.steering.fetch_add(1, Ordering::AcqRel);
@@ -128,15 +291,21 @@ impl HostHandle {
         Ok(())
     }
 
+    /// Raises the steering generation and returns the new one. Resident
+    /// proposals that captured an older one are refused.
     pub fn steer(&self) -> SteeringGeneration {
         self.state.accepted_controls.fetch_add(1, Ordering::Relaxed);
         SteeringGeneration(self.state.steering.fetch_add(1, Ordering::AcqRel) + 1)
     }
 
+    /// Undoes the stop. The steering generation stays where it is, so callers
+    /// must capture it again.
     pub fn resume_admission(&self) {
         self.state.stopped.store(false, Ordering::Release);
     }
 
+    /// Replaces the current actor instance and raises the steering generation,
+    /// so calls from the old instance are refused.
     pub fn retire_instance(&self, replacement: Option<ActorInstanceId>) {
         *self
             .state
@@ -146,10 +315,14 @@ impl HostHandle {
         self.state.steering.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// Replaces the primary provider's binding. Descriptors that carry the old
+    /// one are refused until the catalog catches up.
     pub fn replace_provider_binding(&self, binding: ProviderBinding) {
         *self.state.provider.lock().expect("provider mutex") = binding;
     }
 
+    /// How many inspections, stops and steers the workspace has accepted since
+    /// it opened.
     pub fn accepted_control_count(&self) -> u64 {
         self.state.accepted_controls.load(Ordering::Relaxed)
     }
@@ -161,14 +334,22 @@ impl HostHandle {
     }
 }
 
+/// What to do with a result once it is projected. The host only records
+/// delivery; the caller reads the result from the returned record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryDirective {
+    /// Record it as `Delivered`.
     Deliver,
+    /// Record a failed attempt with this message and leave it
+    /// `DeliveryPending`.
     Fail(String),
+    /// Return an error after the provider has run and before its outcome is
+    /// recorded, as a crash there would. For tests of recovery.
     CrashAfterProvider,
-    /// Leave a projected outcome `DeliveryPending` with no delivery attempt:
-    /// the declared recipient acknowledges receipt later (`delivered`, spec
-    /// §3.4). The effect wire uses this.
+    /// Leave a projected outcome `DeliveryPending`: the declared recipient
+    /// acknowledges receipt later (`delivered`, spec §3.4). The effect wire
+    /// uses this. No attempt is recorded, unless the output fails the
+    /// capability's schema, which records a failed one.
     Await,
 }
 
@@ -183,8 +364,10 @@ pub(crate) fn record_effect_fact(facts: &mut ActionFacts, effect_kind: EffectKin
     }
 }
 
-/// The executor boundary (R5): provider execution never occupies the dispatch
-/// thread. `invoke` runs the full admission-to-resolution pipeline on its
+/// Runs proposed effects through one workspace's checks, policy, provider and
+/// journal.
+///
+/// `invoke` runs the full admission-to-resolution pipeline on its
 /// calling thread, while `start_host_service` runs each queued command on its
 /// own worker thread. Independent providers therefore execute concurrently;
 /// the journal mutex serializes every durable append, the per-action version
@@ -203,7 +386,9 @@ pub struct HostExecutor {
 }
 
 impl HostExecutor {
-    /// An executor that owns a fresh workspace.
+    /// An executor on a workspace of its own, with its journal under
+    /// `run_root/host/`. A journal already there is continued; call
+    /// [`recover`](Self::recover) before serving new proposals.
     pub fn open(
         run_root: impl AsRef<Path>,
         configuration: HostConfiguration,
@@ -275,8 +460,11 @@ impl HostExecutor {
         lock_journal(&self.journal)
     }
 
-    /// A configured-MCP host on this executor's workspace: one set of fences,
-    /// one active turn, one serial dispatch slot across both routes.
+    /// A delegated host on this executor's workspace: one journal, one set of
+    /// fences, one active turn and one event sequence across both routes.
+    /// `reconciler` answers [`DelegatedExecutionHost::reconcile`]; without one
+    /// that call is refused.
+    ///
     /// There is deliberately no run-root parameter: a derived host appends to
     /// this workspace's journal or it does not exist.
     pub fn configured_mcp_host(
@@ -289,6 +477,7 @@ impl HostExecutor {
         DelegatedExecutionHost::open_in(self.workspace(), catalog, admission, projector, reconciler)
     }
 
+    /// A handle to this workspace's controls.
     pub fn handle(&self) -> HostHandle {
         HostHandle {
             journal: self.journal.clone(),
@@ -309,8 +498,8 @@ impl HostExecutor {
         self.journal().history(action_id)
     }
 
-    /// The journal's storage pragmas, for evidence that the installed surface
-    /// keeps WAL journaling and full synchronous durability.
+    /// The journal's SQLite `journal_mode` and `synchronous` level, as
+    /// evidence of its durability. A file journal runs with `wal` and 2 (full).
     pub fn ledger_pragmas(&self) -> HostResult<(String, u32)> {
         self.journal().pragmas()
     }
@@ -488,15 +677,19 @@ impl HostControl for HostExecutor {
     }
 }
 
+/// Checks an input against a capability's input schema and size limit, as
+/// admission does.
 pub fn validate_tool_arguments(descriptor: &CapabilityDescriptor, input: &Value) -> HostResult<()> {
     schema::validate_closed(&descriptor.input_schema, input, descriptor.max_input_bytes)
 }
 
+/// The descriptor as JSON.
 pub fn tool_projection(descriptor: &CapabilityDescriptor) -> HostResult<Value> {
     serde_json::to_value(descriptor)
         .map_err(|error| HostError::new("tool_projection", error.to_string()))
 }
 
+/// The current time in Unix milliseconds.
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

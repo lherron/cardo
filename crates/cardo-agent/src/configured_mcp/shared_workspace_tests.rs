@@ -220,7 +220,7 @@ fn ordinary_call_proceeds_while_configured_mcp_holds_its_authorization() {
         let record = executor.invoke(proposal(), DeliveryDirective::Deliver);
         (executor, record)
     });
-    // R5 executor boundary: the ordinary route takes no dispatch-slot
+    // The ordinary route takes no dispatch-slot
     // lease, so the provider is entered while the configured authorization
     // still holds its own one-use slot.
     entered
@@ -273,7 +273,7 @@ fn configured_admission_authorizes_while_ordinary_provider_is_in_flight() {
     entered
         .recv_timeout(Duration::from_secs(5))
         .expect("the ordinary provider must start");
-    // R5 executor boundary: an in-flight ordinary dispatch holds no
+    // An in-flight ordinary dispatch holds no
     // workspace slot; serialization lives in the journal, not in the
     // dispatch thread.
     assert_eq!(
@@ -311,8 +311,7 @@ fn configured_admission_authorizes_while_ordinary_provider_is_in_flight() {
     crate::remove_scratch_dir(root);
 }
 
-/// Contract section 7 orders proposals, provider results and model events by
-/// one host sequence. Two routes over one journal must therefore share one
+/// One host sequence orders proposals, provider results and model events. Two routes over one journal must therefore share one
 /// allocator: `append_host_event` writes by sequence with INSERT OR REPLACE,
 /// so a second sequence starting at 1 silently overwrites the first route's
 /// events rather than failing.
@@ -416,7 +415,7 @@ fn both_routes_publish_into_one_durable_event_sequence() {
 
 /// The derived constructor takes no run root, so "a joined host on another
 /// journal" is unrepresentable rather than merely rejected. This asserts the
-/// consequence the API now guarantees.
+/// consequence the API guarantees.
 #[test]
 fn a_derived_host_cannot_address_another_journal() {
     let (pair, _entered) = pair("shared-journal", Rule::Proceed);

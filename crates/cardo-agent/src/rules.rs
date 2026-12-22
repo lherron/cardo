@@ -1,7 +1,7 @@
-//! The fixed decision order of contract section 6.2.
+//! The fixed order of the checks a proposal passes.
 //!
 //! Both execution routes — the host's own `CapabilityProvider::execute` and the
-//! delegated configured-MCP route — run exactly these checks from this one
+//! delegated route — run exactly these checks from this one
 //! place, so "the same rules applied" is a property of the code rather than a
 //! claim about two copies.
 

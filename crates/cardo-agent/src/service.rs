@@ -13,19 +13,17 @@ struct InvocationCommand {
     permit: Permit,
 }
 
-/// Fixed worker-pool size for the staged dispatch service (Astra R5 ruling).
-/// The pool is a fixed nonzero set owned by the service: one held provider
-/// can occupy at most one worker while the rest keep independent work and
-/// controls moving. Provider-specific serialization stays inside providers;
-/// there is no global dispatch lock. W is documented against K below and
-/// enforced by the const assertion.
+/// The number of worker threads in a host service. The pool is a fixed nonzero
+/// set owned by the service: one held provider can occupy at most one worker
+/// while the rest keep independent work and controls moving. Provider-specific
+/// serialization stays inside providers; there is no global dispatch lock.
 pub const HOST_SERVICE_WORKERS: usize = 8;
 const _: () = assert!(
     HOST_SERVICE_WORKERS >= 1 && HOST_SERVICE_WORKERS <= HOST_COMMAND_CAPACITY,
     "the host worker pool must be a fixed nonzero set within command capacity"
 );
 
-/// Admission permits for the staged dispatch service (Astra R5 ruling).
+/// Admission permits for the host service.
 /// HOST_COMMAND_CAPACITY bounds total accepted nonterminal commands, queued
 /// plus active: `try_invoke` takes one permit without blocking and refuses
 /// `command_capacity` when none remain, even after workers drain the queue.
@@ -81,6 +79,8 @@ impl Drop for Permit {
     }
 }
 
+/// A client of a running host service. Clones share it. Dropping the last one
+/// stops the service, and blocks until accepted commands have finished.
 pub struct HostClient {
     pub(super) service: Arc<HostService>,
 }
@@ -139,12 +139,16 @@ impl HostService {
         }
     }
 }
+/// An accepted command. Dropping it does not cancel the command.
 #[derive(Debug)]
 pub struct QueuedInvocation {
     receiver: Receiver<HostResult<ActionRecord>>,
 }
 
 impl QueuedInvocation {
+    /// Blocks until the command finishes and returns its record. Refused
+    /// `host_closed`, `worker_failed` or `worker_lost` if the service could not
+    /// finish it.
     pub fn wait(self) -> HostResult<ActionRecord> {
         self.receiver
             .recv()
@@ -153,6 +157,7 @@ impl QueuedInvocation {
 }
 
 impl HostClient {
+    /// A handle to the workspace's controls.
     pub fn handle(&self) -> HostHandle {
         self.service.handle.clone()
     }
@@ -161,6 +166,8 @@ impl HostClient {
     pub fn executor(&self) -> &HostExecutor {
         &self.service.executor
     }
+    /// Queues a proposal without blocking. Refused `command_capacity` when
+    /// [`HOST_COMMAND_CAPACITY`] commands are already queued or running.
     pub fn try_invoke(
         &self,
         proposal: Proposal,
@@ -168,6 +175,8 @@ impl HostClient {
     ) -> HostResult<QueuedInvocation> {
         self.try_invoke_correlated(proposal, None, delivery)
     }
+    /// `try_invoke`, recording the caller's correlation as
+    /// [`HostExecutor::invoke_correlated`] does.
     pub fn try_invoke_correlated(
         &self,
         proposal: Proposal,
@@ -233,24 +242,14 @@ struct WorkerSlot {
     join: Option<thread::JoinHandle<()>>,
 }
 
-/// Run one pool worker: pull commands in shared-queue (FIFO) order and run
-/// the full `invoke` pipeline per command. The worker loop outlives any
-/// single command failure: provider panics are terminalized inside the
-/// pipeline, and anything outside provider execution resolves the waiter
-/// with an explicit worker error here. The `_death` sender is held for the
-/// thread's whole life so its disconnect proves worker exit to the
-/// supervisor. Poisoned locks are recovered rather than observed: a poisoned
-/// lock means a previous holder already resolved its waiter, so reusing the
-/// lock keeps later work moving instead of cascading the failure.
 /// Test-only fault injection for the worker-loss supervisor path. Never set
 /// outside tests; a panic here escapes the per-command catch and kills the
 /// worker thread outright, which is exactly the unexpected loss the
 /// supervisor must resolve honestly. Compiled out of non-test builds.
 ///
 /// Armed with the run root of the one service under test: only that
-/// service's worker takes the injected loss. A bare flag let any concurrently
-/// running test's worker consume it, losing a command there and leaving the
-/// arming test's command delivered.
+/// service's worker takes the injected loss. With a bare flag, any concurrently
+/// running test's worker could consume it instead.
 #[cfg(test)]
 pub(crate) static ABANDON_ACCEPTED_COMMAND: Mutex<Option<PathBuf>> = Mutex::new(None);
 #[cfg(test)]
@@ -260,6 +259,15 @@ pub(crate) static ABANDON_READY: Mutex<Option<SyncSender<()>>> = Mutex::new(None
 #[cfg(test)]
 pub(crate) static ABANDON_RELEASE: Mutex<Option<Receiver<()>>> = Mutex::new(None);
 
+/// Run one pool worker: pull commands in shared-queue (FIFO) order and run
+/// the full `invoke` pipeline per command. The worker loop outlives any
+/// single command failure: provider panics are terminalized inside the
+/// pipeline, and anything outside provider execution resolves the waiter
+/// with an explicit worker error here. The `_death` sender is held for the
+/// thread's whole life so its disconnect proves worker exit to the
+/// supervisor. Poisoned locks are recovered rather than observed: a poisoned
+/// lock means a previous holder already resolved its waiter, so reusing the
+/// lock keeps later work moving instead of cascading the failure.
 fn spawn_service_worker(
     id: usize,
     queue: Arc<Mutex<Receiver<InvocationCommand>>>,
@@ -421,15 +429,15 @@ fn supervise_workers(
     }
 }
 
-/// Start the staged dispatch service: a fixed pool of HOST_SERVICE_WORKERS
-/// workers (W <= K, asserted at compile time) pulls commands from one shared
-/// bounded queue in FIFO admission order and runs the full `invoke` pipeline
-/// per command. No command creates a worker thread. Admission is bounded by
-/// permits, not by queue drain speed: HOST_COMMAND_CAPACITY covers queued
-/// plus active accepted commands, so a held provider occupies at most one
-/// worker while other workers keep independent dispatches and controls
-/// moving, and every durable transition still passes through the journal
-/// mutex in append order with its per-action version chain intact.
+/// Starts a host service: a fixed pool of [`HOST_SERVICE_WORKERS`] workers
+/// pulls commands from one shared bounded queue in FIFO admission order and
+/// runs the full `invoke` pipeline per command. No command creates a worker
+/// thread. Admission is bounded by permits, not by queue drain speed:
+/// [`HOST_COMMAND_CAPACITY`] covers queued plus active accepted commands, so a
+/// held provider occupies at most one worker while other workers keep
+/// independent dispatches and controls moving, and every durable transition
+/// still passes through the journal mutex in append order with its per-action
+/// version chain intact.
 ///
 /// A service-owned supervisor joins every fixed worker. Unexpected live loss
 /// resolves the affected accepted command honestly and replaces that slot;

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Domain-neutral contracts for resident-agent host integrations"
+description = "Types and traits for admitting, running and recording the effects of agent tool calls"
 
 [dependencies]
 serde.workspace = true
