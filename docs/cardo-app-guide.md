@@ -1,20 +1,154 @@
 # Writing a cardo kernel
 
-cardo is a general-purpose kernel and kernel modules (`docs/decisions.md`, first entries). A product's kernel **extends** cardo: cardo runs the kernel's lifecycle, and the kernel fills named **openings** with its own declarations and code (design `docs/cardo-lattice-v1.md` §9). The kernel still compiles into the product's own binary and runs in its own process, so the product's window, daemon or engine shares memory with it. Its `main` is one expression:
+A kernel is a program you build on cardo. cardo runs its lifecycle, keeps its state as typed graphs and serves it on a local socket. You fill named **openings** with your own types, operations, rules and threads. The kernel compiles into your own binary and runs in your own process.
+
+Start with [Quick start](#quick-start). The rest of the guide is for looking things up: §3.2 lists every opening. The terms are defined in [`cardo-lattice-v1.md`](cardo-lattice-v1.md) §1. The specs own the rules, and this guide owns the how-to.
+
+You may not need Rust. A kernel can also be a directory of JSON and Python that `cardo serve DIR` runs: see §11.
+
+## Quick start
+
+This makes a kernel with one type, one operation and one rule, in a crate of its own. You need Rust 1.95 or newer, a C compiler (SQLite is built from source) and `jq`.
+
+```sh
+cargo new notes && cd notes
+```
+
+`Cargo.toml`:
+
+```toml
+[package]
+name = "notes"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+
+[dependencies]
+cardo-app = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.41" }
+cardo-core = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.41" }
+im = "15"            # `Rules::validate` receives the nodes as an `im::OrdMap`
+serde_json = "1"
+```
+
+`src/main.rs`:
 
 ```rust
-fn main() -> cardo_app::Exit {
-    cardo_app::App::new("notes")
-        .rules(|| NotesRules, decode_edits)   // optional: Rust rules
-        .provider(&contribution())            // types and operations
-        .handlers(handlers())                 // Rust handlers
+use cardo_app::{App, Exit, GraphHandler, GraphSpec, OperationResult, decode_core_edits};
+use cardo_core::{
+    Context, CoreEdit, CoreRules, Format, Refusal, Rules,
+    graph_data::{Candidate, Node},
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, sync::Arc};
+
+/// The rule: no two notes share a title.
+struct NotesRules;
+
+impl Rules for NotesRules {
+    type Edit = CoreEdit;
+
+    fn apply(
+        &self,
+        candidate: &mut Candidate,
+        edits: &[CoreEdit],
+        context: &Context,
+    ) -> Result<(), Refusal> {
+        CoreRules.apply(candidate, edits, context)
+    }
+
+    fn validate(&self, nodes: &im::OrdMap<String, Arc<Node>>, _: &Context) -> Result<(), Refusal> {
+        let mut seen = BTreeSet::new();
+        for node in nodes.values().filter(|n| n.type_name == "notes.note") {
+            let title = node.payload["title"].as_str().unwrap_or_default();
+            if !seen.insert(title) {
+                return Err(Refusal::invalid_fix(
+                    "title_taken",
+                    "title",
+                    format!("another note is titled {title:?}"),
+                    "choose a title no other note has",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The type and the operation, as data. Clients read these through discovery.
+fn declarations() -> Value {
+    let title = json!({"kind": "string", "nonblank": true, "description": "The note's title."});
+    json!({
+        "provider": "notes",
+        "version": "1",
+        "node_types": [{
+            "name": "notes.note",
+            "schema_version": 1,
+            "root": true,
+            "description": "One note.",
+            "payload": {"kind": "object", "fields": {"title": title}, "required": ["title"]}
+        }],
+        "operations": [{
+            "name": "notes.add",
+            "description": "Add a note.",
+            "input": {"kind": "object", "fields": {"title": title}, "required": ["title"]},
+            "output": {"kind": "object", "required": ["id"], "fields": {
+                "id": {"kind": "string", "description": "The new note's id."}
+            }}
+        }]
+    })
+}
+
+fn main() -> Exit {
+    let add = GraphHandler::new("notes.add", "notes", |view, context, args| {
+        let id = view.provision(1, Some("note")).remove(0);
+        let payload = json!({"title": args["title"]});
+        let note = Node::new(&id, "notes.note", 1, "notes", payload).rooted(context);
+        Ok(OperationResult::write(
+            json!({"id": id}),
+            vec![CoreEdit::Create(note)],
+        ))
+    });
+
+    App::new("notes")
+        .rules(|| NotesRules, decode_core_edits)
+        .provider_json(declarations())
+        .handlers([add])
         .graph(GraphSpec::new("notes", Format::new("notes", 1)))
-        .service(Watcher::new())              // the product's own threads
         .run()
 }
 ```
 
-This guide is how to write that `main`: each opening, a service, the paths and the record cardo keeps, the operations every kernel answers, testing, and dropping down to the parts. It is written for a reader who has only this guide. The shortest whole kernel in this repo is `crates/cardo-ui/src/main.rs`; `crates/cardo-proof/src/app.rs` shows workers, ingest, ledger sources, a service and several owners; `crates/cardo-proof/src/fixture.rs` shows unfenced handlers, services that fail and a panicking handler. Code references name a file and a symbol. The specs they point at own the rules; this guide owns the how-to.
+Install the `cardo` command from the same tag, choose a directory for the kernel's files, and start the kernel. It stays in the foreground and prints one line once it accepts calls.
+
+```sh
+cargo install --git https://github.com/lherron/cardo --tag lattice-v1.41 --locked cardo-cli
+export CARDO_ROOT=/tmp/notes-root
+cargo run
+```
+
+In a second terminal, call it:
+
+```sh
+export CARDO_ROOT=/tmp/notes-root
+cardo notes card                                  # what the kernel offers
+FENCE=$(cardo notes query | jq -r .fence)         # every read returns a fence
+cardo notes op notes.add '{"title":"Milk"}' --fence "$FENCE"
+```
+
+The write answers with its result, a receipt and the next fence. Two calls that refuse, and change nothing:
+
+```sh
+cardo notes op notes.add '{"title":"Eggs"}' --fence "$FENCE"   # stale_revision: the graph has moved
+FENCE=$(cardo notes query | jq -r .fence)
+cardo notes op notes.add '{"title":"Milk"}' --fence "$FENCE"   # title_taken: the rule
+cardo notes undo --fence "$FENCE"
+cardo notes stop
+```
+
+The graph is saved under `$CARDO_ROOT/state/notes/`, so the next `cargo run` starts from the last commit. From here:
+
+- §3.2 lists the openings, §5 covers handlers, and §3.4 covers your own threads.
+- §3.10 runs a kernel inside a test.
+- `crates/cardo-ui/src/main.rs` is the shortest kernel in this repo. `crates/cardo-proof/src/app.rs` shows workers, ingest, ledger sources, a service and several owners. `crates/cardo-proof/src/fixture.rs` shows unfenced handlers, failing services and a panicking handler.
 
 ## 1. Pin cardo by git rev
 
