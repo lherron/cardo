@@ -1,152 +1,153 @@
 # Code mode
 
-`cardo run task.py` runs Python in your shell using cardo's pinned
-interpreter and package. It reaches live kernels through the same discovered
-operations, fences and refusals as the developer CLI. For a single call from
-the shell, use `cardo <mount> op NAME 'ARGS-JSON'`. It sends no code to a kernel.
-Omit the file, or use `-`, to read a script from stdin.
+`cardo run task.py` runs a Python script against live kernels. The script makes as many calls as it needs in one step, and only what it prints comes back. It runs in your shell, as a client: it reaches the same declared operations as the `cardo` command, under the same fences and refusals, and it sends no code to a kernel. The design is [`cardo-lattice-v1.md`](cardo-lattice-v1.md) §5.6 and §5.7.
+
+For one call from the shell, use `cardo <mount> op NAME 'ARGS-JSON'` instead.
+
+The examples below run against the kernel that `cardo new` writes. It has one type, `notes.item`, and one operation, `notes.finish`:
+
+```sh
+cardo new notes
+cardo serve notes     # stays in the foreground
+```
+
+## A first script
 
 ```python
 import cardo
 
 print([entry['name'] for entry in cardo.mounts()])
-with cardo.mount('notes/items') as client:
+with cardo.mount('notes') as client:
     print(client.card())
-    print(client.describe('notes.archive'))
-    help(client.ops.notes_archive)
-    rows = client.query('notes.note', where={'archived': False})
+    print(client.describe('notes.finish'))
+    help(client.ops.notes_finish)
+    rows = client.query('notes.item', where={'done': False})
     print([(node.id, node['title']) for node in rows])
 ```
 
-Mount addresses are `name[:instance][@owner][/graph]`. With one open graph,
-read helpers and batches can infer it; otherwise select it in the address or
-pass `graph=...`. The low-level `client.call(name, arguments)` and `client.reply`
-remain available; `reply` includes the receipt and generation. Discovered
-operation methods accept wire arguments as keywords. For graph operations,
-`fence=rows.fence` is shorthand for `target={'fence': rows.fence}`.
-`cardo.search('archive notes')` uses the CLI's live help index and returns its
-same `query`, `matches`, and `errors` object. `root=...` selects an isolated
-registry for `mount`, `mounts`, and `search`; scripts inherit the root passed
-to `cardo --root DIR run`.
+Run it with `cardo run task.py`. Omit the file, or give `-`, to read the script from stdin. Words after `--` are the script's own arguments, in `sys.argv[1:]`.
+
+- **Addresses.** `cardo.mount` takes `name[:instance][@owner][/graph]`. With one open graph, reads and batches find it themselves. Otherwise name it in the address or pass `graph=...`.
+- **Operations.** `client.ops` has one method per discovered operation, with `_` for `.`. It takes the operation's arguments as keywords. For a graph operation, `fence=rows.fence` is short for `target={'fence': rows.fence}`.
+- **Low-level calls.** `client.call(name, arguments)` returns the result. `client.reply(name, arguments)` returns the whole reply, with the receipt and generation.
+- **Search.** `cardo.search('finish items')` searches the same live index as `cardo help search` and returns the same `query`, `matches` and `errors`.
+- **Roots.** `mount`, `mounts` and `search` take `root=...` to use another registry. A script inherits the root given to `cardo --root DIR run`.
 
 ## Use your own Python interpreter
 
-Use `cardo --python-path` to locate the installed client package. Set
-`PYTHONPATH` to the response's `path` for your interpreter.
+`cardo run` uses the interpreter pinned when cardo was installed, and needs Unix. To use the client from another interpreter, put the installed package on its path. `cardo --python-path` reports where it is:
 
 ```sh
 PYTHONPATH="$(cardo --python-path | jq -r .path)" python3 task.py
 ```
 
-In the script, import `cardo` and open the mount with `cardo.mount(name, root=R)`
-when the kernel uses a private root.
+When the kernel uses a private root, open it with `cardo.mount(name, root=R)`.
 
 ## One graph, one commit
 
+Without a batch, each operation is its own commit. A batch makes several calls on one graph into one:
+
 ```python
-with cardo.mount('notes/items') as client:
-    rows = client.query('notes.note')
+import cardo
+
+with cardo.mount('notes') as client:
+    rows = client.query('notes.item')
     ids = client.ids(2)
     with client.batch(fence=rows.fence) as batch:
-        batch.ops.node_set(id=ids[0], type='notes.note', payload={'title': 'Queue'})
-        batch.ops.node_set(id=ids[1], type='notes.note', payload={'title': 'Worker'})
-        archived = batch.ops.notes_archive(older_than_days=30)
-    print(archived.value)
+        batch.ops.node_set(id=ids[0], type='notes.item', payload={'title': 'Queue', 'done': False})
+        batch.ops.node_set(id=ids[1], type='notes.item', payload={'title': 'Worker', 'done': False})
+        finished = batch.ops.notes_finish(id=ids[0])
+    print(finished.value)
     print(batch.reply['receipt'])
 ```
 
-A call inside the block returns a placeholder. Its `.value` becomes available
-only after a successful block exit sends one `graph.batch`. Calls have no
-individual graph or fence. An exception inside the block sends nothing;
-a refused call commits nothing and names its zero-based index under
-`error.details.call`. A batch is single-use. `batch.call('qualified.name',
-arguments)` also queues a call. IDs are provisioned before the batch, so a
-refused or abandoned batch may leave ID gaps.
+- A call inside the block sends nothing and returns a placeholder. Leaving the block sends one `graph.batch`, and then each placeholder has its `.value`.
+- The batch carries the graph and the fence. Its calls carry neither.
+- Each handler, Rust or Python, sees the candidate as the calls before it left it. Schema and structure checks apply in order. The whole-graph rules judge the final candidate once.
+- A successful batch makes one revision, one receipt and one undo step.
+- An exception inside the block sends nothing. A refused call commits nothing, and `error.details.call` has its zero-based `index`.
+- A batch has at least one call, and a batch object is used once. `batch.call('qualified.name', arguments)` also queues a call.
+- `client.ids(n)` reserves ids before the batch, so a refused or abandoned batch can leave gaps in the ids.
+- The write lane is held across all the calls. Several kernels can be used by one script, but no transaction spans two graphs or two kernels.
 
-With `client.batch(fence=rows.fence, live=True)`, each call dry-runs the list
-so far and returns its value immediately. `batch.changed` holds the whole
-candidate nodes under `created` and `changed`, and ids under `deleted`.
-A clean block exit commits the calls once; an exception commits nothing.
+### See each result before you commit
+
+With `live=True`, each call dry-runs the list so far and returns its value at once:
 
 ```python
-with client.batch(fence=client.query().fence, live=True) as batch:
-    answer = batch.ops.notes_create(title='Draft')
-    batch.ops.notes_archive(id=answer['id'])
-    print(batch.changed)
+import cardo
+
+with cardo.mount('notes') as client:
+    [id] = client.ids(1)
+    with client.batch(fence=client.query().fence, live=True) as batch:
+        batch.ops.node_set(id=id, type='notes.item', payload={'title': 'Draft', 'done': False})
+        answer = batch.ops.notes_finish(id=id)
+        print(answer, batch.changed)
 ```
 
-The CLI's `batch FILE --fence TOKEN --dry-run` answers the same candidate
-without committing. Dry runs use the same fence, limits and final rules as
-a commit and release the lane after each request. Handlers are functions of
-the candidate and arguments; no transaction spans requests. A concurrent
-commit makes the original fence stale. Provision ids before the block when
-you need them to survive interleaved provisioning. The kernel may reuse a
-successful prefix on this connection; callers must also work when it replays.
-A reused prefix carries its elapsed time into the next request's deadline.
-The cache holds no lane and disappears when the connection closes.
+- `batch.changed` holds the whole candidate nodes under `created` and `changed`, and ids under `deleted`.
+- A clean exit commits the calls once. An exception commits nothing.
+- A dry run has the same fence, limits and final rules as a commit, and releases the write lane after each request. No transaction stays open between requests, so another client's commit makes the fence stale.
+- Handlers must be functions of the candidate and their arguments, because the calls can run again. Reserve ids before the block when they must stay the same: another client can reserve ids in between.
+- The kernel may keep the last dry run on a connection and run only the calls added since. The time those calls took still counts toward the next request's deadline. The kept result holds no lane and goes when the connection closes. Callers must also work when everything is replayed.
 
-Rust and Python write handlers see the candidate left by earlier calls.
-Proposals from a module's handlers use the same core-edit decoder as independent handler
-calls (`core_adapter::sourced::decode_edits`) and their edits join the batch
-stage (`core_adapter::batch::complete_batch_worker`). The lane stays held
-across every call. Schema and structure checks apply in order; whole-graph
-rules judge the final candidate once. A successful batch produces one revision,
-one receipt, and one undo step. Several kernels can be used by a script, but
-there is no transaction across graphs or kernels. The CLI's `batch FILE --fence
-TOKEN` is the same operation without Python.
+`cardo <mount> batch FILE --fence TOKEN [--dry-run]` sends the same operation without Python. `FILE` holds one `{"op": ..., "args": {...}}` object per line.
 
 ## Grow the script into a handler
 
-Client reads (`Client.query`, `Client.get` in `cardo.live`) and handler reads
-(`Graph.query`, `Graph.get` in `cardo.handlers`) return the same `Node` shape:
-`id`, `type`, `revision`, `payload`, `domain`, `links`, plus payload item
-access. `get(id)` returns `None` when absent. `query(type=None, where=None)`
-returns nodes in id order and shares the handler's predicates, including
-`eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, and `exists` on dotted fields.
-Client query results are list-like and additionally expose `.rows` (the same
-sequence) and `.fence`. Client reads inspect a fresh graph snapshot; handlers
-read their given snapshot and record their read premise.
+A script and a handler read graphs the same way. `client.query` and `client.get` (`cardo.live`) return the same `Node` as `graph.query` and `graph.get` in a handler (`cardo.handlers`).
+
+- A `Node` has `id`, `type`, `revision`, `payload`, `domain` and `links`. `node['title']` reads a payload field.
+- `get(id)` returns `None` when there is no such node.
+- `query(type=None, where=None)` returns nodes in id order. `where` compares dotted fields for equality, or with `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in` and `exists`.
+- A client's query result is a list that also has `.fence`, and `.rows`, which is the same list.
+- A client reads a fresh snapshot on each call. A handler reads the snapshot it was given, and cardo records what it read.
 
 Start with a script:
 
 ```python
-with cardo.mount('notes/items') as client:
-    rows = client.query('notes.note', where={'archived': False})
-    with client.batch(fence=rows.fence) as batch:
-        for node in rows:
-            batch.ops.node_patch(id=node.id, set={'archived': True})
-    print({'archived': len(rows)})
+import cardo
+
+with cardo.mount('notes') as client:
+    rows = client.query('notes.item', where={'done': False})
+    if rows:                      # an empty batch is refused
+        with client.batch(fence=rows.fence) as batch:
+            for node in rows:
+                batch.ops.node_patch(id=node.id, set={'done': True})
+    print({'finished': len(rows)})
 ```
 
-Move the body into `operations/archive.py`. Replace the mount/read with the
-injected `Graph`, and the batch with a proposal:
+Then move the body into `notes/operations/finish_all.py`. The injected `Graph` replaces the mount, and a proposal replaces the batch:
 
 ```python
 from cardo import Graph, operation
 
-@operation('notes.archive_all')
-def archive_all(graph: Graph) -> dict:
-    """Archive every unarchived note."""
-    rows = graph.query('notes.note', where={'archived': False})
+@operation('notes.finish_all')
+def finish_all(graph: Graph) -> dict:
+    """Finish every open item."""
+    rows = graph.query('notes.item', where={'done': False})
     return graph.propose([
-        {'patch': {'id': node.id, 'set': {'archived': True}}} for node in rows
-    ], value={'archived': len(rows)})
+        {'patch': {'id': node.id, 'set': {'done': True}}} for node in rows
+    ], value={'finished': len(rows)})
 ```
 
-The module reload contract publishes this operation for subsequent scripts
-and CLI commands. No operator-specific helper library is required.
+The running kernel reloads the module, and later scripts and commands can call the new operation.
 
 ## Bounds and evidence
 
-`--timeout SECONDS` defaults to 120 seconds; `--max-output BYTES` defaults to
-65536. Output past the cap is cut with a line naming its full output file.
-The cap does not turn a successful script into a failure. Exit codes are 0
-success, 1 uncaught wire refusal (with its fix), 3 time bound, and 4 another
-uncaught exception (the traceback tail). Stderr display is bounded to its
-last 20 lines and 8 KiB; the full stderr is saved.
+| Option | Default | Past it |
+|---|---|---|
+| `--timeout SECONDS` | 120 | The script is killed, exit 3. |
+| `--max-output BYTES` | 65536 | Standard output is cut, with a line naming the full output file. The exit code doesn't change. |
 
-Each invocation saves `script.py`, `stdout`, `stderr`, `result.json`, and the
-existing wire transcript under `<root>/run/cardo/runs/run-*`. The runner keeps
-the newest 50 completed runs and preserves concurrently active runs. Runs
-use the operator's working directory and permissions; they are not sandboxed.
-See `cardo.run` for the runner and `cardo.batch` for queue lifecycle.
+Standard error shows its last 20 lines, at most 8 KiB. The full text is saved.
+
+| Exit | Meaning |
+|---|---|
+| 0 | success |
+| 1 | an uncaught refusal, printed with its fix, or a run that could not start |
+| 2 | a bad option |
+| 3 | the time bound |
+| 4 | any other uncaught exception, `sys.exit` with a nonzero value, or a script killed by a signal |
+
+Each run has a directory, `<root>/run/cardo/runs/run-*`, with `script.py`, `stdout`, `stderr`, `result.json` and the wire transcript in `wire/`. The newest 50 completed runs are kept, and a run still going is never deleted. A script runs in your working directory with your permissions. It is not sandboxed.
