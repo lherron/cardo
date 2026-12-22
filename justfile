@@ -12,7 +12,8 @@ bin_release := bin_dir / "release"
 # Where the install recipes put binaries: ~/.cargo, with forward slashes so
 # the recipe shell (Git Bash on Windows) reads the path as written.
 cargo_prefix := replace(home_directory(), '\', '/') / ".cargo"
-# The four named lints are present in the extracted Arris source; all others remain denied.
+# These four lints are allowed because existing code trips them; every other
+# warning is an error.
 clippy_allow := "-A clippy::large_enum_variant -A clippy::type_complexity -A clippy::single_match -A clippy::cloned_ref_to_slice_refs"
 
 # List available recipes.
@@ -58,9 +59,8 @@ _lattice-describe:
     cmp -s crates/cardo-cli/lattice-describe.new crates/cardo-cli/lattice-describe && rm crates/cardo-cli/lattice-describe.new || mv crates/cardo-cli/lattice-describe.new crates/cardo-cli/lattice-describe
 
 # Install what this repo ships: the cardo CLI, the proof driver, and
-# cardo-ui, the UI kernel Loggia starts from ~/.cargo/bin. A running
-# cardo-ui keeps its old binary until `cardo cardo-ui stop`, after
-# which Loggia's supervisor restarts it on the new one.
+# cardo-ui, the UI reference kernel. A running cardo-ui keeps its old binary
+# until it is stopped (`cardo cardo-ui stop`) and started again.
 
 # Install the CLI, proof driver, and UI reference host.
 install: install-cli install-proof install-ui
@@ -95,12 +95,12 @@ install-cli prefix=cargo_prefix python=`python3 -c 'import sys; print(sys.execut
     install -m 0644 conformance/*.py '{{prefix}}/lib/cardo/conformance/'
     install -m 0644 Cargo.toml '{{prefix}}/lib/cardo/Cargo.toml'
 
-# Bring this node's checkout to origin/main and reinstall the CLI (`just
+# Bring this checkout to origin/main and reinstall the CLI (`just
 # node-update ~/.local` to install elsewhere; arguments are positional).
 # Nothing triggers it automatically. Refuses a dirty tree and a main that has
 # diverged.
 
-# Fast-forward this node to origin/main and reinstall the CLI.
+# Fast-forward this checkout to origin/main and reinstall the CLI.
 node-update prefix=cargo_prefix:
     #!/usr/bin/env bash
     set -euo pipefail

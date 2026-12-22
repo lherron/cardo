@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Keep cardo-agent* product-neutral and out of the kernel (cardo-agent v1 §1).
+"""Keep cardo-agent* product-neutral and out of the kernel (docs/cardo-agent-v1.md §1).
 
-cardo-agent* may reach no Codex, Arris, GUI, HRC, cardo kernel or Foundry type,
-either through its Cargo graph or by naming one in source. cardo's kernel crates
-never depend on cardo-agent*, directly or transitively.
+cardo-agent* may reach no agent-harness, GUI or cardo kernel type, either
+through its Cargo graph or by naming one in source. Its direct dependencies are
+the closed lists below, so a product's crate cannot be added either. cardo's
+kernel crates never depend on cardo-agent*, directly or transitively.
 """
 
 import json
@@ -25,11 +26,11 @@ KERNEL_CRATES = ("cardo-core", "cardo-execution", "cardo-runtime")
 
 # Package names no cardo-agent* crate may reach through its resolved graph.
 FORBIDDEN_PACKAGE = re.compile(
-    r"^(arris.*|.*codex.*|hrc.*|foundry.*|gpui.*|egui.*|cardo-(core|execution|runtime)|nonvisual-domain)$"
+    r"^(.*codex.*|gpui.*|egui.*|cardo-(core|execution|runtime)|nonvisual-domain)$"
 )
 # Crate roots no cardo-agent* source may name in a path.
 FORBIDDEN_PATH = re.compile(
-    r"\b(arris_\w+|\w*codex\w*|hrc\w*|foundry\w*|gpui|egui|cardo_(?:core|execution|runtime)|nonvisual_domain)\s*::"
+    r"\b(\w*codex\w*|gpui|egui|cardo_(?:core|execution|runtime)|nonvisual_domain)\s*::"
 )
 
 
