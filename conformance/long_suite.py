@@ -63,6 +63,28 @@ def keyed_timeout(ctx, key: str) -> dict:
     :param key: The call's idempotency key.
     """
     threading.Event().wait()
+def effect_then_exit(key, die):
+    with (Path(__file__).parents[2]/"effects.txt").open("a") as effects:
+        effects.write(key + "\\n")
+    if die:
+        os._exit(3)
+    return {"key": key}
+@operation("longpy.keyed_effect", graph=None, idempotency="key")
+def keyed_effect(key: str, die: bool = False) -> dict:
+    """Record one effect outside the kernel, then answer or die.
+
+    :param key: The call's idempotency key.
+    :param die: End the handler process instead of answering.
+    """
+    return effect_then_exit(key, die)
+@operation("longpy.keyed_long_effect", graph=None, long=True, timeout=10, idempotency="key")
+def keyed_long_effect(ctx, key: str, die: bool = False) -> dict:
+    """Record one effect outside the kernel, then answer or die.
+
+    :param key: The call's idempotency key.
+    :param die: End the call's process instead of answering.
+    """
+    return effect_then_exit(key, die)
 @operation("longpy.ping", graph=None, effect="read")
 def ping() -> dict:
     """Read the shared handler process identity."""
@@ -153,6 +175,11 @@ def gone(pid):
     except OSError:
         pass
     return False
+
+def ended(pid):
+    # The kernel may not have reaped it yet.
+    state = subprocess.run(['ps','-o','stat=','-p',str(pid)], capture_output=True, text=True).stdout.strip()
+    return not state or state.startswith('Z')
 
 def child_pid(host):
     return int((host.dir / 'operations' / 'child.pid').read_text())
@@ -303,6 +330,35 @@ def timeout(binary, root, mode=None):
         refusal_fix(keyed, keyed=True)
     finally: host.stop()
 
+def keyed_death(binary, root):
+    """A process that dies holding a keyed call may have had its effect, so a
+    repeat never runs. One that was dead before the request ran nothing, so
+    the same key runs once."""
+    host = Host(binary, root)
+    effects = host.root/'effects.txt'
+    lines = lambda: effects.read_text().split() if effects.exists() else []
+    try:
+        wire = host.wire()
+        for op, code in (('longpy.keyed_effect', 'program_unavailable'),
+                         ('longpy.keyed_long_effect', 'runtime_transport_failed')):
+            died = wire.call(op, {'key': op, 'die': True})
+            again = wire.call(op, {'key': op, 'die': True})
+            check(lines().count(op) == 1, f'keyed-death: a repeat of {op} never runs its effect again',
+                  {'effects': lines(), 'died': died, 'again': again})
+            check(died.get('error',{}).get('code') == code and died['error']['details'].get('effect') == 'unknown',
+                  f'{op} answers effect unknown when its process dies', died)
+            check(again.get('error',{}).get('code') == 'idempotency_uncertain', f'{op} keeps its key uncertain', again)
+        pid = wire.result('longpy.ping')['pid']
+        os.kill(pid, signal.SIGKILL)
+        wait_for(lambda: ended(pid), 5, 'the idle handler process ends')
+        unsent = wire.call('longpy.keyed_effect', {'key': 'unsent'})
+        check(unsent.get('error',{}).get('code') == 'program_unavailable' and unsent['error']['details'].get('effect') == 'none',
+              'a call that never reached the dead process answers effect none', unsent)
+        check(wire.result('longpy.keyed_effect', {'key': 'unsent'}) == {'key': 'unsent'} and lines().count('unsent') == 1,
+              'its key is released, and a repeat runs once', lines())
+    finally:
+        host.stop()
+
 def rust(binary, root):
     host = Host(binary,root)
     try:
@@ -325,6 +381,7 @@ def main():
     green = [
         ('held-cancel', held_cancel),
         ('timeout', timeout),
+        ('keyed-death', keyed_death),
         ('parts-rust', rust),
         ('cancel-child', cancel_child),
         ('cancel-detached-child', lambda binary, root: cancel_child(binary, root, detach=True)),

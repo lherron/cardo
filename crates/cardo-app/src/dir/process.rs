@@ -5,9 +5,10 @@
 //! It answers one call at a time under the call deadline. A call past the
 //! deadline kills the process and answers `call_timeout`; the next call
 //! starts a fresh one and loads the directory's handlers into it again. A
-//! process that dies answers `program_unavailable` and is started again at
-//! the next call. While its directory unloads it refuses new calls
-//! `directory_unloading` and finishes the one it is running.
+//! process that dies answers `program_unavailable`, with effect unknown once
+//! it has the request, and is started again at the next call. While its
+//! directory unloads it refuses new calls `directory_unloading` and finishes
+//! the one it is running.
 //!
 //! A hot reload (design §3.6) retires it: the calls it is running finish,
 //! each within its own deadline, and it exits; it never starts again, and a
@@ -19,6 +20,7 @@ use super::credentials::{Credential, Credentials};
 use cardo_execution::codes;
 use cardo_execution::worker::{WorkerConfiguration, WorkerRuntime};
 use cardo_runtime::core_adapter::{ContextualCallFactory, WorkerCall};
+use cardo_runtime::guard::call_effect;
 use cardo_runtime::service::DispatchFailure;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -364,6 +366,7 @@ impl HandlerProcess {
             Ok(value) => Ok(value),
             Err(error) => {
                 let timed_out = error.code == codes::RESOURCE_CURRENTNESS_UNAVAILABLE;
+                let effect = call_effect(runtime.request_sent(), None);
                 if timed_out || error.is_transport_failure() {
                     self.pid.store(0, Ordering::SeqCst);
                     *slot = None;
@@ -378,14 +381,16 @@ impl HandlerProcess {
                     return Err(failed);
                 }
                 if error.is_transport_failure() {
-                    return Err(refusal(
+                    let mut failed = refusal(
                         codes::PROGRAM_UNAVAILABLE,
                         &format!(
                             "the handler process of {} ended during {operation}: {}",
                             self.launch.name, error.message
                         ),
                         "read the kernel log for the handler's last lines; the next call starts it again",
-                    ));
+                    );
+                    failed.details["effect"] = json!(effect.as_str());
+                    return Err(failed);
                 }
                 // A handler's own refusal keeps its code and details.
                 let code = error.details["extension_code"]

@@ -325,6 +325,8 @@ pub struct WorkerRuntime {
     /// stream must never be read as if it were aligned: that is how a queued
     /// response gets attributed to a later request.
     poisoned: Option<ExecutionError>,
+    /// The last call wrote its whole request line; see [`Self::request_sent`].
+    request_sent: bool,
 }
 
 fn transport_failed(message: impl Into<String>, details: Value) -> ExecutionError {
@@ -405,6 +407,7 @@ impl WorkerRuntime {
             generation_restarts: 0,
             last_known_types: 0,
             poisoned: None,
+            request_sent: false,
         };
         // The interpreter is not "ready" when the process exists; it is ready
         // when it answers. Measure the first answer, not the fork.
@@ -445,6 +448,7 @@ impl WorkerRuntime {
     }
 
     fn call_inner(&mut self, op: &str, args: Value) -> Result<Value, ExecutionError> {
+        self.request_sent = false;
         if let Some(reason) = &self.poisoned {
             return Err(ExecutionError::with_details(
                 codes::RUNTIME_TRANSPORT_FAILED,
@@ -469,6 +473,7 @@ impl WorkerRuntime {
             );
             return Err(self.poison(error));
         }
+        self.request_sent = true;
 
         let parsed = loop {
             let mut response = String::new();
@@ -589,6 +594,13 @@ impl WorkerRuntime {
             ));
         }
         answer
+    }
+
+    /// Whether the last call's request reached the worker's pipe whole. A
+    /// worker acts only on a whole line, so a failed call that answers
+    /// `false` ran nothing; one that answers `true` may have had its effect.
+    pub fn request_sent(&self) -> bool {
+        self.request_sent
     }
 
     /// The adapter label reported on the wire, e.g. `worker`.

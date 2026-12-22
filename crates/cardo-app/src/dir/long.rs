@@ -103,7 +103,15 @@ impl WorkerCall for Process {
             }
             // The ticket's deadline/cancel kills this call's process group.
             // Drop reaps the worker before the call ends or cancel is acknowledged.
-            runtime.call(operation, input).map_err(failed)
+            runtime.call(operation, input).map_err(|error| {
+                let died = error.is_transport_failure();
+                let mut failure = failed(error);
+                if died {
+                    let effect = cardo_runtime::guard::call_effect(runtime.request_sent(), None);
+                    failure.details["effect"] = json!(effect.as_str());
+                }
+                failure
+            })
         });
         let result = self.ticket.finish(result);
         if result.as_ref().is_err_and(|e| e.code == "call_timeout")
