@@ -376,12 +376,14 @@ where
     fn apply_shutdown_policy(
         &mut self,
         _: CommandId,
-        _: ShutdownPolicy,
+        policy: ShutdownPolicy,
     ) -> Result<AdapterDispatchReport, DispatchFailure> {
+        let outcome = match self.shutdown_refusal(&policy) {
+            Some(failure) => CommandOutcome::Refused { failure },
+            None => CommandOutcome::Succeeded { value: json!({}) },
+        };
         Ok(AdapterDispatchReport {
-            disposition: AdapterDisposition::Complete(CommandOutcome::Succeeded {
-                value: json!({}),
-            }),
+            disposition: AdapterDisposition::Complete(outcome),
             changes: vec![],
             shutdown_persistence: Some(ShutdownPersistence::NotSaved),
         })

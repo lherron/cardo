@@ -1244,14 +1244,18 @@ pub enum Observation {
     },
 }
 
-/// What to do about unsaved content before stopping. The adapter interprets it;
-/// `CoreAdapter` saves nothing under any policy and answers
+/// What to do about unsaved content before stopping. The adapter applies it.
+/// `CoreAdapter` never saves a graph itself, so it always answers
 /// [`ShutdownPersistence::NotSaved`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShutdownPolicy {
-    /// Refuse the shutdown if there is unsaved content.
+    /// Refuse the shutdown while there is unsaved content. `CoreAdapter` refuses
+    /// `unsaved_changes`, names each unsaved graph, and keeps running.
     RequireClean,
-    /// Save to this destination first.
+    /// Save to this one destination first, for an adapter that holds one thing to
+    /// save. `CoreAdapter` always refuses it `invalid_input` and keeps running,
+    /// because one path can't name a file for each open graph: save each graph
+    /// with `graph.save`, then use [`RequireClean`](Self::RequireClean).
     SaveTo(String),
     /// Stop without saving.
     Discard,

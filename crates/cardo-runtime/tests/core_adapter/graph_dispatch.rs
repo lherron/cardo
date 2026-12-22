@@ -603,6 +603,103 @@ fn a_keyed_write_that_may_have_landed_does_not_run_again() {
     assert_eq!(durable.runs(), 2, "another key still runs");
 }
 
+/// `RequireClean` keeps unsaved work: it names each unsaved graph and leaves
+/// the owner serving. `SaveTo` can't say where several graphs go, so it always
+/// refuses.
+#[test]
+fn a_shutdown_policy_that_cannot_be_met_leaves_the_owner_running() {
+    let dir = std::env::temp_dir().join(format!("cardo-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut adapter = CoreAdapter::<CoreRules>::new(
+        || CoreRules,
+        |_| Ok(Vec::<CoreEdit>::new()),
+        Duration::from_secs(1),
+    )
+    .with_format(Format::new("demo", 1));
+    adapter
+        .bind(OperationBinding {
+            name: "demo.add".into(),
+            provider: "demo".into(),
+            declaration: (),
+            handler: Box::new(|_, _, _| {
+                let node = Node::new("a", "demo.note", 1, "demo", json!({}));
+                Ok(OperationResult::write(
+                    json!({}),
+                    vec![CoreEdit::Create(node)],
+                ))
+            }),
+        })
+        .unwrap();
+    let owner = start_adapter(adapter, 8, 8);
+    let client = owner.client(ClientRole::Tui);
+    let mut provider = ProviderDeclarations::from_json(&json!({
+        "provider": "demo", "version": "1",
+        "node_types": [{"name": "demo.note", "schema_version": 1, "root": true,
+                        "payload": {"kind": "object", "fields": {}}}],
+    }))
+    .unwrap();
+    provider
+        .operations
+        .push(command_declaration("demo.add", object(&[]), object(&[])));
+    value(call(&client, "registry.enable", provider.to_json()));
+    for graph in ["clean", "one", "two"] {
+        let path = dir.join(format!("{graph}.json"));
+        value(call(
+            &client,
+            "document.open",
+            json!({"document_id": graph, "durability": {"mode": "explicit_save", "path": path}}),
+        ));
+    }
+    let edit = |graph: &str| {
+        value(call(
+            &client,
+            "demo.add",
+            json!({"document_id": graph, "target": "current"}),
+        ))
+    };
+    edit("one");
+    edit("two");
+    let stop = |policy| {
+        let receipt = owner.request_shutdown(ShutdownRequest { policy }).unwrap();
+        match receipt.reply.recv().unwrap().outcome {
+            RequestOutcome::Lifecycle(outcome) => outcome,
+            other => panic!("{other:?}"),
+        }
+    };
+    let LifecycleOutcome::Refused { failure } = stop(ShutdownPolicy::RequireClean) else {
+        panic!("RequireClean stopped an owner with unsaved graphs");
+    };
+    assert_eq!(failure.code, "unsaved_changes");
+    let named: Vec<_> = failure.details["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|violation| violation["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(named, ["graphs.one", "graphs.two"], "{failure:?}");
+    let to = dir.join("all.json").display().to_string();
+    let LifecycleOutcome::Refused { failure } = stop(ShutdownPolicy::SaveTo(to)) else {
+        panic!("SaveTo stopped the owner");
+    };
+    assert_eq!(failure.code, "invalid_input");
+    // Nothing was written, and the owner still serves both graphs.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    for graph in ["one", "two"] {
+        let path = dir.join(format!("{graph}.json"));
+        value(call(
+            &client,
+            "document.save",
+            json!({"document_id": graph, "path": path}),
+        ));
+    }
+    let LifecycleOutcome::Shutdown(report) = stop(ShutdownPolicy::RequireClean) else {
+        panic!("RequireClean refused an owner with every graph saved");
+    };
+    assert!(!report.saved);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The old name of [`ClientRole::Agent`] still works as a value and a pattern.
 #[test]
 fn the_agent_role_keeps_its_old_name() {

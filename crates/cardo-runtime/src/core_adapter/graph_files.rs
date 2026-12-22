@@ -292,6 +292,64 @@ where
         Ok(())
     }
 
+    /// Why `policy` can't stop this owner, or `None` when it can.
+    pub(super) fn shutdown_refusal(&self, policy: &ShutdownPolicy) -> Option<DispatchFailure> {
+        let refused = |code: &str, message: &str, violations: Vec<Value>| {
+            Some(DispatchFailure {
+                details: json!({ "violations": violations }),
+                ..failure(code, message)
+            })
+        };
+        match policy {
+            ShutdownPolicy::Discard => None,
+            ShutdownPolicy::RequireClean => {
+                let message = "the graph has unsaved changes";
+                let fix = json!(
+                    "save the graph with graph.save, or stop with Discard to drop its unsaved changes"
+                );
+                let unsaved: Vec<_> = self
+                    .graphs
+                    .iter()
+                    .filter(|(id, graph)| {
+                        self.backings
+                            .get(*id)
+                            .is_some_and(|backing| backing.dirty(graph.graph_data()))
+                    })
+                    .map(|(id, _)| {
+                        violation_json(
+                            &format!("graphs.{id}"),
+                            "unsaved_changes",
+                            message,
+                            Some(&fix),
+                        )
+                    })
+                    .collect();
+                if unsaved.is_empty() {
+                    return None;
+                }
+                refused(
+                    "unsaved_changes",
+                    "open graphs have unsaved changes",
+                    unsaved,
+                )
+            }
+            ShutdownPolicy::SaveTo(_) => {
+                let message = "one path can't name a file for each open graph";
+                let fix = json!("save each graph with graph.save, then stop with RequireClean");
+                refused(
+                    "invalid_input",
+                    message,
+                    vec![violation_json(
+                        "policy",
+                        "invalid_input",
+                        message,
+                        Some(&fix),
+                    )],
+                )
+            }
+        }
+    }
+
     /// Removes an open graph and everything its session owned: backing
     /// locks, ingest bindings, sources and flags. `None` when not open.
     pub(super) fn retire_graph(&mut self, id: &str) -> Option<Graph<D>> {
