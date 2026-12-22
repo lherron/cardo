@@ -650,3 +650,83 @@ fn upsert_relinks_named_hierarchies_and_keeps_the_rest() {
         assert_eq!(rule(error), "edit_rejected");
     }
 }
+
+#[test]
+fn deleting_a_target_clears_references_held_as_array_items() {
+    let mut registry = Registry::new();
+    registry
+        .enable(
+            serde_json::from_value(json!({
+                "provider": "p", "version": "1",
+                "node_types": [
+                    {"name": "t", "schema_version": 1, "root": true, "ports": {"out": {"kind": "number"}},
+                     "payload": {"kind": "object", "fields": {}}},
+                    {"name": "h", "schema_version": 1, "root": true, "payload": {"kind": "object", "fields": {
+                        "plain": {"kind": "array", "items": {"kind": "reference", "on_delete": "clear"}},
+                        "either": {"kind": "array", "items": {"kind": "reference_or_literal",
+                            "reference": {"on_delete": "clear"}, "literal": {"kind": "string"}}},
+                        "ports": {"kind": "array", "items": {"kind": "port_reference",
+                            "reference": {"on_delete": "clear"}}},
+                        "nested": {"kind": "array", "items": {"kind": "array",
+                            "items": {"kind": "reference", "on_delete": "clear"}}}}}}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let context = registry.context();
+    let mut graph = Graph::create(CoreRules, "g", HistoryPolicy::Full);
+    let payload = json!({
+        "plain": ["x", "keep", "x"],
+        "either": [{"ref": "x"}, {"literal": "x"}],
+        "ports": [{"node": "x", "port": "out"}, {"node": "keep", "port": "out"}],
+        "nested": [["x"], ["keep", "x"]],
+    });
+    let edits = vec![
+        CoreEdit::Create(Node::new("x", "t", 1, "p", json!({}))),
+        CoreEdit::Create(Node::new("keep", "t", 1, "p", json!({}))),
+        CoreEdit::Create(Node::new("h", "h", 1, "p", payload)),
+    ];
+    let stage = graph
+        .stage(
+            &Target::Current,
+            edits,
+            Origin::new("add", "test"),
+            &context,
+        )
+        .unwrap();
+    graph.commit(stage, &context).unwrap();
+    let stage = graph
+        .stage(
+            &Target::Current,
+            vec![CoreEdit::Delete(vec!["x".into()])],
+            Origin::new("delete", "test"),
+            &context,
+        )
+        .unwrap();
+    graph.commit(stage, &context).unwrap();
+    assert_eq!(
+        graph.graph_data().get("h").unwrap().payload,
+        json!({
+            "plain": ["keep"],
+            "either": [{"literal": "x"}],
+            "ports": [{"node": "keep", "port": "out"}],
+            "nested": [[], ["keep"]],
+        })
+    );
+
+    // A dangling reference is refused by its path, which names the holder once.
+    let dangling = Node::new("d", "h", 1, "p", json!({"plain": ["gone"]}));
+    let Err(Refusal::InvalidCandidate { rule, message, .. }) = graph.stage(
+        &Target::Current,
+        vec![CoreEdit::Create(dangling)],
+        Origin::new("add", "test"),
+        &context,
+    ) else {
+        panic!("a dangling reference was accepted");
+    };
+    assert_eq!(
+        (rule.as_str(), message.as_str()),
+        ("reference_missing", "d.plain[0] -> gone")
+    );
+}

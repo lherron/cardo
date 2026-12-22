@@ -12,7 +12,7 @@ use references::{
 use crate::Refusal;
 use crate::keys::{self, KeyIndex};
 use crate::registry::{Context, HierarchyOnDelete, SortKey};
-use crate::schema::{Cardinality, OnDelete, PathSegment, Schema, Targets};
+use crate::schema::{OnDelete, PathSegment, Schema, Targets};
 use im::{OrdMap, OrdSet};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};

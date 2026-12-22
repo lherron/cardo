@@ -283,7 +283,7 @@ impl Candidate {
             let mut node = (**original).clone();
             for held in clears.into_iter().rev() {
                 let root = layer_value(&mut node, held.layer);
-                clear_reference(root, &held.path, held.cardinality);
+                clear_reference(root, &held.path);
             }
             node.updated_revision = self.base_revision + 1;
             replacement.nodes.insert(id.clone(), Arc::new(node));
@@ -590,18 +590,18 @@ impl Candidate {
                 let target = self.nodes.get(&held.target).ok_or_else(|| {
                     err(
                         "reference_missing",
-                        &format!("{id}.{} -> {}", held.display, held.target),
+                        &format!("{} -> {}", held.display, held.target),
                     )
                 })?;
                 if !matches_targets(&held.targets, target, context) {
-                    return Err(err("reference_target", &format!("{id}.{}", held.display)));
+                    return Err(err("reference_target", &held.display));
                 }
                 if let Some(port) = &held.port {
                     let target_type = context
                         .registry()
                         .node_type(&target.type_name, target.schema_version);
                     if !target_type.is_some_and(|t| t.declaration.ports.contains_key(port)) {
-                        return Err(err("port_missing", &format!("{id}.{}", held.display)));
+                        return Err(err("port_missing", &held.display));
                     }
                 }
             }

@@ -27,7 +27,6 @@ pub(super) struct Reference {
     pub(super) display: String,
     pub(super) targets: Targets,
     pub(super) on_delete: OnDelete,
-    pub(super) cardinality: Cardinality,
     pub(super) required: bool,
 }
 pub(super) fn references(node: &Node, context: &Context) -> Vec<Reference> {
@@ -73,7 +72,6 @@ pub(super) fn references_to(
                     port: held.port,
                     targets: held.spec.targets.clone(),
                     on_delete: held.spec.on_delete,
-                    cardinality: held.spec.cardinality,
                     required: reference_required(schema, &held.path),
                 });
             }
@@ -110,7 +108,7 @@ fn at_path_mut<'a>(value: &'a mut Value, path: &[PathSegment]) -> Option<&'a mut
     }
     Some(at)
 }
-pub(super) fn clear_reference(root: &mut Value, path: &[PathSegment], cardinality: Cardinality) {
+pub(super) fn clear_reference(root: &mut Value, path: &[PathSegment]) {
     if path.is_empty() {
         return;
     }
@@ -120,14 +118,13 @@ pub(super) fn clear_reference(root: &mut Value, path: &[PathSegment], cardinalit
             PathSegment::Key(key) => {
                 container.as_object_mut().map(|map| map.remove(key));
             }
-            PathSegment::Index(index) if cardinality == Cardinality::List => {
+            PathSegment::Index(index) => {
                 if let Some(items) = container.as_array_mut()
                     && *index < items.len()
                 {
                     items.remove(*index);
                 }
             }
-            _ => {}
         }
     }
 }

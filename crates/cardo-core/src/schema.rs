@@ -193,8 +193,7 @@ pub enum OnDelete {
     /// Refuse the delete, unless the holder is deleted in the same batch.
     #[default]
     Refuse,
-    /// Remove the reference and keep the holder. A single reference that is an
-    /// array item cannot be removed, so its target's delete is refused.
+    /// Remove the reference and keep the holder. An array drops that item.
     Clear,
     /// Delete the holder too.
     Cascade,
