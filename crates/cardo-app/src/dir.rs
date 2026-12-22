@@ -209,6 +209,9 @@ pub(crate) struct Dirs {
     socket: Option<PathBuf>,
     graphs_dir: PathBuf,
     remembered: PathBuf,
+    /// Whether this start has loaded what `remembered` lists. Until then the
+    /// file is only read.
+    restored: std::sync::atomic::AtomicBool,
     python: Python,
     pub(crate) root: PathBuf,
     pending_installs: Mutex<Vec<std::fs::File>>,
@@ -349,6 +352,7 @@ impl Dirs {
             socket,
             graphs_dir: graphs_dir.into(),
             remembered: state.join("dirs.json"),
+            restored: std::sync::atomic::AtomicBool::new(false),
             python,
             root: graphs_dir.ancestors().nth(4).unwrap_or(graphs_dir).into(),
             pending_installs: Mutex::default(),

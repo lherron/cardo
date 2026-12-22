@@ -1,6 +1,7 @@
 //! Directory load, unload, and declarations reserved by the running kernel.
 
 use super::*;
+use std::sync::atomic::Ordering;
 
 impl Dirs {
     pub(super) fn changed(&self) -> bool {
@@ -12,6 +13,16 @@ impl Dirs {
             lock(&self.pending_installs).clear();
         }
         self.wake_watch_inventory(None);
+        if self.restored.load(Ordering::Acquire) {
+            self.remember();
+        }
+        published
+    }
+
+    /// Writes the modules the next start loads again: those loaded at run
+    /// time, and those that were remembered and did not load, so a fixed
+    /// directory comes back.
+    fn remember(&self) {
         let mut remembered: Vec<Value> = lock(&self.loaded)
             .values()
             .filter(|l| l.origin == Origin::Load)
@@ -37,7 +48,6 @@ impl Dirs {
                 self.remembered.display()
             );
         }
-        published
     }
 
     /// Loads the build-time directories; any that refuses refuses the start.
@@ -67,9 +77,12 @@ impl Dirs {
     }
 
     /// Loads the directories the instance remembers. One that refuses is
-    /// reported by `status` and kept, and the app serves without it.
+    /// reported by `status` and kept, and the app serves without it. The list
+    /// is not rewritten until all of them were tried: each load, build-time
+    /// ones included, would otherwise drop the entries still to come.
     pub(crate) fn load_remembered(&self, client: &dyn crate::parts::DirectoryCommands) {
         let Ok(bytes) = std::fs::read(&self.remembered) else {
+            self.restored.store(true, Ordering::Release);
             return;
         };
         let remembered: Vec<Value> = serde_json::from_slice(&bytes).unwrap_or_default();
@@ -100,23 +113,8 @@ impl Dirs {
                 );
             }
         }
-        // Keep what did not load remembered, so a fixed directory comes back.
-        let failed: Vec<Value> = lock(&self.failed)
-            .iter()
-            .map(|f| json!({"name": f["name"], "path": f["path"]}))
-            .collect();
-        if !failed.is_empty() {
-            let mut all: Vec<Value> = lock(&self.loaded)
-                .values()
-                .filter(|l| l.origin == Origin::Load)
-                .map(|l| json!({"name": l.name, "path": l.path}))
-                .collect();
-            all.extend(failed);
-            let _ = std::fs::write(
-                &self.remembered,
-                serde_json::to_vec_pretty(&all).unwrap_or_default(),
-            );
-        }
+        self.restored.store(true, Ordering::Release);
+        self.remember();
     }
 
     /// `kernel.load {path}`.
@@ -652,8 +650,7 @@ impl Dirs {
 
     /// Stops every directory's programs and handler process, at shutdown.
     pub(crate) fn stop_all(&self) {
-        self.stopped
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.stopped.store(true, Ordering::SeqCst);
         // The watcher first, so no reload starts while the kernel stops.
         lock(&self.watch_inbox).take();
         let live = lock(&self.live).take();
