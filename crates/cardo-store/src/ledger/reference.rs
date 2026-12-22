@@ -10,6 +10,7 @@
 use super::{LedgerRow, LedgerSource, ReadBatch, SourceError, Wake, Waker};
 use crate::cursors::Cursor;
 use crate::error::{Error, Result};
+use crate::migrate::MigrateError;
 use crate::redproof::broken;
 use crate::retention::{delete_chunked, fenced_bound};
 use crate::schema::{LEDGER, require};
@@ -165,7 +166,7 @@ impl Ledger {
 
     /// The ledger as a [`LedgerSource`], reading on its own connection from
     /// `connect`: one read transaction per call. The connection is opened
-    /// now, and again after a SQLite error in a read. The filter is `{}` or
+    /// now, and again after a read that SQLite failed. The filter is `{}` or
     /// `{"kinds": [..]}`, and the fence database is the connection's file.
     pub fn source(
         &self,
@@ -241,7 +242,14 @@ impl LedgerReader {
             tx.commit()?;
             Ok(value)
         })();
-        if matches!(&outcome, Err(SourceError::Store(Error::Sqlite(_)))) {
+        // SQLite can fail in the schema check, which wraps the error, as well
+        // as in the read. Either way the connection may be the broken part.
+        if matches!(
+            &outcome,
+            Err(SourceError::Store(
+                Error::Sqlite(_) | Error::Migrate(MigrateError::Sqlite { .. })
+            ))
+        ) {
             *slot = None;
         }
         outcome

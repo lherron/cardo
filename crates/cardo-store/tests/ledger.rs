@@ -518,3 +518,39 @@ fn s2_source_refusals() {
     }
     assert!(Wake::never().wait(Duration::from_millis(1)).is_none());
 }
+
+/// A reader connection that fails before its transaction starts, in the schema
+/// check, is reopened for the next read like one that fails inside it.
+#[test]
+fn a_reader_reopens_a_connection_that_fails_the_schema_check() {
+    unsafe extern "C" fn interrupt(_: *mut std::ffi::c_void) -> std::ffi::c_int {
+        1
+    }
+    let path = db_path("reopen");
+    let conn = open(&path);
+    let ledger = Ledger::new("orders");
+    ledger.open(&conn).unwrap();
+    let opened = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = opened.clone();
+    let source = ledger
+        .source(move || {
+            let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                // SAFETY: the handle is this live connection, and the callback
+                // keeps no state. Every statement on it now fails.
+                unsafe {
+                    rusqlite::ffi::sqlite3_progress_handler(
+                        conn.handle(),
+                        1,
+                        Some(interrupt),
+                        std::ptr::null_mut(),
+                    );
+                }
+            }
+            Ok(conn)
+        })
+        .unwrap();
+    source.head().expect_err("the first connection is broken");
+    assert_eq!(source.head().unwrap(), 0);
+    assert_eq!(opened.load(Ordering::Relaxed), 2);
+}
