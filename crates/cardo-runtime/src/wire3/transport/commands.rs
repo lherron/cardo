@@ -253,32 +253,6 @@ fn resync_inner(client: &KernelClient, id: Value, arguments: &Value, jobs: bool)
     }
 }
 
-/// In-process dispatch gives precedence to the owner's declaration. Read
-/// it each time so provider enable, reload and disable apply.
-fn owner_declares_inspect(client: &KernelClient) -> Result<bool, Value> {
-    let catalog = dispatch(
-        client,
-        None,
-        Value::Null,
-        "registry.discover",
-        json!({}),
-        None,
-    );
-    if catalog["ok"] != true {
-        return Err(catalog);
-    }
-    Ok(catalog["result"]["operations"]
-        .as_array()
-        .is_some_and(|rows| {
-            rows.iter().any(|row| {
-                row["name"] == "document.inspect"
-                    && row["provider"]
-                        .as_str()
-                        .is_some_and(|provider| provider != "cardo")
-            })
-        }))
-}
-
 /// The built-ins a connection's wire answers itself rather than the owner
 /// (see `dispatch_connected`), for an in-process caller dispatching the same
 /// catalogue `KernelClient::inspect_discovery` lists. Answers the wire reply
@@ -292,11 +266,7 @@ pub fn in_process_built_in(
 ) -> Option<Value> {
     let id = Value::Null;
     match operation {
-        "document.inspect" => match owner_declares_inspect(client) {
-            Ok(true) => None,
-            Ok(false) => Some(inspect(client, id, arguments)),
-            Err(failure) => Some(failure),
-        },
+        "document.inspect" => Some(inspect(client, id, arguments)),
         "document.query" => Some(graph_query(client, id, arguments)),
         "resync" => Some(resync(client, id, arguments)),
         "perf.snapshot" => Some(perf_snapshot(id, arguments)),

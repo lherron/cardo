@@ -16,13 +16,6 @@ from cardo import worker
 RECORD_FAMILIES = ("metric", "ledger", "signal", "memo")
 
 
-def inspect(args):
-    snapshot = args["snapshot"]
-    return {"fence": {"kind": "whole_document", **snapshot["fence"]},
-            "generation": snapshot["generation"], "edits": [],
-            "value": {"owner": "b", "arguments": args["arguments"]}}
-
-
 def stamp(args):
     arguments = args["arguments"]
     snapshot = args["snapshot"]
@@ -62,7 +55,6 @@ worker.serve({
     "worker.activate": lambda args: {"activated": []},
     "worker.deactivate": lambda args: {},
     "worker.shutdown": lambda args: {},
-    "document.inspect": inspect,
     "nvext.stamp": stamp,
     "nvext.wait": wait,
 })
