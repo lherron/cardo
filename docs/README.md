@@ -38,29 +38,3 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 |---|---|---|---|
 | [Diagram maintenance](../diagrams/README.md) | guide | | |
 | [cardo-architecture](../diagrams/cardo-architecture.arris.json) | diagram | | |
-
-## Approval records
-
-Daedalus's approval records. Each names the contract it approves, pins the commit it approved, and keeps earlier approvals under `previous_approval`, so that history may cite a file that has since been removed.
-
-| Document | Kind | Code | Grader |
-|---|---|---|---|
-| [cardo-ecosystem-v1.yaml](../architecture/contracts/cardo-ecosystem-v1.yaml) | record | | |
-| [cardo-ingest-unit-isolation-v1.yaml](../architecture/contracts/cardo-ingest-unit-isolation-v1.yaml) | record | | |
-| [cardo-lattice-v1.yaml](../architecture/contracts/cardo-lattice-v1.yaml) | record | | |
-| [cardo-programs-v1.yaml](../architecture/contracts/cardo-programs-v1.yaml) | record | | |
-| [cardo-projections-v1.yaml](../architecture/contracts/cardo-projections-v1.yaml) | record | | |
-| [cardo-subscriptions-v1.yaml](../architecture/contracts/cardo-subscriptions-v1.yaml) | record | | |
-| [cardo-upsert-keyed-targets-v1.yaml](../architecture/contracts/cardo-upsert-keyed-targets-v1.yaml) | record | | |
-| [cardo-ui-binding-owner-v1.yaml](../architecture/contracts/cardo-ui-binding-owner-v1.yaml) | record | | |
-| [cardo-wire-shared-profiles-v1.yaml](../architecture/contracts/cardo-wire-shared-profiles-v1.yaml) | record | | |
-| [cardo-wire-v2-as-built-amendments.yaml](../architecture/contracts/cardo-wire-v2-as-built-amendments.yaml) | record | | |
-| [cardo-wire-v2-cause.yaml](../architecture/contracts/cardo-wire-v2-cause.yaml) | record | | |
-| [cardo-wire-v2-held-answers.yaml](../architecture/contracts/cardo-wire-v2-held-answers.yaml) | record | | |
-| [cardo-wire-v2-idempotency.yaml](../architecture/contracts/cardo-wire-v2-idempotency.yaml) | record | | |
-| [cardo-wire-v2-ledger-replay.yaml](../architecture/contracts/cardo-wire-v2-ledger-replay.yaml) | record | | |
-| [cardo-wire-v2-owner-routing.yaml](../architecture/contracts/cardo-wire-v2-owner-routing.yaml) | record | | |
-| [cardo-wire-v2-perf-snapshot.yaml](../architecture/contracts/cardo-wire-v2-perf-snapshot.yaml) | record | | |
-| [cardo-wire-v2-ring-lanes.yaml](../architecture/contracts/cardo-wire-v2-ring-lanes.yaml) | record | | |
-| [cardo-wire-v2-thin-receipts.yaml](../architecture/contracts/cardo-wire-v2-thin-receipts.yaml) | record | | |
-| [cardo-wire-v3-settlements.yaml](../architecture/contracts/cardo-wire-v3-settlements.yaml) | record | | |

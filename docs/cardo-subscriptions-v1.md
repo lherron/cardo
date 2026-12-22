@@ -1,7 +1,5 @@
 # cardo subscriptions v1
 
-Status: approved by Daedalus, 2026-10-19. Record: `architecture/contracts/cardo-subscriptions-v1.yaml`.
-
 ## 0. What this covers
 
 cardo is a kernel and kernel modules (`decisions.md`, first entry). A ledger source is one of its openings, and this spec describes how a consumer reads one without missing an event.
@@ -67,7 +65,7 @@ pub trait LedgerSource: Send + Sync {
 4. **Floor.** It is exclusive: rows at or below `floor` may be gone. A cursor with `floor <= seq <= head` and a matching incarnation is resumable. The floor never moves backwards within an incarnation. A source that has must-see consumers moves its floor in the same write transaction as the delete that justifies it (§6).
 5. **Head.** It is the highest seq ever allocated, and it never moves backwards, even when the newest rows are deleted.
 6. **Payload.** It may be compacted in place. `seq`, `kind` and `identity` never change.
-7. **Incarnation.** It changes only when the ledger is replaced.
+7. **Incarnation.** It changes only when the ledger is replaced. A replacement mints a value the ledger never had before; with a reused one, a stale cursor would look valid.
 8. **Filter.** It is source-defined JSON, opaque to cardo. cardo stores it with the cursor (§3) and compares it only for equality. Filtering happens at the source, so a source can use its indexed columns.
 9. **Fence database.** `fence_database() -> Option<PathBuf>` names the database file whose C3 rows the source's delete paths honour (§3, §6). `None` means the source has no delete authority that honours a fence, as with a read-only reader of another product's store, so it admits no must-see consumers.
 
@@ -321,7 +319,7 @@ A handler error rolls the transaction back. The batch is retried with backoff (`
 
 ### 5.5 External mode
 
-For a target that answers promptly and dedupes on a key. A target that can stall does not use this mode.
+For a target that answers promptly and dedupes on a key. For a target that can stall, use DB-only mode to record an intent (§4) in the same transaction as the cursor, and perform it from a worker of your own.
 
 ```rust
 pub trait ExternalHandler: Send {
@@ -366,6 +364,8 @@ Every `perform`, in phase 2 or in the reconciler, is preceded by a committed `be
 | `Unknown` | `uncertain(reason, settle_by = now + uncertain_ttl)` | uncertain (advance) |
 
 The effect never comes before its intent, and the cursor never comes before the effect's settlement. The cursor stays at or below an `in_flight` row's event until that row settles, so a crash anywhere leaves either an `in_flight` row that replay finds and checks for evidence, or a settlement that advances.
+
+**Cause.** While `perform` runs, a kernel command sent from the same thread carries the ledger row as its cause (`docs/cardo-wire-v3.md` §18). From another thread, or from a DB-only handler, pass it explicitly with `cardo_store::subscribe::cause(source, cursor)`.
 
 **Reconciler.** With external mode, the driver also runs a reconcile pass every `reconcile_every`, between batches. `status.uncertain.open` counts only this driver's own `uncertain` rows (same consumer and complete ledger origin for this `source`). Reconciliation and intent decoding likewise examine only rows owned by `(consumer, source)`: this driver's own `uncertain` rows, plus same-source past-incarnation `in_flight` rows and same-source current-incarnation `in_flight` rows through the cursor (left by a crashed reconcile pass or passed over by `skip_through`), leaving ahead-of-cursor rows to the batch. Each row goes through `evidence` first:
 - `Landed`: `complete`.

@@ -1,7 +1,5 @@
 # cardo-agent v1: shared effect authority for agent tool calls
 
-Status: accepted by Lance's ruling of 2026-09-30 and built. There is no record under `architecture/contracts/`.
-
 ## 1. Scope and non-goals
 
 cardo is a kernel and kernel modules (`decisions.md`, first entry). This spec describes one part of it: the authority every agent tool call's effect passes through.
