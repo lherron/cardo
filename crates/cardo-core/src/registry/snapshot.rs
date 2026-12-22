@@ -463,7 +463,7 @@ impl RegistrySnapshot {
                     out.push(violation(
                         &format!("{path}.attachable.transport"),
                         "transport_unsupported",
-                        "only tmux-attach is served in phase 3",
+                        "only tmux-attach is served",
                     ));
                 }
                 for (index, field) in attachable.fence.iter().enumerate() {
