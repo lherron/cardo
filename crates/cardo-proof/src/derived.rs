@@ -33,6 +33,12 @@ impl ExecutionDomain for Domain {
         input: &JobInput<Value>,
     ) -> Result<JobOutput, ExecutionError> {
         // Deliberately completes even after cancellation to prove late handling.
+        if let Some(hold) = input.worker["hold_file"].as_str() {
+            let until = std::time::Instant::now() + Duration::from_secs(30);
+            while std::path::Path::new(hold).exists() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         std::thread::sleep(Duration::from_millis(
             input.worker["delay_ms"].as_u64().unwrap_or(0),
         ));
@@ -82,7 +88,7 @@ pub fn run() -> Exit {
     let hooks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let read_hooks = hooks.clone();
     let mut declaration = json!({"provider": "fixture", "version": "1", "node_types": [{"name": "fixture.control", "schema_version": 1,
-        "root": true, "edits": "generic", "payload": {"kind": "object", "fields": {"delay_ms": {"kind": "integer"}, "refuse": {"kind": "boolean"}, "panic": {"kind": "boolean"}, "fail": {"kind": "boolean"}, "payload_bytes": {"kind": "integer"}}}}], "operations": [{
+        "root": true, "edits": "generic", "payload": {"kind": "object", "fields": {"delay_ms": {"kind": "integer"}, "hold_file": {"kind": "string"}, "refuse": {"kind": "boolean"}, "panic": {"kind": "boolean"}, "fail": {"kind": "boolean"}, "payload_bytes": {"kind": "integer"}}}}], "operations": [{
         "name": "fixture.invalidate", "effect": "read", "description": "Invalidate derived jobs from a product handler.",
         "input": {"kind": "object", "fields": {
             "job_id": {"kind": "string", "description": "Job to invalidate."},

@@ -76,24 +76,29 @@ def run(binary, only, broken=False):
     return w.ok('job.start',{'graph':graph,'target':target(graph),'context':context})
    def result(job,stale=False): return w.call('job.result',{'job_id':job,'allow_stale':stale})
    if only in (None,'eager'):
-    first=commit(delay_ms=400)['scheduled']; job=first['job_id']
-    until=time.monotonic()+5
-    while status(job)['state']!='running':
-     assert time.monotonic()<until
-     time.sleep(.01)
-    cursor=w.ok('resync')['cursor']
-    second_reply=commit(delay_ms=800);second=second_reply['scheduled']
-    check(status(job)['state']=='obsolete','eager: old running job obsolete before second response',status(job))
-    events=Wire(w.sock.getpeername())
-    replay=events.ok('events.subscribe',{'after':cursor})
-    seen=[]
-    for _ in range(replay['replayed']):
-     line=json.loads(events.file.readline());event=line.get('event',{})
-     seen.append(event)
-    receipt=next(e for e in seen if e.get('kind')=='receipt' and e.get('detail',{}).get('receipt_id')==second_reply['receipt_id'])
-    obsolete=next(e for e in seen if e.get('kind')=='job.changed' and (e.get('job') or {}).get('job_id')==job and (e.get('job') or {}).get('state')=='obsolete')
-    check(receipt['cause']==obsolete['cause'] and receipt['cause'] is not None,'eager: invalidation shares commit change set',{'receipt_cause':receipt['cause'],'job_cause':obsolete['cause']})
-    events.close()
+    hold=root+'/hold'
+    Path(hold).write_text('hold')
+    try:
+     first=commit(hold_file=hold)['scheduled']; job=first['job_id']
+     until=time.monotonic()+5
+     while status(job)['state']!='running':
+      assert time.monotonic()<until
+      time.sleep(.01)
+     cursor=w.ok('resync')['cursor']
+     second_reply=commit(delay_ms=800);second=second_reply['scheduled']
+     check(status(job)['state']=='obsolete','eager: old running job obsolete before second response',status(job))
+     events=Wire(w.sock.getpeername())
+     replay=events.ok('events.subscribe',{'after':cursor})
+     seen=[]
+     for _ in range(replay['replayed']):
+      line=json.loads(events.file.readline());event=line.get('event',{})
+      seen.append(event)
+     receipt=next(e for e in seen if e.get('kind')=='receipt' and e.get('detail',{}).get('receipt_id')==second_reply['receipt_id'])
+     obsolete=next(e for e in seen if e.get('kind')=='job.changed' and (e.get('job') or {}).get('job_id')==job and (e.get('job') or {}).get('state')=='obsolete')
+     check(receipt['cause']==obsolete['cause'] and receipt['cause'] is not None,'eager: invalidation shares commit change set',{'receipt_cause':receipt['cause'],'job_cause':obsolete['cause']})
+     events.close()
+    finally:
+     Path(hold).unlink(missing_ok=True)
     snapshots=0; fetched=0
     for _ in range(150):
      snap=w.ok('resync');snapshots+=1

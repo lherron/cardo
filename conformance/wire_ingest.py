@@ -286,22 +286,28 @@ def burst(ing):
         ing.attach(doc, "burst", path, pause_ms=2000)
         before = ing.quiet(doc, "burst")["runs"]["started"]
         ing.append(path, up("burst"))
-        # Send a burst, without waiting for fifty scheduling round trips. On
-        # a loaded host those round trips can outlast several runs,
-        # which tests a sustained stream rather than wake coalescing.
-        wire = Wire(ing.run.socket_path)
-        requests = [{"id": f"burst-{i}", "op": "ingest.wake",
-                     "args": {V.G: doc, "binding": "burst"}} for i in range(50)]
+        # Send fifty wakes as a concurrent burst across ten connections (five
+        # pipelined wakes each, well within command_capacity). One connection
+        # serializes fifty connection-to-owner scheduling handoffs, which on a
+        # contended host can outlast a 2 s run and test a sustained stream
+        # instead of wake coalescing.
+        wires = [Wire(ing.run.socket_path) for _ in range(10)]
+        batches = [[{"id": f"burst-{c}-{i}", "op": "ingest.wake",
+                     "args": {V.G: doc, "binding": "burst"}} for i in range(5)]
+                   for c in range(len(wires))]
         try:
-            wire.file.writelines(json.dumps(request) + "\n" for request in requests)
-            wire.file.flush()
-            for request in requests:
-                response = Wire.observe(json.loads(wire.file.readline()))
-                check(response.get("id") == request["id"] and response.get("ok") is True,
-                      "every pipelined burst wake succeeds in order", response)
+            for wire, batch in zip(wires, batches):
+                wire.file.writelines(json.dumps(request) + "\n" for request in batch)
+                wire.file.flush()
+            for wire, batch in zip(wires, batches):
+                for request in batch:
+                    response = Wire.observe(json.loads(wire.file.readline()))
+                    check(response.get("id") == request["id"] and response.get("ok") is True,
+                          "every pipelined burst wake succeeds in order", response)
         finally:
-            wire.file.close()
-            wire.sock.close()
+            for wire in wires:
+                wire.file.close()
+                wire.sock.close()
         after = ing.quiet(doc, "burst")["runs"]["started"]
         check(1 <= after - before <= 2, "a burst of 50 wakes during a run coalesces to one or two runs",
               {"before": before, "after": after})
@@ -504,6 +510,10 @@ def source_append_no_wake(ing, samples=3):
     path = ing.file("source", up("seed"))
     ing.attach(doc, "s", path, source=True)
     ing.source_running(doc, "s")
+    # Wait for the watcher's startup wake to settle before sampling appends, so
+    # it cannot trigger an extra unchanged run right after the first sample commits.
+    wait_for(lambda: ing.status(doc, "s")["runs"]["settled"] >= 2, 5,
+             "source startup wake settles", lambda: ing.status(doc, "s"))
     ing.quiet(doc, "s")
     for i in range(samples):
         ing.append(path, up(f"s{i}", i))

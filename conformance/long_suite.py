@@ -46,7 +46,7 @@ def short_timeout() -> dict:
     hold_child()
     return {}
 
-@operation("longpy.block", graph=None, long=True, timeout=2)
+@operation("longpy.block", graph=None, long=True, timeout=8)
 def block(ctx) -> dict:
     """Wait until cancelled, reporting this call's process."""
     ctx.progress({"pid":os.getpid()})
@@ -139,8 +139,20 @@ class Host:
         self.process.stdout.close(); self.log.close()
 
 def gone(pid):
-    try: os.kill(pid, 0); return False
-    except ProcessLookupError: return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    # On Linux without an init reaper (e.g. a bare container), an exited
+    # process remains a zombie and still answers kill(pid, 0) with 0.
+    try:
+        with open(f'/proc/{pid}/status') as status:
+            for line in status:
+                if line.startswith('State:'):
+                    return line.split()[1] in ('Z', 'X')
+    except OSError:
+        pass
+    return False
 
 def child_pid(host):
     return int((host.dir / 'operations' / 'child.pid').read_text())

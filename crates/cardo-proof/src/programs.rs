@@ -134,9 +134,11 @@ pub fn serve(socket: &Path, args: &[String], ledger: Option<&Path>) {
     let worker = pin().worker("cardo.program", &extra);
     let _lock = cardo_app::parts::Lock::acquire(socket).expect("single instance");
     let triggers = vec![cardo_app::process::Shutdown::on_signal()];
+    let wait_operations = args.iter().any(|arg| arg == "--wait-operations");
     let config_path = get("--program-config-file").map(PathBuf::from);
     let process = ProgramProcess::start(ProgramSpec {
-        contributions: None,
+        contributions: wait_operations
+            .then(|| Arc::new(|_, _| Ok(())) as cardo_execution::program::Contributions),
         worker,
         entry,
         config: Arc::new(move |_| {

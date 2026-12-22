@@ -396,10 +396,13 @@ def subscribed(client, reader, upstream, first, mode):
     threading.Thread(target=events, daemon=True).start()
     upstream.file.write(first)
     upstream.file.flush()
-    for line in reader:
-        # A refused subscribe leaves the connection free to subscribe again.
-        upstream.file.write(forgetful(line) if mode == "restart" else ownerless(line) if mode == "owners" else line)
-        upstream.file.flush()
+    try:
+        for line in reader:
+            # A refused subscribe leaves the connection free to subscribe again.
+            upstream.file.write(forgetful(line) if mode == "restart" else ownerless(line) if mode == "owners" else line)
+            upstream.file.flush()
+    except OSError:
+        pass
 
 
 def serve_held(client, args):

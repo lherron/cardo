@@ -301,7 +301,7 @@ def g2_call(suite, broken):
 
 
 def call_host(suite, mode='watch', deadline=1500):
-    return Host(suite, mode, deadline=deadline, program='call_program', setup=lambda h: {
+    return Host(suite, mode, deadline=deadline, program='call_program', wait_operations=True, setup=lambda h: {
         'socket': str(h.socket), 'document': 'call-doc', 'path': str(h.dir / 'doc.cardo.json'),
         'release': str(h.dir / 'release')})
 
@@ -393,6 +393,7 @@ def g6_silent(suite, broken=False):
     h = call_host(suite, 'hang', deadline=0 if broken else 1500)
     try:
         assert h.running(), 'G6 silence program running'
+        assert eventually(lambda: seen(h, 'served')), 'G6 silence program entered hang loop'
         replies = []
         end = time.monotonic() + 2.6
         while time.monotonic() < end:

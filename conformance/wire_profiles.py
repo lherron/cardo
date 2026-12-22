@@ -123,7 +123,7 @@ class Profile:
         """Why a cell cannot run on this machine, or None."""
         return None
 
-    # Shared held and idempotency seams (cardo.wire-shared-profiles-v1). Once
+    # Shared held and idempotency seams. Once
     # discovery declares the behavior, a missing hook is red, never N/A.
     def held_fixture(self, run):
         raise MissingHook(self, "held_fixture", "discovery declares a held operation")

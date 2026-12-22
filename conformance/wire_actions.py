@@ -36,7 +36,7 @@ def idempotent_ops(run):
 
 def idempotency(run):
     """Grade `docs/cardo-wire-v3.md` §16 on every declared keyed operation, through the profile's
-    keyed cases (cardo.wire-shared-profiles-v1). The reference case keeps
+    keyed cases. The reference case keeps
     its predicates; a product case's rows are observed, never stipulated."""
     p = run.p
     declared = idempotent_ops(run)
@@ -331,7 +331,7 @@ def held_ops(run):
 
 def held_answers(run):
     """§17's five assertions, reading pipelined answers in arrival order, on
-    the profile's held lifecycle (cardo.wire-shared-profiles-v1)."""
+    the profile's held lifecycle."""
     catalog = _discover(run)
     try:
         fixture, missing = run.p.held_fixture(run), None

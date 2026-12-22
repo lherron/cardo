@@ -25,14 +25,23 @@ def eventually(check, seconds=6):
 def alive(pid):
     try:
         os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
+    # On Linux without an init reaper (e.g. a bare container), an exited
+    # process remains a zombie and still answers kill(pid, 0) with 0.
+    try:
+        with open(f'/proc/{pid}/status') as status:
+            for line in status:
+                if line.startswith('State:'):
+                    return line.split()[1] not in ('Z', 'X')
+    except OSError:
+        pass
+    return True
 
 
 class Host:
     def __init__(self, suite, mode, deadline=1500, raw=False, binary=None, env=None, blocked_stderr=False,
-                 program='probe_program', setup=None, ledger=None):
+                 program='probe_program', setup=None, ledger=None, wait_operations=False):
         self.dir = Path(tempfile.mkdtemp(prefix='run-', dir=suite.work))
         self.socket = self.dir / 'host.sock'
         config = {'mode': mode, 'record': str(self.dir / 'config.json')}
@@ -44,6 +53,8 @@ class Host:
                 '--program-path', str(suite.work), '--alive-ms', str(deadline), '--grace-ms', '250']
         if ledger is not None:
             args += ['--ledger', str(ledger)]
+        if wait_operations:
+            args += ['--wait-operations']
         self.config_path = self.dir / 'next.json'
         self.config_path.write_text(json.dumps(config))
         args += ['--program-config-file', str(self.config_path)]
@@ -238,6 +249,9 @@ if __name__ == '__main__':
         h = Host(self, 'noise', deadline=0, raw=broken)
         try:
             first = h.status()
+            if not broken:
+                assert eventually(lambda: all(m in (h.dir / 'stderr.log').read_text()
+                                              for m in ('print-marker', 'raw-marker')), 6), 'G3 stdout reaches stderr'
             time.sleep(.4)
             current = h.status()
             assert current['state'] == 'running' and (first.get('pid') is None or current['pid'] == first['pid']), 'G3 stray stdout preserves program'
