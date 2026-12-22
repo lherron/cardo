@@ -314,11 +314,11 @@ There are two forms:
 | Host side | what cardo-app sets up for modules and programs | a worker a host registers itself, with `CoreAdapter::worker` or `in_process_worker`. One registered with `call_worker` follows the other column |
 | Receives | `{arguments, snapshot, caller, owner}`, plus `record_scans` for a write | `{snapshot, arguments}` |
 | Returns | `{value, edits?, reads?, scans?}` | exactly `{fence, generation, edits, value}`: the fence and generation it was given |
-| Commits under | a node-scoped fence of what it read | the whole-graph fence |
+| Commits under | the caller's whole-graph fence, or else a node-scoped fence of what it read | the whole-graph fence |
 | Write lane (§4.3) | for the commit only | for the whole call |
 | Edits | core edits, or the rules' own edits, not both | the rules' own edits |
 
-A fence the caller sends to a Python handler is checked when the call is dispatched. The commit is checked against the caller's own node-scoped reads, if it sent any, and what the handler read.
+A fence the caller sends to a Python handler is checked when the call is dispatched and again when its edits are staged. A whole-graph fence is stale if the graph moved at all. A node-scoped one is checked together with what the handler read. A handler that proposes no edits is not checked again.
 
 Unknown keys in an answer are refused. A read returns its value with the fence it read; a worker operation's read must return an empty `edits`. `cardo-programs-v1.md` §4.5 describes the Python side.
 

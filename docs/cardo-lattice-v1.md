@@ -201,11 +201,13 @@ def archive(graph: Graph, older_than_days: int = 30) -> dict:
 
 **What a write's fence covers**
 
-- A write handler's reads are recorded, and they become the node-scoped fence of its proposal. The handler holds no write lane while it runs; only its commit does.
+- The handler holds no write lane while it runs; only its commit does. So the graph may move before its proposal is staged, and the caller's fence decides what that means (`cardo-wire-v3.md` §5).
+- **A whole-graph fence** holds until the commit. The proposal is staged under it, and any commit since refuses `stale_revision`. The checks on reads below don't apply, because an unmoved graph proves them.
+- **A node-scoped fence, or a call that Rust code in the kernel's process makes at current,** commits under a node-scoped fence of what the handler read. Its reads are recorded for that, and joined to the caller's `reads`.
 - **A collection read covers the whole type.** `graph.query(type, …)` and `graph.nodes(type)` in a write handler scan `type`, whatever the filter and whether or not rows came back. A query without a type scans every type. The proposal is refused `stale_read`, and nothing is written, if any node of a scanned type was created, removed, replaced, retyped or changed (a different `updated_revision`) between the handler's snapshot and the stage. A change outside the filter refuses too. A change to a type the handler didn't scan rebases.
 - Only the two endpoints are compared, the snapshot and the graph at the stage. A node created and removed again in between is no change.
 - Scans are internal to the handler's reply. They are not a wire read predicate, not part of a caller's fence, and not in the receipt. The kernel asks for them on each call (`record_scans`), and a handler process from an older cardo keeps point-read semantics. A `scans` that is present must be an object `{all, types}`; anything else, `null` included, refuses `worker_result_invalid`.
-- Read and unfenced handlers, writes that propose nothing, batches and dry runs have no scan check. A batch holds the write lane for its whole run.
+- Read handlers, operations with `fences: none` and writes that propose nothing are not checked again after they ran. Their work outside the graph has already happened, so a refusal would misreport it. Batches and dry runs have no scan check. A batch holds the write lane for its whole run.
 - A proposal that waited for the lane across a reload is refused `registry_generation_moved` before it is decoded (§3.6).
 
 **What a write may propose**

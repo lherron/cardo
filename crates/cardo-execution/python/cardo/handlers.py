@@ -170,11 +170,12 @@ class Graph:
     redo_depth}`` at the snapshot's session and revision (protocol 3.7), or
     None when the snapshot carries no observation; it is no reservation, so
     an undo still presents a fence. Every node it hands out is
-    recorded, and so is every type it queries, whatever the query returned;
-    they are the premise of what the handler proposes. A node it read that
-    another client changes before the commit, or any node of a queried type
-    that another client creates, removes or changes, inside the filter or
-    not, refuses the call `stale_read` (lattice §3.3)."""
+    recorded, and so is every type it queries, whatever the query returned.
+    Unless the caller fenced the whole graph, they are the premise of what
+    the handler proposes: a node it read that another client changes before
+    the commit, or any node of a queried type that another client creates,
+    removes or changes, inside the filter or not, refuses the call
+    `stale_read` (lattice §3.3)."""
 
     def __init__(self, snapshot, registry=None):
         self._registry = registry if registry is not None else _freeze({"generation":0,"providers":{}})

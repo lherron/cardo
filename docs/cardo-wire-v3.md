@@ -467,7 +467,7 @@ There is no wire operation for checks. Lattice §3.15 and [`cardo-app-guide.md`]
 
 ## 5. Fences on writes (class `fence`)
 
-A fence names the state a client observed. Every write to a graph presents one. A write whose fence is stale when the kernel dispatches it is refused and changes nothing. Below, a write's edits are *staged* on a *candidate*, a private copy of the graph, and the commit makes the candidate the graph. For built-ins, Rust handlers and workers that a Rust host configures, the fence then holds until the commit. For a module's Python handlers it does not; see [below](#a-modules-python-handlers).
+A fence names the state a client observed. Every write to a graph presents one. A write whose fence is stale when the kernel dispatches it is refused and changes nothing. Below, a write's edits are *staged* on a *candidate*, a private copy of the graph, and the commit makes the candidate the graph. The fence then holds until the commit. A module's Python handler lets other writers commit while it runs; see [below](#a-modules-python-handlers).
 
 **Where fences come from.** A read's fence is `{"kind": "whole_graph", "graph", "session", "revision"}`, and a client sends it back unchanged. `graph.inspect`, `graph.query`, `resync` entries, subscription diffs and the details of `stale_page` all carry `fence` in this shape, and the result of `graph.open` is one.
 
@@ -498,16 +498,16 @@ A fence names the state a client observed. Every write to a graph presents one. 
 
 #### A module's Python handlers
 
-This holds for the write handlers of a module's `operations/` files and programs. The kernel checks the caller's fence when it dispatches the call. The handler then runs on a snapshot, and other writers to the graph do not wait for it. Its edits commit under a node-scoped fence made of the nodes the handler read through its `graph` argument, the types it queried there, and the caller's own `reads` if the caller sent a node-scoped fence. A queried type covers every node of that type, whether or not the query matched it.
+This holds for the write handlers of a module's `operations/` files and programs. The kernel checks the caller's fence when it dispatches the call. The handler then runs on a snapshot, and other writers to the graph do not wait for it. What happens when one of them commits in the meantime depends on the caller's fence:
 
-So another write that lands while the handler runs refuses the call with `stale_read` only if it touches one of those. Otherwise the call commits on the newer graph, even when the caller sent a whole-graph fence. That includes an edit to a node the handler did not read: its patch lands on top of the other client's change. The receipt shows it: `fence` is `"node_scoped"`, and `revision_before` may be later than the revision the caller sent. The kernel's rules still run on the graph as it is at the commit. The call is also refused if the registry changed while it ran (`registry_generation_moved`), or if the graph was closed or replaced.
+- **Whole-graph.** The handler's edits commit under the same fence. Any other commit made while the handler ran refuses the call with `stale_revision`, exactly as if the fence had been stale when it was sent. Nothing changes, and the caller reads again and decides again.
+- **Node-scoped.** The edits commit under a node-scoped fence made of the caller's `reads`, the nodes the handler read through its `graph` argument, and the types it queried there. A queried type covers every node of that type, whether or not the query matched it. A commit that touched one of those refuses the call with `stale_read`. After any other commit the call lands on the newer graph, including an edit to a node that neither the caller nor the handler read. `reads: []` holds only the session and what the handler read.
 
-A caller that needs more has two ways to get it:
+A handler that proposes no edits answers its value, whatever happened to the graph while it ran, because there is nothing to refuse. So do reads and operations that declare `fences: none`.
 
-- **Hold the whole graph.** Send the call in a `graph.batch` of one with a whole-graph fence (§7.1). Other writers wait until it commits, and its receipt says `fence: "whole_graph"`. An operation with `idempotency` or `holds` cannot run in a batch.
-- **Name what matters.** Send a node-scoped fence whose `reads` are the nodes the decision rests on. They are checked again at the commit.
+The kernel's rules run on the graph as it is at the commit. The call is also refused if the registry changed while it ran (`registry_generation_moved`), or if the graph was closed or replaced.
 
-The author of a handler gets the same protection by reading, through `graph` in the handler, whatever the result depends on.
+A slow handler on a graph that is written often may be refused every time under a whole-graph fence. Send a node-scoped fence whose `reads` are the nodes the decision rests on.
 
 **Edit kinds of the kernel.** A domain's edit batch may accept these beside its own. On the reference host they go in `nonvisual.apply_batch`'s `edits`. Semantics are in core semantics §2.11.
 

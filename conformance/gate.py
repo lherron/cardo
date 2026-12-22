@@ -246,6 +246,8 @@ def main():
     dry_run = [sys.executable, os.path.join(HERE, "batch_dry_run_suite.py"),
                "--bin-dir", args.bin_dir, "--package", os.path.join(HERE, "../crates/cardo-execution/python")]
     legs += [("batch-dry-run", dry_run, [])]
+    legs += [("handler-fence", [sys.executable, os.path.join(HERE, "handler_fence_suite.py"),
+        "--bin-dir", args.bin_dir, "--package", os.path.join(HERE, "../crates/cardo-execution/python")], [])]
     code_mode = [sys.executable, os.path.join(HERE, "code_mode_suite.py"),
                  "--bin-dir", args.bin_dir, "--package",
                  os.environ.get("CARDO_PROOF_PACKAGE_DIR", os.path.join(HERE, "../crates/cardo-execution/python"))]

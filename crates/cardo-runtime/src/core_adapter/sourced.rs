@@ -3,23 +3,25 @@
 //! (`docs/cardo-lattice-v1.md` §3.3, §3.8; cardo-app's `dir` module).
 //!
 //! A provider whose worker comes from the source is served differently from
-//! a configured worker in three ways:
+//! a configured worker in four ways:
 //!
 //! - **Its calls hold no write lane.** The handler is given a snapshot of
 //!   the graph and runs off the owner while other writes to that graph go
 //!   on. A read handler (`effect: read`), an unfenced one (`fences:
 //!   none`) and a write that proposes no edits answer their value and
 //!   stage nothing.
-//! - **Its reads are its premise.** A write handler's reply names the
-//!   nodes it read (`reads`, node and absent predicates); with the
+//! - **A caller's whole-graph fence holds until the commit.** The edits are
+//!   staged under it, so any commit made while the handler ran refuses
+//!   `stale_revision` (wire v3 §5).
+//! - **Without one, its reads are its premise.** A write handler's reply
+//!   names the nodes it read (`reads`, node and absent predicates); with the
 //!   caller's node-scoped reads, when the caller sent one, they are the
 //!   node-scoped fence its edits are staged under. Asked by `record_scans`,
 //!   it also names the types it queried (`scans`), and the kernel keeps the
 //!   snapshot it was given. A node it read that another client changed
 //!   meanwhile, or any node of a scanned type created, removed or changed
 //!   between the snapshot and the stage, refuses `stale_read`; a change to
-//!   any other node rebases (wire v3 §5, lattice §3.3). The caller's own
-//!   fence is checked when the call is dispatched.
+//!   any other node rebases (wire v3 §5, lattice §3.3).
 //! - **Its edits use one vocabulary.** Core edits use `stage_core`;
 //!   product edits pass as one ordered list to the product's decoder and
 //!   use ordinary staging. Both paths use the same premise and checks.
@@ -59,10 +61,12 @@ pub(super) struct Sourced {
 
 struct OnGraph {
     id: String,
-    session: String,
     /// The whole-graph fence of the snapshot the handler read: a read
     /// handler's read fence.
     fence: WholeGraphFence,
+    /// The caller fenced the whole graph, so a write commits under `fence`
+    /// (wire v3 §5).
+    whole_graph: bool,
     /// The caller's node-scoped reads, part of the proposal's premise.
     reads: Vec<ReadPredicate>,
     write: bool,
@@ -204,8 +208,8 @@ where
             let snapshot = write.then(|| doc.graph_data().clone());
             Some(OnGraph {
                 id,
-                session: fence.session.clone(),
                 fence,
+                whole_graph: matches!(target, Target::Fence(Fence::WholeGraph(_))),
                 reads,
                 write,
                 snapshot,
@@ -297,25 +301,32 @@ where
                 "provider generation changed during operation",
             ));
         }
-        let mut reads = on.reads;
-        for read in reply.reads {
-            if !reads.contains(&read) {
-                reads.push(read);
+        // An unmoved graph proves everything the handler read and scanned.
+        let (fence, scanned) = if on.whole_graph {
+            (Fence::WholeGraph(on.fence), None)
+        } else {
+            let mut reads = on.reads;
+            for read in reply.reads {
+                if !reads.contains(&read) {
+                    reads.push(read);
+                }
             }
-        }
-        let proposal = Proposal {
-            target: Target::Fence(Fence::NodeScoped(NodeScopedFence {
+            let fence = NodeScopedFence {
                 graph_id: on.id.clone(),
-                session: on.session,
+                session: on.fence.session,
                 reads,
-            })),
+            };
+            (Fence::NodeScoped(fence), reply.scans.zip(on.snapshot))
+        };
+        let proposal = Proposal {
+            target: Target::Fence(fence),
             graph_id: on.id,
             edits: reply.edits.unwrap_or_else(|| json!([])),
             operation: sourced.operation,
             cause: sourced.cause,
             value: reply.value,
             generation: sourced.generation,
-            scanned: reply.scans.zip(on.snapshot),
+            scanned,
         };
         if self.lanes.blocks(&proposal.graph_id, command_id) {
             let graph_id = proposal.graph_id.clone();
