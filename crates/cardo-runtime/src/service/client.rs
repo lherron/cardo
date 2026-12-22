@@ -228,15 +228,8 @@ impl KernelClient {
             Ok(()) => received
                 .recv()
                 .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?,
-            Err(TrySendError::Full(OwnerMessage::Request { permit, .. }))
-            | Err(TrySendError::Disconnected(OwnerMessage::Request { permit, .. })) => {
-                drop(permit);
-                Err(refusal(
-                    "command_capacity",
-                    "runtime owner admission queue is full or closed",
-                ))
-            }
-            Err(_) => Err(refusal("owner_unavailable", "runtime owner stopped")),
+            // The refused message drops its admission slot here.
+            Err(refused) => Err(queue_refusal(refused)),
         }
     }
     /// Asks to cancel a command. The cancel is itself a request with its own

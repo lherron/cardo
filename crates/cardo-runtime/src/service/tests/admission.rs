@@ -266,3 +266,19 @@ fn a_full_owner_queue_refuses_subscribe_and_resume_as_capacity_not_stopped() {
     // The dropped subscription's close notification uses a separate lane.
     assert!(client.subscribe().is_ok());
 }
+
+/// A stopped owner is unavailable, not busy: a caller that waits for capacity
+/// must not retry it forever.
+#[test]
+fn a_request_to_a_stopped_owner_is_refused_owner_unavailable() {
+    let owner = scripted(1, 1);
+    let client = owner.client(ClientRole::External);
+    owner.join().unwrap();
+    let refused = client
+        .request(command())
+        .err()
+        .expect("no owner to admit it");
+    assert_eq!(refused.code, "owner_unavailable", "{refused:?}");
+    let refused = client.subscribe().err().expect("no owner to subscribe to");
+    assert_eq!(refused.code, "owner_unavailable", "{refused:?}");
+}
