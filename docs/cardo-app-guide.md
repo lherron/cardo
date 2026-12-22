@@ -297,7 +297,7 @@ Every opening is optional. [Lattice §9.2](cardo-lattice-v1.md#92-the-openings) 
 |---|---|---|
 | Derived work | `.derived(domain, schedule)` | One evaluation service per owner. The hook takes the committed graph, the registry view and an opaque context. See [Derived work](#derived-work). |
 | Maintained derivation | `.derived_with(domain, plan)` | A `Derivation`: policy, immutable preparation and bounded resource observation. See [Derived work](#derived-work) and lattice §9.5.1. |
-| Executor | `.executor(Arc<dyn WorkExecutor>)` | Passed to the owner unchanged, for pending commands. Derived work uses `.derived`. |
+| Executor | `.executor(Arc<dyn WorkExecutor>)` | Runs the pending commands of an adapter you write yourself. The kernel's own adapter never uses it: derived work goes in `.derived`. |
 | Named Rust feeds | `.feed(Feed)` | `Feed::new` takes the graph, binding, ingest operation, config, interval and worker factory, with an optional `.wake` (§11.6). |
 | Ledger sources | `.ledger_sources(LedgerSources)` | Rust ledger sources (`docs/cardo-wire-v3.md` §13), declared in discovery and served. |
 | Owners | `.owners(\|control\| router)` | Several owners behind your `OwnerRouter` (lattice §5.4). See below. |
