@@ -617,7 +617,7 @@ A service, an unfenced handler or an embedder talks to the owner through its `Ke
 
 `send` answers every name that `KernelClient::inspect_discovery` lists, so a tool host can build its tools from that list. That includes the built-ins a connection answers itself (`document.inspect`, `document.query`, `resync`, `perf.snapshot`), through the same code as the socket, unless your own provider declares `document.inspect`. A read answers its value as a write does. A connection request (`events.subscribe`, `query.subscribe`, `session.shutdown`) refuses, with `KernelClient::subscribe` as the fix. `KernelClient::request` reaches the owner alone and refuses those built-ins with `unknown_declaration`.
 
-**Commands.** A `KernelCommand` (`service/contracts.rs`) carries the `operation`, `arguments`, `persistence`, `cause` and the caller's context. `persistence` is ignored, so pass `None`. `cause` is the caller's context of `docs/cardo-wire-v3.md` §18.
+**Commands.** A `KernelCommand` (`service/request.rs`) carries the `operation`, `arguments`, `persistence`, `cause` and the caller's context. `persistence` is ignored, so pass `None`. `cause` is the caller's context of `docs/cardo-wire-v3.md` §18.
 
 **Reads.** `KernelClient::snapshot()` answers every graph's readback (session, revision, authored nodes) from one owner message. An open graph's readback carries `history: Option<HistoryReadback>`, with `undo_depth` and `redo_depth` at that session and revision (protocol 3.7, wire v3 §6.1). `None` means unavailable, never zero. A depth reserves nothing: undo and redo still need a current whole-graph fence, or in process the target `"current"`.
 

@@ -2,15 +2,27 @@
 //! and publishes their changes in order, and the clients and subscriptions
 //! that talk to it. [`RuntimeOwner::start`] starts one.
 
+mod adapter;
+mod change;
 mod client;
 mod commands;
-mod contracts;
+mod config;
 mod lifecycle;
 mod observations;
+mod participant;
+mod readback;
+mod reply;
+mod request;
+pub use adapter::*;
+pub use change::*;
 pub(crate) use client::LiveSubscription;
 pub use client::{KernelClient, ReplyWaiter, RuntimeOwner, Subscription};
-pub use contracts::*;
+pub use config::*;
 pub(crate) use observations::authored_nodes;
+pub use participant::*;
+pub use readback::*;
+pub use reply::*;
+pub use request::*;
 
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use serde_json::{Value, json};
@@ -50,6 +62,10 @@ fn addressed_graph(command: &KernelCommand) -> Option<String> {
 /// its queue, `Closed` when the owner stopped. It is kept beside the queue,
 /// so a full queue cannot lose it; the subscriber reads it last.
 type EndSlot = Arc<OnceLock<Observation>>;
+
+/// The exit status of a process whose runtime owner panicked: Rust's
+/// own status for a panic that unwinds out of `main`.
+pub const OWNER_PANIC_EXIT: i32 = 101;
 
 /// Runs `body`, ending the process if it panics. The owner thread runs
 /// under this, and so does every thread whose death would leave a
