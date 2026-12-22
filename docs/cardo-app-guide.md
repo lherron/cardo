@@ -1050,7 +1050,7 @@ other = graph.registry["providers"]["notes"]
 role = other["types"]["notes.note"]["metadata"]
 ```
 
-The shape is `{generation, providers: {identity: {identity, version, metadata, types: {name: declaration}}}}`, over every loaded provider. The kernel sends it to the handler process with the first call after a start or a new generation, not with every call. `cardo.handlers.registry_json` makes an independent JSON copy, for returning part of it. An operation that a program serves gets an empty registry, and so does `rules.py`.
+The shape is `{generation, providers: {identity: {identity, version, metadata, types: {name: declaration}}}}`, over every loaded provider. The kernel sends it to the handler process with the first call after a start or a new generation, not with every call. `cardo.handlers.registry_json` makes an independent JSON copy, for returning part of it. `graph.registry` in `rules.py` is the same snapshot. An operation that a program serves gets an empty registry.
 
 ### Unloading
 
