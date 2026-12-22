@@ -1,5 +1,5 @@
-//! Fence tokens and stream cursors as one shell word each (design
-//! `cardo-lattice-v1.md` §5.1, §5.4).
+//! Fence tokens and stream cursors as one shell word each (`docs/cardo-lattice-v1.md`
+//! §5.1, §5.4).
 //!
 //! A fence token carries the mount, the owner, the graph, the session and
 //! either the revision or the node reads. A write checks it against the

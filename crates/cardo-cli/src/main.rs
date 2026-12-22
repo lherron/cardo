@@ -1,16 +1,27 @@
-//! `cardo`: developer tools for any protocol 3 kernel (design
-//! `docs/cardo-lattice-v1.md` §5).
+//! `cardo`: the command line for creating modules, serving them, and
+//! operating any running kernel (`docs/cardo-lattice-v1.md` §5).
 //!
-//! Every command names its mount: `cardo <mount>[@<owner>][/<graph>] <verb>
-//! …`. The mount is found in the kernel registry (§4); there is no current
-//! app and no environment variable that selects one. The CLI holds no app
-//! code: every app-specific word it prints comes from that kernel at that
-//! moment. Which words are commands and base verbs is
-//! `cardo_app::RESERVED_NAMES`, the one list no app may take as its name.
+//! ```sh
+//! cardo new hello      # an empty module, as a directory
+//! cardo serve hello    # a kernel over it, in the foreground
+//! cardo hello card     # from another terminal: what the kernel offers
+//! ```
+//!
+//! This is a binary with no library API. To call a kernel from Rust, use
+//! `cardo-client`, which this command is built on.
+//!
+//! A command for a kernel names its mount: `cardo <mount>[@<owner>][/<graph>]
+//! <verb> …`. The mount is found in the kernel registry (§4); there is no
+//! current kernel and no environment variable that selects one. The CLI holds
+//! no product code: every product-specific word it prints comes from that
+//! kernel at that moment. `cardo_app::RESERVED_NAMES` is the one list of names
+//! no kernel or module may take: the commands, the verbs, and words kept for
+//! later.
 
 mod args;
 mod author;
 mod batch;
+mod call;
 mod deps;
 mod dirs;
 #[cfg(unix)]
@@ -203,10 +214,7 @@ impl Invocation {
             return Err(Fail::usage(
                 "unknown_verb",
                 first,
-                format!(
-                    "{:?} is a cardo command or base verb, so no kernel is named it",
-                    addr.app()
-                ),
+                reserved_word(addr.app()),
             ));
         }
         let typo = out::nearest(
@@ -216,11 +224,21 @@ impl Invocation {
         if let Some(candidate) = typo
             && !registry::read(&self.root, &addr.mount).is_some_and(|entry| entry.live)
         {
+            // A word reserved for later is one edit away too; it runs nothing,
+            // so it is not suggested.
+            let suggestion = if surface::top(candidate).is_some()
+                || surface::GROUPS.iter().any(|group| group.name == candidate)
+                || surface::mount_names().any(|verb| verb == candidate)
+            {
+                format!("; did you mean {candidate}?")
+            } else {
+                String::new()
+            };
             return Err(Fail::usage(
                 "unknown_verb",
                 first,
                 format!(
-                    "unknown verb {first:?}; did you mean {candidate}?\n{}",
+                    "unknown command {first:?}{suggestion}\n{}",
                     surface::root_usage()
                 ),
             ));
@@ -230,7 +248,7 @@ impl Invocation {
             return Err(Fail::usage(
                 "missing_argument",
                 first,
-                format!("{first} needs a verb"),
+                format!("{first} needs a verb, such as cardo {first} card"),
             ));
         };
         let handler = if matches!(verb.as_str(), "--help" | "-h") {
@@ -240,6 +258,21 @@ impl Invocation {
             self.op = command.op;
             &command.handler
         } else {
+            // An operation or type in the verb's place: say the whole command.
+            if let Ok(mut session) = Session::open(&self.root, &addr)
+                && let Some(message) = call::for_name(&mut session, verb, words)
+            {
+                return Err(Fail::usage("unknown_verb", verb, message));
+            }
+            if verb == "graphs" {
+                return Err(Fail::usage(
+                    "unknown_verb",
+                    verb,
+                    format!(
+                        "graphs is not a verb; the first line of cardo {first} card names the open graphs"
+                    ),
+                ));
+            }
             let suggestion = out::suggest(verb, surface::mount_names());
             return Err(Fail::usage(
                 "unknown_verb",
@@ -247,6 +280,19 @@ impl Invocation {
                 format!("unknown mount verb {verb:?}{suggestion}"),
             ));
         };
+        if wants_help(words) {
+            // `op NAME --help` is that operation's help.
+            return match words.iter().find(|word| !word.starts_with('-')) {
+                Some(name) if verb == "op" => read::describe(
+                    &mut Session::open(&self.root, &addr)?,
+                    std::slice::from_ref(name),
+                ),
+                _ => {
+                    surface::show_mount_help(first, verb);
+                    Ok(())
+                }
+            };
+        }
         match handler {
             surface::Handler::Addressed(handle) => handle(&self.root, &addr, words),
             surface::Handler::Connected(handle) => {
@@ -255,6 +301,24 @@ impl Invocation {
             }
         }
     }
+}
+
+/// Why a reserved word in the mount's place is refused, and what to type.
+fn reserved_word(word: &str) -> String {
+    if surface::mount_names().any(|verb| verb == word) {
+        return format!(
+            "{word} follows a kernel's name: cardo <mount> {word}. cardo ls lists them"
+        );
+    }
+    let instead = match word {
+        "start" | "restart" => {
+            ". cardo serve DIR runs a kernel over a module; a product's kernel starts with its own command"
+        }
+        _ => "",
+    };
+    format!(
+        "cardo has no command {word:?}. The word is reserved, so no kernel or module can have it as its name{instead}"
+    )
 }
 
 fn wants_help(words: &[String]) -> bool {
@@ -276,7 +340,7 @@ fn leading_globals(argv: &[String]) -> usize {
     at.min(argv.len())
 }
 
-/// What this cardo is: lattice tag, protocol and commit.
+/// What this cardo is: release tag, protocol and commit.
 pub fn version() -> String {
     let (major, minor) = cardo_runtime::wire3::PROTOCOL;
     format!(

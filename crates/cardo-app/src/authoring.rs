@@ -6,8 +6,11 @@
 
 /// One field of a module file.
 pub struct Field {
+    /// The field's name, as the file writes it.
     pub name: &'static str,
+    /// Whether the file must have it.
     pub required: bool,
+    /// What it means, as the help prints it.
     pub about: &'static str,
 }
 
@@ -114,7 +117,7 @@ pub const FEED_FIELDS: &[Field] = &[
     ),
     field(
         "interval_ms",
-        "the safety-net interval in milliseconds (minimum and default 1000).",
+        "how often the feed runs when nothing at its source wakes it, in milliseconds (minimum and default 1000).",
     ),
 ];
 
@@ -210,7 +213,10 @@ pub const DEFINITION_FIELDS: &[Field] = &[
         "\"command\" (the default), or \"ingest\" for the operation a feed runs.",
     ),
     field("writes", "an ingest operation's destination node types."),
-    field("source", "an ingest operation's long-lived wake process."),
+    field(
+        "source",
+        "an ingest operation's long-running process that watches its source and wakes the feed.",
+    ),
     field(
         "reports_catch_up",
         "true for an ingest operation whose every result carries caught_up.",
@@ -304,16 +310,24 @@ pub fn is_literal_text(name: &str) -> bool {
 /// The state a module's status row shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleState {
+    /// It serves.
     Running,
+    /// A handler process or program is starting.
     Starting,
+    /// A program exited and waits to restart.
     Backoff,
+    /// It failed a check.
     Refused,
+    /// The kernel is stopping, or the module was unloaded.
     Stopped,
+    /// The kernel is checking and loading it.
     Loading,
+    /// The kernel is waiting to load it.
     Waiting,
 }
 
 impl ModuleState {
+    /// Every state, in the order the help lists them.
     pub const ALL: &[ModuleState] = &[
         ModuleState::Running,
         ModuleState::Starting,
@@ -324,6 +338,7 @@ impl ModuleState {
         ModuleState::Waiting,
     ];
 
+    /// The state as a status row spells it.
     pub const fn as_str(self) -> &'static str {
         match self {
             ModuleState::Running => "running",
@@ -356,7 +371,7 @@ impl ModuleState {
                 "the kernel is checking and loading it (dirs only); a module that loads moves to modules."
             }
             ModuleState::Waiting => {
-                "the kernel is waiting to load it (dirs only). The message names the module gate or owner preflight delay."
+                "the kernel is waiting to load it (dirs only); the message says what for."
             }
         }
     }
@@ -365,16 +380,24 @@ impl ModuleState {
 /// A `module.*` line in the kernel's log (`cardo <kernel> log`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleEvent {
+    /// A module loaded or reloaded.
     Loaded,
+    /// A module or one of its edits was refused.
     Refused,
+    /// A directory in the modules directory is not a module.
     Ignored,
+    /// A process exited without the kernel asking it to.
     Exited,
+    /// The kernel stopped a program.
     Stopped,
+    /// A program is restarting.
     Restarted,
+    /// The kernel killed a process.
     Killed,
 }
 
 impl ModuleEvent {
+    /// Every event, in the order the help lists them.
     pub const ALL: &[ModuleEvent] = &[
         ModuleEvent::Loaded,
         ModuleEvent::Refused,
@@ -385,6 +408,7 @@ impl ModuleEvent {
         ModuleEvent::Killed,
     ];
 
+    /// The event's name in the log.
     pub const fn as_str(self) -> &'static str {
         match self {
             ModuleEvent::Loaded => "module.loaded",

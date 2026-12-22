@@ -1,5 +1,5 @@
-//! Streams: `watch`, `wait`, `follow` and `diff --since` (design
-//! `cardo-lattice-v1.md` §5.2). Each opens its own connection, since a
+//! Streams: `watch`, `wait`, `follow` and `diff --since` (`docs/cardo-lattice-v1.md`
+//! §5.2). Each opens its own connection, since a
 //! subscribe must be the first request on one (`docs/cardo-wire-v3.md`
 //! §10, §11, §13), and each ends on a time bound of its own.
 
@@ -18,11 +18,12 @@ fn deadline(seconds: f64) -> Instant {
 }
 
 /// The `query.subscribe` arguments a TYPE and its `--where`/`--fields` give.
-fn subscribe_args(graph: &str, kind: &str, words: &Words) -> Result<Value, Fail> {
+fn subscribe_args(s: &mut Session, graph: &str, kind: &str, words: &Words) -> Result<Value, Fail> {
     let mut args = Map::new();
     args.insert("graph".into(), json!(graph));
     args.insert("type".into(), json!(kind));
     let wheres = args::wheres(&words.all("--where"))?;
+    crate::call::check_where(s, Some(kind), &wheres)?;
     if !wheres.is_empty() {
         args.insert("where".into(), Value::Object(wheres));
     }
@@ -118,7 +119,7 @@ pub fn watch(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         None => {
             let [kind] = words.exactly("watch", &["TYPE"])?.try_into().expect("one");
             let graph = s.graph()?;
-            subscribe_args(&graph, &kind, &words)?
+            subscribe_args(s, &graph, &kind, &words)?
         }
     };
     let owner = s.owner()?;
@@ -320,7 +321,7 @@ pub fn wait(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let end = deadline(timeout);
     let owner = s.owner()?;
     let graph = s.graph()?;
-    let args = subscribe_args(&graph, &kind, &words)?;
+    let args = subscribe_args(s, &graph, &kind, &words)?;
     let mut rows: BTreeMap<String, Value> = BTreeMap::new();
     let mut fence = Value::Null;
     let mut reads = 0u64;

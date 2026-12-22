@@ -1,4 +1,5 @@
-//! Live declarations and node data at the joints between apps (§7.1).
+//! Live declarations and node data at the joints between kernels (`docs/cardo-lattice-v1.md`
+//! §7.1).
 use crate::{
     out::{self, Fail, refusal},
     registry,

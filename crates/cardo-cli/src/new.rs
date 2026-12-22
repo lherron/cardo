@@ -9,7 +9,9 @@ and guides/<name>-start.md. Its first graph and mount use DIR's final name.
 Name it with lowercase letters, digits, '-' or '_', starting with a letter.
 The directory must not exist. No kernel or Python process is started.
 
-Commands use the root DEFAULT_ROOT: --root DIR if given, else $CARDO_ROOT, else the platform default ($XDG_DATA_HOME/cardo or ~/.local/share/cardo; %LOCALAPPDATA%\\cardo on Windows). Pass --root to keep a practice kernel apart.
+A kernel keeps its state and socket under a root directory, and commands look for it there. Yours is
+DEFAULT_ROOT
+--root DIR or $CARDO_ROOT names another, for example to keep a practice kernel apart; give it to every command.
 
 Next: cardo check DIR
       cardo serve DIR
@@ -132,7 +134,9 @@ Authoring: `cardo help types`, `cardo help operations`, `cardo help rules`, `car
 
 Check this module with `cardo check DIR`, then run `cardo serve DIR`.
 Keep that process running.
-Commands use the root DEFAULT_ROOT: --root DIR if given, else $CARDO_ROOT, else the platform default ($XDG_DATA_HOME/cardo or ~/.local/share/cardo; %LOCALAPPDATA%\\cardo on Windows). Pass --root to keep a practice kernel apart.
+The kernel keeps its state and socket under a root directory, and commands look
+for it there. When this module was created that was `DEFAULT_ROOT`.
+`--root DIR` or `$CARDO_ROOT` names another; give it to every command.
 `cardo APP card` lists the live types and operations.
 
 Every read prints a `fence` token. Replace TOKEN with that exact token, and
@@ -147,8 +151,8 @@ read again before each write: a successful write changes the revision.
 7. Read again, then call: `cardo APP op APP.finish '{"id":"first"}' --fence TOKEN`
 
 `cardo APP describe APP.finish` shows its arguments and example.
-Load this same module into another kernel with `cardo HOST load DIR`;
-its graph is named APP, so it does not compete for a graph named main.
+Load this same module into another running kernel with `cardo KERNEL load DIR`.
+Its graph is named APP there too.
 
 Optional whole-graph rules go in rules.py:
 
@@ -164,8 +168,9 @@ def validate(graph: Graph, changes: Changes) -> list[Violation]:
 Rules see the complete candidate, with changes.created, changes.changed and
 changes.deleted as sets of node ids. Return [] to accept. A violation, exception,
 or deadline refuses the commit and leaves the graph unchanged. Undo and redo
-restore earlier snapshots without rerunning rules. rules.py reloads hot, as do
-types, operations, checks and guides. `cardo APP status` reports reload failures.
+restore earlier snapshots without rerunning rules. An edit to any file of the
+module is loaded while the kernel runs; `cardo APP status` reports one that was
+refused.
 
 See `cardo help checks` for per-value predicates and `cardo help types` for
 type declarations and metadata.

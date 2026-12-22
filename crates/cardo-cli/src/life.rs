@@ -1,5 +1,5 @@
 //! A kernel's lifecycle from the CLI: `stop`, `reload`, `log`
-//! and `conform` (design `cardo-lattice-v1.md` §3.6, §4, §5.2).
+//! and `conform` (`docs/cardo-lattice-v1.md` §3.6, §4, §5.2).
 
 use crate::args::Words;
 use crate::out::{self, Fail, refusal};
@@ -55,11 +55,11 @@ pub fn reload(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail>
                 "reload_unsupported",
                 "",
                 &format!(
-                    "{} declares no kernel.reload: it loads no module, so it has no hot or warm level",
+                    "{} has no modules, so there is nothing to reload",
                     addr.mount
                 ),
                 &format!(
-                    "a change to its Rust is cold: stop it with `cardo {} stop` and start it again the way it was started.",
+                    "to run a new build of its Rust, stop it with `cardo {} stop` and start it again",
                     addr.mount
                 ),
             )))
@@ -139,8 +139,8 @@ const SOCKET_CLASSES: &[&str] = &[
 ];
 
 /// `cardo <m> conform`: the protocol 3 wire suite's socket classes against
-/// the mount, for the apps cardo keeps a profile of (design §10: each
-/// product's profile lives in its own repo and runs there).
+/// the mount, for this repo's own reference kernels. A product keeps its own
+/// profile in its own repo and runs the suite there (§10).
 pub fn conform(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
     Words::parse("conform", words, &[], &[])?.exactly("conform", &[])?;
     let s = Session::open(root, addr)?;
@@ -159,8 +159,13 @@ pub fn conform(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail
             return Err(Fail::Refused(refusal(
                 "conform_unsupported",
                 "mount",
-                &format!("cardo keeps no conformance profile for kernel {other}"),
-                "run cardo's suite from that kernel's own repo, at the cardo tag it pins",
+                &format!(
+                    "conform knows only the reference kernels cardo-proof and cardo-ui, not {other}"
+                ),
+                &format!(
+                    "grade any running kernel read-only from a cardo checkout: just conformance-live {}",
+                    s.entry.socket.display()
+                ),
             )));
         }
     };
@@ -169,7 +174,7 @@ pub fn conform(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail
             "conform_unsupported",
             "",
             "the wire suite is not installed beside this cardo",
-            "install the CLI with `just install` from the cardo checkout",
+            "install the CLI from a cardo checkout with `just install-cli`",
         ))
     })?;
     let work = std::env::temp_dir().join(format!("cardo-conform-{}", std::process::id()));

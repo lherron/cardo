@@ -1,4 +1,4 @@
-//! Output modes and the CLI failure envelope (lattice §5.1).
+//! Output modes and the CLI failure envelope (`docs/cardo-lattice-v1.md` §5.1).
 
 use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Write};

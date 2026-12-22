@@ -1,4 +1,5 @@
-//! Generated cards and local, generation-aware discovery search (§6.3).
+//! `cardo help`: the base card, the authoring topics, and search over them and
+//! every live kernel's discovery (`docs/cardo-lattice-v1.md` §6.3).
 use crate::args::Words;
 use crate::out::{self, Fail};
 use crate::registry;
@@ -20,6 +21,10 @@ pub fn help(root: &Path, words: &[String]) -> Result<(), Fail> {
         [verb] if verb == "search" => Err(Fail::missing("WORDS", "help search needs WORDS")),
         [topic] if crate::author::print(topic) => Ok(()),
         [verb, terms @ ..] if verb == "search" && !terms.is_empty() => search(root, terms),
+        [verb] if crate::surface::mount_names().any(|name| name == verb) => {
+            crate::surface::show_mount_help("<mount>", verb);
+            Ok(())
+        }
         [topic] => Err(Fail::bad(
             topic,
             format!(
@@ -33,9 +38,16 @@ pub fn help(root: &Path, words: &[String]) -> Result<(), Fail> {
 
 pub fn base(force_json: bool) {
     let mut card = card::base().to_json();
+    // The wire's card is for every client; how the CLI calls is added here.
+    let text = card["text"].as_str().unwrap_or_default().replacen(
+        "\naddress ",
+        "\ncall     cardo <mount> op NAME 'ARGS-JSON' --fence TOKEN calls any operation; a read needs no --fence. cardo <mount> describe NAME prints the exact command.\naddress ",
+        1,
+    );
+    card["tokens"] = json!(card::estimate_tokens(&text));
     card["text"] = json!(format!(
-        "{}\n{}\nReserved words: {}",
-        card["text"].as_str().unwrap_or_default(),
+        "{}\n{}\nNames no kernel or module may have (commands, verbs, and words kept for later): {}",
+        text,
         crate::dirs::ONCE_HELP,
         cardo_app::RESERVED_NAMES.join(", "),
     ));
@@ -57,7 +69,9 @@ pub fn card(s: &mut Session, words: &[String]) -> Result<(), Fail> {
             None
         }
     };
-    out::print(&cardo_client::cli::session_card(s, module.as_deref())?.into_json());
+    let mut result = cardo_client::cli::session_card(s, module.as_deref())?.into_json();
+    crate::call::on_card(s, &mut result, module.as_deref())?;
+    out::print(&result);
     Ok(())
 }
 
@@ -355,7 +369,19 @@ pub fn guides(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         [topic] => json!({"guide": topic}),
         [_, extra, ..] => return Err(Fail::extra(extra, "help takes [TOPIC]")),
     };
-    let result = s.read("registry.discover", args, owner.as_deref())?.result;
+    let result = match s.read("registry.discover", args, owner.as_deref()) {
+        Ok(reply) => reply.result,
+        // `help query` asks about the verb when the kernel has no such guide.
+        Err(cardo_client::Failure::Refused(error))
+            if error.code() == "unknown_declaration"
+                && crate::surface::mount_names().any(|name| words == [name]) =>
+        {
+            let address = s.at(owner.as_deref());
+            crate::surface::show_mount_help(&address, &words[0]);
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
     if words.is_empty() {
         out::print(&json!({"guides": result["guides"], "generation": result["generation"]}));
     } else {

@@ -1,4 +1,4 @@
-//! The relay surface (T-14122, for ACP's phone plugin relay, T-14120):
+//! The surface for a relay that passes wire shapes through:
 //! `cardo <m> request JSON` sends one whole wire request and prints the
 //! reply line as the kernel sent it; `watch --args … --raw` prints the
 //! subscribe reply and stream lines as sent; and a kernel that holds the

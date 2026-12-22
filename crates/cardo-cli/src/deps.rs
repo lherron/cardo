@@ -1,4 +1,4 @@
-//! Offline directory commands: no mount, kernel or implicit installation.
+//! Offline module commands, `check` and `deps install`: no mount, kernel or implicit installation.
 use crate::out::{self, Fail};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -49,7 +49,7 @@ pub fn check(root: &Path, words: &[String]) -> Result<(), Fail> {
     let mut checked = json!({"cardo": cardo, "checked": dir, "ok": true});
     if !unresolved.is_empty() {
         // Offline, a kernel variable only `serve` supplies is listed, not
-        // refused (lattice §3.5.1).
+        // refused (`docs/cardo-lattice-v1.md` §3.5.1).
         let hints: Vec<String> = unresolved
             .iter()
             .filter(|name| cardo_app::authoring::is_literal_text(name))

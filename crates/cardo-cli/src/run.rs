@@ -1,4 +1,4 @@
-//! One script in the operator's pinned interpreter (lattice §5.7).
+//! One script in the operator's pinned interpreter (`docs/cardo-lattice-v1.md` §5.7).
 use crate::out::{self, Fail};
 use cardo_execution::interpreter;
 use serde_json::json;
@@ -11,8 +11,14 @@ use std::os::unix::{net::UnixStream, process::CommandExt};
 use std::path::Path;
 
 pub fn python_path() -> Result<(), Fail> {
-    let missing =
-        |message: String| out::refused("python_not_installed", "", &message, "just install-cli");
+    let missing = |message: String| {
+        out::refused(
+            "python_not_installed",
+            "",
+            &message,
+            "install the CLI from a cardo checkout with `just install-cli`",
+        )
+    };
     let lib = interpreter::installed_lib("cardo").map_err(|error| missing(error.to_string()))?;
     let path = lib.join("python");
     let package = path.join("cardo");
@@ -104,7 +110,7 @@ pub fn run(root: &Path, words: &[String]) -> Result<(), Fail> {
     let mut message = String::new();
     report.read_to_string(&mut message).map_err(setup_error)?;
     if !message.is_empty() {
-        // The supervisor already printed the legacy stderr diagnostic.
+        // The supervisor already printed its diagnostic on stderr.
         out::failure_envelope(
             None,
             out::refusal(

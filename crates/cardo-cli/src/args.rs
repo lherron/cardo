@@ -61,12 +61,14 @@ impl Words {
                     "unknown_flag",
                     &name,
                     format!(
-                        "{verb} does not take {name}{suggestion}. It takes {}",
+                        "{verb} does not take {name}{suggestion}. It takes {}{}",
                         if takes.is_empty() {
                             "no flags".into()
                         } else {
                             takes.join(", ")
                         },
+                        crate::surface::mount_usage(verb)
+                            .map_or_else(String::new, |usage| format!("\n{usage}")),
                     ),
                 ));
             }

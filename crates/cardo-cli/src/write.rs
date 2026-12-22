@@ -1,5 +1,5 @@
 //! Writes: `op` and the generic node verbs `set`, `patch`, `link`,
-//! `unlink`, `remove`, `undo`, `redo` (design `cardo-lattice-v1.md` §5.2).
+//! `unlink`, `remove`, `undo`, `redo` (`docs/cardo-lattice-v1.md` §5.2).
 //!
 //! A write takes `--fence TOKEN` from a read. The token is checked against
 //! the command's mount, owner and graph before anything is sent, and
@@ -9,6 +9,7 @@
 //! after its commit, so the next write needs no read in between.
 
 use crate::args::{self, Words};
+use crate::call;
 use crate::out::{self, Fail};
 use crate::token::{self, Fence, FenceToken};
 use crate::wire::Reply;
@@ -72,7 +73,7 @@ fn graph_write(
     args.insert("graph".into(), json!(graph));
     let reply = s
         .call_target(op, Value::Object(args), owner.as_deref(), true, target)
-        .map_err(|error| Fail::from(error).with_op(op))?;
+        .map_err(|error| call::fence_fix(s, error.into()).with_op(op))?;
     print_write(s, owner.as_deref(), reply);
     Ok(())
 }
@@ -82,12 +83,27 @@ fn graph_write(
 /// fence when the arguments name none; an operation addressed to no
 /// graph is sent as written.
 pub fn op(s: &mut Session, words: &[String]) -> Result<(), Fail> {
-    let words = Words::parse("op", words, &["--fence"], &[])?;
-    let (name, args) = match words.positional.as_slice() {
-        [name] => (name.clone(), Map::new()),
-        [name, json] => (name.clone(), args::object("ARGS", json)?),
-        [] => return Err(Fail::missing("NAME", "op takes NAME [ARGS-JSON | -]")),
-        [_, _, extra, ..] => return Err(Fail::extra(extra, "op takes NAME [ARGS-JSON | -]")),
+    let parse = || -> Result<_, Fail> {
+        let words = Words::parse("op", words, &["--fence"], &[])?;
+        let (name, args) = match words.positional.as_slice() {
+            [name] => (name.clone(), Map::new()),
+            [name, json] => (name.clone(), args::object("ARGS", json)?),
+            [] => {
+                return Err(Fail::missing(
+                    "NAME",
+                    format!(
+                        "op takes NAME [ARGS-JSON | -]; {} card lists the operations",
+                        call::prefix(s)
+                    ),
+                ));
+            }
+            [_, _, extra, ..] => return Err(Fail::extra(extra, "op takes NAME [ARGS-JSON | -]")),
+        };
+        Ok((words, name, args))
+    };
+    let (words, name, args) = match parse() {
+        Ok(parsed) => parsed,
+        Err(fail) => return Err(call::correct_op(s, words, fail)),
     };
     let token = words.one("--fence")?;
     let prepared = cardo_client::cli::prepare_call(s, &name, &args, token.is_some())
@@ -98,7 +114,7 @@ pub fn op(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         .map_err(|error| error.with_op(&name))?;
     let cardo_client::CallResult { owner, reply } =
         cardo_client::cli::execute_call(s, args, fence.as_ref(), prepared)
-            .map_err(|error| Fail::from(error).with_op(&name))?;
+            .map_err(|error| call::fence_fix(s, error.into()).with_op(&name))?;
     print_write(s, owner.as_deref(), reply);
     Ok(())
 }
@@ -206,9 +222,9 @@ pub fn history(s: &mut Session, verb: &str, words: &[String]) -> Result<(), Fail
 /// `id`, `client` and `caller`), and the kernel's reply line printed as it
 /// came, `ok` false included. Exit 7 means the reply reports an unknown
 /// effect or a write's reply was lost. Exit 0 means another reply arrived,
-/// 3 a read ran past its wait, and 75 no live mount. The wait is `--timeout`, else a held operation's declared
-/// `timeout` plus a grace, else the default. For a relay that passes wire
-/// shapes through (T-14122).
+/// 3 a read ran past its wait, and 75 no live mount. The wait is `--timeout`,
+/// else a held operation's declared `timeout` plus a grace, else the default.
+/// For a relay that passes wire shapes through.
 pub fn request(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let words = Words::parse("request", words, &["--timeout"], &[])?;
     let [text] = words

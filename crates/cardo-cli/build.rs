@@ -26,7 +26,7 @@ fn git(args: &[&str]) -> Option<String> {
     (out.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// `cardo --version`: the lattice tag this build is, from `git describe`.
+/// `cardo --version`: the release tag this build is, from `git describe`.
 /// A build host that has the commit but not the tags (a remote build mirror)
 /// reads `lattice-describe`, which `just install-cli` writes beside this
 /// file, when it names the same commit. Outside a checkout the tag is

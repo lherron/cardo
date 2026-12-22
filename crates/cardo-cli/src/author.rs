@@ -46,7 +46,7 @@ fn fields(fields: &[Field]) -> Vec<String> {
 /// and the host reports through.
 fn modules() -> String {
     let mut text: Vec<String> = vec![
-        "A module is a directory of files that a running kernel loads: its operations, types, handlers and guides. Nothing is compiled. Two worked examples end this topic, each from an empty directory to a call.".into(),
+        "A module is a directory of files that a running kernel loads: its operations, types, handlers and guides. Nothing is compiled. Two worked examples end this topic, each from an empty directory to a call. cardo new DIR writes a module to start from.".into(),
         "Sections: Load, reload, unload · Files · module.json · interfaces/<module>.json · Command bindings · Programs · Status · Log · Example 1 (Python) · Example 2 (command).".into(),
         "".into(),
         "Load, reload, unload".into(),
@@ -109,7 +109,7 @@ fn modules() -> String {
     text.extend(fields(PROGRAM_FIELDS));
     text.extend(["".into(), "Status: cardo <kernel> status".into()]);
     text.extend(fields(STATUS_LISTS));
-    text.push("A row of modules:".into());
+    text.push("One row of modules:".into());
     text.extend(fields(STATUS_ROW_FIELDS));
     text.push("A row's state:".into());
     text.extend(

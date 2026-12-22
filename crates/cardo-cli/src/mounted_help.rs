@@ -1,4 +1,4 @@
-//! Mounted help renders live declarations as operation invocations (lattice §6.4).
+//! Mounted help renders live declarations as operation invocations (`docs/cardo-lattice-v1.md` §6.4).
 
 use crate::out::{self, Fail};
 use cardo_client::cli::Session;

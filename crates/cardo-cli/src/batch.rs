@@ -1,5 +1,5 @@
 //! `cardo <m>[/<graph>] batch FILE|- --fence TOKEN`: one `graph.batch`
-//! (design `cardo-lattice-v1.md` §5.7, wire v3 §7.1) from a file of calls,
+//! (`docs/cardo-lattice-v1.md` §5.7, `docs/cardo-wire-v3.md` §7.1) from a file of calls,
 //! one JSON object `{op, args}` per line, so a batch needs no Python.
 //!
 //! Blank lines and lines starting with `#` are skipped. A line that is not
@@ -112,7 +112,9 @@ pub fn run(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         .unwrap_or(0.0);
     let wait = std::time::Duration::from_secs_f64(seconds.max(0.0)) + crate::wire::HOLD_GRACE;
     s.conn.set_wait(wait.max(crate::wire::DEFAULT_WAIT));
-    let reply = s.call_target("graph.batch", args, owner.as_deref(), true, target)?;
+    let reply = s
+        .call_target("graph.batch", args, owner.as_deref(), true, target)
+        .map_err(|error| crate::call::fence_fix(s, error.into()))?;
     let mut answer = json!({"result": reply.result});
     if let Some(receipt) = &reply.receipt {
         answer["receipt"] = receipt.clone();

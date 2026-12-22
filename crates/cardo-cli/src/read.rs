@@ -1,8 +1,9 @@
-//! Reads: `ls`, `describe`, `query`, `get`, `perf`, `status` (design
-//! `cardo-lattice-v1.md` §5.2). Every read of a graph prints a `fence`
+//! Reads: `ls`, `describe`, `query`, `get`, `perf`, `status` (`docs/cardo-lattice-v1.md`
+//! §5.2). Every read of a graph prints a `fence`
 //! token for the writes that follow it.
 
 use crate::args::{self, Words};
+use crate::call;
 use crate::out::{self, Fail};
 use crate::token::FenceToken;
 use cardo_client::Address;
@@ -21,7 +22,8 @@ pub fn ls(root: &Path, words: &[String]) -> Result<(), Fail> {
 }
 
 /// `cardo <m> describe NAME`: one operation or type in full, with its
-/// examples (`registry.discover {operation}` or `{type}`).
+/// examples (`registry.discover {operation}` or `{type}`), and under `call` the
+/// command that calls it or reads its nodes.
 pub fn describe(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let words = Words::parse("describe", words, &[], &[])?;
     if words.positional.is_empty() {
@@ -37,7 +39,13 @@ pub fn describe(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         .exactly("describe", &["NAME"])?
         .try_into()
         .expect("one");
-    out::print(&cardo_client::cli::session_describe(s, &name)?.into_json());
+    use cardo_client::Declaration;
+    let (call, mut result) = match cardo_client::cli::session_describe(s, &name)? {
+        Declaration::Operation(result) => (call::example(s, &result["operation"]), result),
+        Declaration::Type(result) => (format!("{} query {name}", call::prefix(s)), result),
+    };
+    result["call"] = json!(call);
+    out::print(&result);
     Ok(())
 }
 
@@ -65,6 +73,7 @@ pub fn query(s: &mut Session, words: &[String]) -> Result<(), Fail> {
         }
     }
     let wheres = args::wheres(&words.all("--where"))?;
+    call::check_where(s, words.positional.first().map(String::as_str), &wheres)?;
     if !wheres.is_empty() {
         args.insert("where".into(), Value::Object(wheres));
     }
@@ -121,13 +130,13 @@ pub fn perf(s: &mut Session, words: &[String]) -> Result<(), Fail> {
 
 /// `cardo <m> status`: `kernel.status` from a live kernel. For a mount
 /// that is not live it reads the registry record, prints its state and
-/// failure with the fix line, and exits 75 (design §3.6).
+/// failure with the fix line, and exits 75 (§3.6).
 pub fn status(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
     Words::parse("status", words, &[], &[])?.exactly("status", &[])?;
     let result = cardo_client::status(root, addr)?;
     out::print(&result);
     // The last change at a level that was refused: one line per violation
-    // with its fix (design §3.6), as a refusal prints them.
+    // with its fix (§3.6), as a refusal prints them.
     for level in ["hot", "warm"] {
         let change = &result["changes"][level];
         if change["violations"]

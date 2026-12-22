@@ -458,12 +458,21 @@ fn event_out(event: &mut Value) {
 /// A refusal's `{code, message, details}` in protocol 3's names, every
 /// violation with its fix.
 pub(super) fn error_out(error: &mut Value) {
+    let named_no_graph = error["code"] == "document_id_required";
     let code = error["code"]
         .as_str()
         .map(code_out)
         .unwrap_or("")
         .to_owned();
     error["code"] = json!(code);
+    if named_no_graph {
+        let message = "the operation works on a graph and the request names none";
+        error["message"] = json!(message);
+        error["details"] = json!({"violations": [{
+            "path": "args.graph", "rule": "graph_required", "message": message,
+            "fix": "put the graph's name in the request's args, beside the operation's own: {\"op\": \"NAME\", \"args\": {\"graph\": \"GRAPH\"}}; the resync operation lists the open graphs"
+        }]});
+    }
     if code == "target_required" {
         let message = "a write to a graph presents the fence returned by a read of that graph";
         error["message"] = json!(message);

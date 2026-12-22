@@ -1,9 +1,8 @@
 //! `cardo <m> watch --args JSON --for S` sends the caller's
 //! `query.subscribe` arguments as given, filling `graph` from the address
-//! only when they name none (T-14122, for ACP's phone plugin relay). The
-//! kernel is a fake in this test process: a live registry record, the
-//! socket's single-instance lock, and a listener that records the one
-//! request it is sent and answers it with a snapshot.
+//! only when they name none. The kernel is a fake in this test process: a
+//! live registry record, the socket's single-instance lock, and a listener
+//! that records the one request it is sent and answers it with a snapshot.
 use cardo_app::record::{lock_path, record_path};
 use cardo_local::LocalListener;
 use serde_json::{Value, json};

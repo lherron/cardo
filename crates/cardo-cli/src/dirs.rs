@@ -1,7 +1,6 @@
-//! Directories (design `cardo-lattice-v1.md` §3.2, §3.8;
-//! `docs/cardo-lattice-v1.md` §3.8): `cardo serve DIR`, `cardo <mount> load DIR`
-//! and `cardo <mount> unload NAME`, and the install step that gives the
-//! `cardo` binary its pinned interpreter.
+//! Modules on disk (`docs/cardo-lattice-v1.md` §3.2, §3.8): `cardo serve DIR`,
+//! `cardo <mount> load DIR` and `cardo <mount> unload NAME`, and the install
+//! step that gives the `cardo` binary its pinned interpreter.
 
 use crate::out::{self, Fail};
 use cardo_client::cli::Session;
@@ -9,15 +8,15 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const SERVE_USAGE: &str = "cardo serve DIR [--modules-dir PATH] [--var NAME=VALUE]...";
+const SERVE_USAGE: &str = "cardo serve DIR [--modules-dir PATH] [--var NAME=VALUE]…";
 const ONCE_USAGE: &str = "[--once [--lock-wait SECONDS] -- COMMAND [ARG…]]";
 pub(crate) const ONCE_HELP: &str = "\
 cardo serve DIR --once [--lock-wait SECONDS] -- COMMAND [ARG…]
-  Serve for one command. The ready line goes to stderr and stdout belongs to COMMAND.
-  Wait up to SECONDS for the instance lock (default 60). Timeout exits 75 with the holder's PID when available.
-  Each caller gets its own kernel. The command inherits stdio and supplies its own --root if needed.
-  Unsupported: work between runs, subscriptions, watches and streams across runs, sharing or handing off a kernel,
-  idle exit, client-triggered startup, and Rust kernel binaries. Wire and discovery are the same as serve.";
+  Run the kernel only while COMMAND runs, then exit with COMMAND's status. COMMAND gets this terminal's
+  stdin, stdout and stderr; the kernel's ready line goes to stderr. If you pass --root here, pass it to
+  the cardo commands COMMAND runs too.
+  When another kernel holds the instance's lock, wait up to SECONDS (default 60), then exit 75.
+  Nothing outlives the run but saved state: no timers, programs or subscriptions between runs.";
 
 pub(crate) fn serve_help() -> String {
     format!(
@@ -27,7 +26,7 @@ pub(crate) fn serve_help() -> String {
 }
 
 /// Takes every `--var NAME=VALUE` out of `argv`: the kernel variables a
-/// module's command bindings may name (lattice §3.5.1).
+/// module's command bindings may name (`docs/cardo-lattice-v1.md` §3.5.1).
 pub(crate) fn take_vars(
     argv: &[String],
 ) -> Result<(Vec<String>, std::collections::BTreeMap<String, String>), String> {
@@ -60,7 +59,7 @@ pub(crate) fn take_vars(
 /// `cardo serve DIR [--modules-dir PATH] [--var NAME=VALUE]... [--root R] [--instance I]
 /// [--socket S]`: the generic kernel, `App::new(name).dir(DIR).run()` and
 /// nothing else, in the foreground. `name` is the module's manifest
-/// name, and its `limits` are the kernel's (design §9.2): `batch_seconds`
+/// name, and its `limits` are the kernel's (§9.2): `batch_seconds`
 /// today. Each `--var` is a kernel variable for command bindings.
 pub fn serve(root: &Path, argv: &[String]) -> Result<(), Fail> {
     let usage = |problem: &str| {
@@ -248,8 +247,8 @@ pub fn unload(s: &mut Session, words: &[String]) -> Result<(), Fail> {
 
 /// `cardo install-python LIB PYTHON`: what `just install-cli` runs. Writes
 /// cardo's Python package to `LIB/python/cardo/` and the pin to
-/// `LIB/runtime.json`, the interpreter `cardo serve` and every directory it
-/// loads start from (programs v1 §3).
+/// `LIB/runtime.json`, the interpreter `cardo serve` and every module it
+/// loads start from (`docs/cardo-programs-v1.md` §3).
 pub fn install_python(argv: &[String]) -> Result<(), Fail> {
     let [lib, python] = argv else {
         return Err(Fail::invalid(
