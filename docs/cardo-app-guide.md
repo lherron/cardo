@@ -391,7 +391,7 @@ The context (`cardo_app::Context`) gives:
 
 ### 3.5 The main-thread service
 
-`.main_thread(|ctx| { … Ok(()) })` takes the process's main thread, for a window toolkit that must own it. There is one: a second call replaces the first. It runs once the kernel serves, and cardo's own work runs on other threads. When it returns, the kernel stops. It must return once `ctx.stopping()` is set, which happens at shutdown after the wire stops. It is essential: an `Err` or a panic stops the kernel with the reason in the record. Join any thread you spawn from its context yourself.
+`.main_thread(|ctx| { … Ok(()) })` takes the process's main thread, for a window toolkit that must own it. There is one: with a second, the start refuses `main_thread_conflict`. It runs once the kernel serves, and cardo's own work runs on other threads. When it returns, the kernel stops. It must return once `ctx.stopping()` is set, which happens at shutdown after the wire stops. It is essential: an `Err` or a panic stops the kernel with the reason in the record. Threads you spawn from its context are joined after it returns, within the watchdog's bound.
 
 ### 3.6 Standard arguments and paths
 

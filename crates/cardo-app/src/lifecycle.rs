@@ -76,6 +76,7 @@ where
             mut openings,
             services,
             main_thread,
+            main_thread_twice,
             argv,
             watchdog,
             private_graph_locks,
@@ -260,6 +261,14 @@ where
             logger.error("kernel.start_refused", failure.to_json());
             fail(Exit::FAILED, failure)
         };
+
+        if main_thread_twice {
+            return failed_start(Failure::new(
+                "main_thread_conflict",
+                "the app declares two main-thread services",
+                "call .main_thread once; run other work in a service or on Context::spawn",
+            ));
+        }
 
         let health = Health::default();
         for entry in &services {
@@ -458,6 +467,8 @@ where
             },
         };
         let _ = trigger_tx.send(trigger);
+        // The trigger sets the stop signal, and the watchdog bounds the join.
+        ctx.join_threads();
         let _ = done_tx.send(());
         waiting.join().unwrap_or(Exit::FAILED)
     }

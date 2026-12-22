@@ -976,7 +976,7 @@ A kernel names no path of its own for these, so `cardo graphs move` (§3.8) find
 | Owners | `.owners(router)`, `.owner_name(name)` | Named routing, and a single owner's name. | `cardo serve` has one owner. |
 | Owner construction | `OwnerControl::start_owner(name, fresh_openings)` | Starts one named owner (§9.2.2). `OwnerControl` also exposes graph paths, keys and retirement. | None. |
 | Service | `.service`, `.optional_service` | Product threads with start, stop and a failure policy. | `programs/*.py`, with no native memory and no service context. |
-| Main thread | `.main_thread(f)` | At most one. When it returns, the kernel shuts down. | None. |
+| Main thread | `.main_thread(f)` | At most one: a second refuses the start, `main_thread_conflict`. When it returns, the kernel shuts down. | None. |
 | Derived work | `.derived(domain, schedule)` | One execution service per owner (§9.5). | Clients call `job.*` on a kernel that fills it. |
 | Maintained derivation | `.derived_with(domain, plan)` | Derivation policy, preparation and bounded resource observation (§9.5.1). | A short module read can verify a resource. The policy is Rust-only. |
 | Executor | `.executor(Arc<dyn WorkExecutor>)` | Passes pending commands through. It is separate from derived work. | None. |

@@ -171,6 +171,7 @@ where
     openings: Openings<R>,
     services: Vec<Entry>,
     main_thread: Option<MainThread>,
+    main_thread_twice: bool,
     args: Option<Args>,
     default_root: Option<PathBuf>,
     argv: Vec<String>,
@@ -191,6 +192,7 @@ impl App<CoreRules> {
             openings: Openings::default(),
             services: Vec::new(),
             main_thread: None,
+            main_thread_twice: false,
             args: None,
             default_root: None,
             argv: Vec::new(),
@@ -303,6 +305,7 @@ where
             openings: self.openings.rules(rules, decode),
             services: self.services,
             main_thread: self.main_thread,
+            main_thread_twice: self.main_thread_twice,
             args: self.args,
             default_root: self.default_root,
             argv: self.argv,
@@ -602,15 +605,16 @@ where
         self
     }
 
-    /// The main-thread service, at most one: for a window toolkit that must
-    /// own the main thread. It runs once the app serves; cardo's own work
+    /// The main-thread service, for a window toolkit that must own the main
+    /// thread. There is one: with a second, the start refuses
+    /// `main_thread_conflict`. It runs once the app serves; cardo's own work
     /// is on other threads. Its return is a request to stop; it should
     /// return once its context's stop signal is set.
     pub fn main_thread(
         mut self,
         body: impl FnOnce(Context) -> Result<(), Failure> + Send + 'static,
     ) -> Self {
-        self.main_thread = Some(Box::new(body));
+        self.main_thread_twice |= self.main_thread.replace(Box::new(body)).is_some();
         self
     }
 
