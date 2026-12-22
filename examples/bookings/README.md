@@ -1,6 +1,6 @@
 # Bookings: a kernel an agent can learn
 
-This example is a small kernel that books meeting rooms. It is two directories of JSON and Python, with no Rust. You will serve it, break its one important rule, race two writers, and add a second module while it runs.
+This example is a small kernel that books meeting rooms. It is two directories of JSON and Python, with no Rust. You will serve it, break its one important rule, write from an old read, and add a second module while it runs.
 
 [TRANSCRIPT.md](TRANSCRIPT.md) shows AI agents doing the same, given only the `cardo` command and a goal.
 
@@ -78,6 +78,8 @@ cardo bookings op bookings.book '{"title": "Training", "room": "oak", "date": "2
 
 The second is refused with `stale_revision`, and nothing changes. Its writer has to read again, and then sees that Oak is gone.
 
+The kernel checks this fence when the call starts. If another write commits while the call's Python is still running, the call can still commit, but `rules.py` judges it against the newest state first. So two overlapping bookings can never both commit.
+
 ## Add a module while it runs
 
 ```sh
@@ -99,9 +101,20 @@ cardo bookings undo --fence "$(fence)"
 cardo bookings query catering.order
 ```
 
-Stop the kernel:
+## Restart it
+
+Each commit is saved before the kernel answers, and a module you loaded is remembered. Stop the kernel and serve the same directory again:
 
 ```sh
+cardo bookings stop
+cardo serve examples/bookings/modules/bookings &
+```
+
+When it is serving, the bookings, the lunch and the catering module are all still there:
+
+```sh
+cardo bookings card
+cardo bookings query catering.order
 cardo bookings stop
 ```
 

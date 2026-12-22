@@ -21,11 +21,13 @@ def main():
         kernel = serve(root)
         try:
             scenario(root)
-            say("the bookings survive a restart")
+            say("the bookings and the catering module survive a restart")
             cardo(root, "bookings", "stop")
             kernel.wait(timeout=20)
             kernel = serve(root)
             expect(rows(root, "design-review-thu")[0]["payload"]["room"], "willow")
+            expect("catering.order_food" in card(root), True)
+            expect(len(rows(root, "catering.order", by="type")), 1)
         finally:
             kernel.terminate()
             kernel.wait(timeout=20)
@@ -55,19 +57,16 @@ def scenario(root):
     refused = cardo(root, "bookings", "patch", "all-hands", "--set", "start=14:30", "--fence", fence(root))
     expect(refused["error"]["code"], "room_taken")
 
-    say("two clients write from the same read: one commits, the other is stale")
+    say("two clients write from the same read: the first commits, the second is stale")
     seen = fence(root)
-    wanted = [{"title": title, "room": "oak", "date": "2027-03-05", "start": "09:00", "end": "10:00", "people": 10}
-              for title in ("Supplier workshop", "New-starter training")]
-    racing = [start(root, "bookings", "op", "bookings.book", json.dumps(args), "--fence", seen) for args in wanted]
-    answers = [answer(process) for process in racing]
-    loser = next(i for i, a in enumerate(answers) if "error" in a)
-    expect(sum("receipt" in a for a in answers), 1)
-    expect(answers[loser]["error"]["code"], "stale_revision")
+    slot = {"room": "oak", "date": "2027-03-05", "start": "09:00", "end": "10:00", "people": 10}
+    first, second = {"title": "Supplier workshop", **slot}, {"title": "New-starter training", **slot}
+    expect("receipt" in op(root, "bookings.book", first, seen), True)
+    expect(op(root, "bookings.book", second, seen)["error"]["code"], "stale_revision")
 
-    say("the loser reads again, learns the room is gone, and takes the next hour")
-    expect(op(root, "bookings.book", wanted[loser], fence(root))["error"]["code"], "room_taken")
-    later = {**wanted[loser], "start": "10:00", "end": "11:00"}
+    say("the second reads again, learns the room is gone, and takes the next hour")
+    expect(op(root, "bookings.book", second, fence(root))["error"]["code"], "room_taken")
+    later = {**second, "start": "10:00", "end": "11:00"}
     expect("receipt" in op(root, "bookings.book", later, fence(root)), True)
 
     say("load catering into the running kernel, and use it")
@@ -95,21 +94,12 @@ def serve(root):
     return kernel
 
 
-def start(root, *words):
-    return subprocess.Popen([CARDO, "--root", root, *words], stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
-
-
-def answer(process):
-    out, err = process.communicate(timeout=30)
-    try:
-        return json.loads(out)
-    except ValueError:
-        sys.exit(f"{process.args} answered no JSON:\n{out}{err}")
-
-
 def cardo(root, *words):
-    return answer(start(root, *words))
+    done = subprocess.run([CARDO, "--root", root, *words], capture_output=True, text=True, timeout=30)
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        sys.exit(f"{done.args} answered no JSON:\n{done.stdout}{done.stderr}")
 
 
 def op(root, name, args, fence=None):
