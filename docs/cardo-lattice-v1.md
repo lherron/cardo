@@ -71,7 +71,7 @@ Some identifiers keep older words until protocol 4. Read them as follows:
 |---|---|
 | `cardo_app::App`, "app" in a name | kernel |
 | `dir`, `dirs`, `directory` in a name | module. `.module()` and `.own_module()` are the current names of `.dir()` and `.own_dir()`. In `kernel.status`, `modules` and `modules_failed` stand beside `dirs` and `dirs_failed` (since wire 3.10). They differ in one case: a module whose last edit was refused while its earlier version serves stays in `modules`, with `refused_edit`, and is in `dirs_failed` but not in `modules_failed`. |
-| "document" in a name, such as `document_id` | graph. Only Rust and Python internals still use it; the wire says `graph`. |
+| "document" in a name, such as `document_id` | graph. Requests on the wire say `graph`. Rust and Python internals still use the old word, and so do the saved file (wire v3 §8), the fence in `result.settled` and some violation messages (wire v3 §34). |
 | `app.json` | the manifest's earlier name. It is read when a module has no `module.json`. |
 
 These terms belong to derived work (§9.5):
