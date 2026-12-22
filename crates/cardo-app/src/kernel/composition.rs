@@ -688,6 +688,15 @@ impl AppShared {
             .insert(name.into(), Arc::downgrade(&instance.0));
         Ok(instance)
     }
+    /// The owner that `client` speaks to, whatever name a router gives it.
+    pub(super) fn owner_of(&self, client: &KernelClient) -> Option<Arc<OwnerState>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter_map(Weak::upgrade)
+            .find(|owner| owner.client.host_incarnation() == client.host_incarnation())
+    }
     pub(super) fn shutdown_owners(&self) -> Result<(), Failure> {
         let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
         self.stopped

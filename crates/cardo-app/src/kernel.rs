@@ -298,7 +298,6 @@ impl Kernel {
             .as_ref()
             .map(|i| i.0.graphs.clone())
             .unwrap_or_default();
-        let ingest_diagnostics = instance.as_ref().map(|i| i.0.ingest_diagnostics.clone());
         let router = AppRouter {
             caller,
             owners,
@@ -307,7 +306,6 @@ impl Kernel {
             stop_fix,
             app_written,
             health,
-            ingest_diagnostics,
             setup,
             status: Mutex::new(json!({})),
             known_graphs: Mutex::new(BTreeMap::new()),
@@ -633,7 +631,6 @@ pub(crate) struct AppRouter {
     stop_fix: Option<String>,
     app_written: BTreeSet<String>,
     health: Health,
-    ingest_diagnostics: Option<cardo_runtime::ingest::Diagnostics>,
     setup: Setup,
     status: Mutex<Value>,
     known_graphs: Mutex<BTreeMap<String, u64>>,

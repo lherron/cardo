@@ -192,12 +192,13 @@ impl AppRouter {
 
     fn health(&self) -> Value {
         let services = self.health.services();
-        let mut feeds = self
-            .default_client()
-            .and_then(|client| send(&client, "ingest.status", json!({})).ok())
+        let client = self.default_client();
+        let mut feeds = client
+            .as_ref()
+            .and_then(|client| send(client, "ingest.status", json!({})).ok())
             .map_or(json!([]), |status| status["bindings"].clone());
-        if let Some(diagnostics) = &self.ingest_diagnostics {
-            diagnostics.enrich(&mut feeds);
+        if let Some(owner) = client.and_then(|client| self.shared.owner_of(&client)) {
+            owner.ingest_diagnostics.enrich(&mut feeds);
         }
         let ok = services
             .iter()
