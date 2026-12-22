@@ -227,7 +227,14 @@ fn entry(
 fn unknown(argument: &str, wanted: &str, known: Vec<&str>) -> Refusal {
     let message = format!("no {argument} {wanted} is declared");
     let fix = match known.first() {
-        Some(first) => format!("name a {argument} listed by registry.discover, such as {first}"),
+        Some(first) => {
+            let article = if argument.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                "an"
+            } else {
+                "a"
+            };
+            format!("name {article} {argument} listed by registry.discover, such as {first}")
+        }
         None => format!("this owner declares no {argument}; read registry.discover"),
     };
     refusal(
