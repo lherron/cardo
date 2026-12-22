@@ -1,4 +1,6 @@
 use cardo_core::graph::{CoreEdit, CoreRules};
+#[path = "core_adapter/built_in_names.rs"]
+mod built_in_names;
 #[path = "core_adapter/graph_dispatch.rs"]
 mod graph_dispatch;
 #[path = "core_adapter/ingest.rs"]

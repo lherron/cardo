@@ -305,6 +305,18 @@ class GraphUnknown(Refused):
     code = 'graph_unknown'
 
 
+class HandlerFailed(Refused):
+    "a module's Python handler raised an exception; fix it at the line the kernel log shows"
+
+    code = 'handler_failed'
+
+
+class HandlerPanicked(Refused):
+    "a Rust handler or the kernel's rules panicked; inspect details.effect and details.panic before sending the call again"
+
+    code = 'handler_panicked'
+
+
 class HierarchyCycle(Refused):
     "the hierarchy would contain a cycle; choose a parent outside the node's subtree"
 
@@ -849,6 +861,8 @@ ERRORS = {
     'graph_read_only': GraphReadOnly,
     'graph_required': GraphRequired,
     'graph_unknown': GraphUnknown,
+    'handler_failed': HandlerFailed,
+    'handler_panicked': HandlerPanicked,
     'hierarchy_cycle': HierarchyCycle,
     'hierarchy_missing': HierarchyMissing,
     'hierarchy_unknown': HierarchyUnknown,

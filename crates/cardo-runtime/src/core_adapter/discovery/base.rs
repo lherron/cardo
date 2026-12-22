@@ -31,6 +31,14 @@ pub(crate) const ERRORS: &[(&str, &str)] = &[
         "the arguments fail the operation's declared input schema",
     ),
     (
+        "handler_failed",
+        "a module's Python handler raised an exception; fix it at the line the kernel log shows",
+    ),
+    (
+        "handler_panicked",
+        "a Rust handler or the kernel's rules panicked; inspect details.effect and details.panic before sending the call again",
+    ),
+    (
         "output_schema",
         "the provider's answer fails the operation's declared output schema",
     ),
