@@ -37,6 +37,7 @@ Each fact has one owner. A doc that needs another doc's fact points at it by sec
 | Document | Kind | Code | Grader |
 |---|---|---|---|
 | [Diagram maintenance](../diagrams/README.md) | guide | | |
+| [cardo-architecture](../diagrams/cardo-architecture.arris.json) | diagram | | |
 | [cardo-components](../diagrams/cardo-components.arris.json) | diagram | | |
 | [cardo-core-fence](../diagrams/cardo-core-fence.arris.json) | diagram | | |
 | [cardo-arris-extend](../diagrams/cardo-arris-extend.arris.json) | diagram | | |
