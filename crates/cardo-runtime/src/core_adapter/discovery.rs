@@ -127,14 +127,9 @@ pub(super) fn project_with(
     ring: RingBound,
     subscriptions: bool,
 ) -> Value {
-    let owner_inspect = snapshot
-        .operations()
-        .get("document.inspect")
-        .is_some_and(|entry| entry.provider != "cardo");
     let attaches = attaches(snapshot);
     let mut operations: Vec<Value> = built_ins()
         .into_iter()
-        .filter(|built_in| !owner_inspect || built_in.name != "document.inspect")
         .filter(|built_in| attaches || built_in.name != RESOURCE_ATTACH)
         .filter(|built_in| subscriptions || built_in.name != super::subscriptions::STATUS)
         .map(|built_in| {

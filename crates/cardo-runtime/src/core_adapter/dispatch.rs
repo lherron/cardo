@@ -146,6 +146,7 @@ where
                     return Err(failure("invalid_target", "registry change is not guarded"));
                 }
                 let declarations = ProviderDeclarations::from_json(&arguments).map_err(refused)?;
+                refuse_built_in_names(&declarations)?;
                 let provider = declarations.provider.clone();
                 let unbound = declarations.operations.iter().any(|operation| {
                     if self.derived.is_some()

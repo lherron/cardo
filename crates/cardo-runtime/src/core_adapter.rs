@@ -32,7 +32,7 @@ use cardo_execution::worker::{WorkerAbort, WorkerBackend, WorkerConfiguration, W
 use crossbeam_channel::{Receiver, Sender};
 pub(crate) use node_verbs::is_verb as is_node_verb;
 pub(crate) use refusals::{OUTPUT_VIOLATIONS, input_refused};
-pub use refusals::{activation_rooted, output_refused, refused};
+pub use refusals::{activation_rooted, output_refused, refuse_built_in_names, refused};
 use refusals::{
     argument_refused, failure, handler_failure, invalid_handler_output, rooted, stale, stale_at,
     violation_json,

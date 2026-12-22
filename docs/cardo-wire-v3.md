@@ -316,7 +316,7 @@ The class runs on `cardo-proof serve --routed`, whose router declares `routed.in
 **An operation**
 
 - `operations` lists every operation the owner answers. Built-ins are listed under provider `cardo`. `resource.attach` is listed only where a node type is attachable (§29), and `subscriptions.status` only where the kernel has a subscription registry (§17).
-- No provider may rename, alias or shadow a built-in. The kernel refuses this for host operations (`duplicate_operation`) and module interface files (`name_reserved`). It does not check it at `registry.enable` or for providers compiled in, so there it is up to the author.
+- No provider may rename, alias or shadow a built-in. `registry.enable` and `registry.reload` refuse a declaration that uses a built-in's name with `activation_refused`, and the violation (`duplicate_operation`) names the operation. A host operation refuses `duplicate_operation`, and a module interface file `name_reserved`.
 - `kind` is `command` or `ingest`. Every built-in is a `command`.
 - `effect` is `read` or `write`. A declaration that does not say is `write`.
 - `fences_on` is `graph` or `none`: a kind, not an id. A declaration that does not say is `graph`.

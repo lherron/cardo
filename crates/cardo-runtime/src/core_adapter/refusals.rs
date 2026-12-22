@@ -82,6 +82,44 @@ pub(super) fn stale_at(
     }
 }
 
+/// Refuses a provider that declares an operation under a built-in's name, in
+/// protocol 3's words or the owner's own (wire v3 §4). Every activation runs
+/// it before the registry changes.
+pub fn refuse_built_in_names(
+    declarations: &cardo_core::ProviderDeclarations,
+) -> Result<(), DispatchFailure> {
+    let violations: Vec<Value> = declarations
+        .operations
+        .iter()
+        .enumerate()
+        .filter(|(_, operation)| {
+            operation.name == "owner.list"
+                || super::discovery::built_in_effect(&operation.name).is_some()
+        })
+        .map(|(index, operation)| {
+            violation_json(
+                &format!("operations[{index}].name"),
+                "duplicate_operation",
+                &format!("{} is a built-in operation", operation.name),
+                Some(&json!("give the operation a name of the provider's own")),
+            )
+        })
+        .collect();
+    if violations.is_empty() {
+        return Ok(());
+    }
+    Err(DispatchFailure {
+        details: json!({"provider": declarations.provider, "violations": violations}),
+        ..failure(
+            "activation_refused",
+            &format!(
+                "provider {:?} declares an operation under a built-in's name",
+                declarations.provider
+            ),
+        )
+    })
+}
+
 /// `invalid_argument` at one argument, with the fix to send instead.
 pub(super) fn argument_refused(path: &str, message: &str, fix: &str) -> DispatchFailure {
     DispatchFailure {

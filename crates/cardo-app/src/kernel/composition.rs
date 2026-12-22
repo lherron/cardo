@@ -804,6 +804,7 @@ impl AppShared {
                         &command.arguments,
                     )
                 })?;
+            cardo_runtime::core_adapter::refuse_built_in_names(&declaration)?;
             let provider = declaration.provider.clone();
             if command.operation == "registry.reload" {
                 registry
