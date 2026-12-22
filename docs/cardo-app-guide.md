@@ -24,9 +24,8 @@ edition = "2024"
 rust-version = "1.95"
 
 [dependencies]
-cardo-app = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.41" }
-cardo-core = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.41" }
-im = "15"            # `Rules::validate` receives the nodes as an `im::OrdMap`
+cardo-app = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.42" }
+cardo-core = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.42" }
 serde_json = "1"
 ```
 
@@ -35,11 +34,11 @@ serde_json = "1"
 ```rust
 use cardo_app::{App, Exit, GraphHandler, GraphSpec, OperationResult, decode_core_edits};
 use cardo_core::{
-    Context, CoreEdit, CoreRules, Format, Refusal, Rules,
+    Context, CoreEdit, CoreRules, Format, Nodes, Refusal, Rules,
     graph_data::{Candidate, Node},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
 /// The rule: no two notes share a title.
 struct NotesRules;
@@ -56,7 +55,7 @@ impl Rules for NotesRules {
         CoreRules.apply(candidate, edits, context)
     }
 
-    fn validate(&self, nodes: &im::OrdMap<String, Arc<Node>>, _: &Context) -> Result<(), Refusal> {
+    fn validate(&self, nodes: &Nodes, _: &Context) -> Result<(), Refusal> {
         let mut seen = BTreeSet::new();
         for node in nodes.values().filter(|n| n.type_name == "notes.note") {
             let title = node.payload["title"].as_str().unwrap_or_default();
@@ -120,7 +119,7 @@ fn main() -> Exit {
 Install the `cardo` command from the same tag, choose a directory for the kernel's files, and start the kernel. It stays in the foreground and prints one line once it accepts calls.
 
 ```sh
-cargo install --git https://github.com/lherron/cardo --tag lattice-v1.41 --locked cardo-cli
+cargo install --git https://github.com/lherron/cardo --tag lattice-v1.42 --locked cardo-cli
 export CARDO_ROOT=/tmp/notes-root
 cargo run
 ```
@@ -156,13 +155,13 @@ Depend on cardo through git, at one revision:
 
 ```toml
 [workspace.dependencies]
-cardo-app     = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.41" }
-cardo-core    = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.41" }
-cardo-runtime = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.41" }
+cardo-app     = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.42" }
+cardo-core    = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.42" }
+cardo-runtime = { git = "https://github.com/lherron/cardo", tag = "lattice-v1.42" }
 ```
 
 - **Every cardo crate names the same revision.** The crates share types. Two revisions give two copies of `cardo-core`, and their types don't unify.
-- **Pin a lattice tag, by `tag =` or by its commit.** Both lock the same commit, and `Cargo.lock` records the full sha. For `rev = "<sha>"`, get the commit with `git rev-parse 'lattice-v1.41^{commit}'`. A bare `git rev-parse lattice-v1.41` answers the annotated tag's object. Cargo accepts it, but the `rev` string then never equals a checkout's HEAD.
+- **Pin a lattice tag, by `tag =` or by its commit.** Both lock the same commit, and `Cargo.lock` records the full sha. For `rev = "<sha>"`, get the commit with `git rev-parse 'lattice-v1.42^{commit}'`. A bare `git rev-parse lattice-v1.42` answers the annotated tag's object. Cargo accepts it, but the `rev` string then never equals a checkout's HEAD.
 - **Any other revision must be reachable from a branch pushed to the repository.**
 - **Declare the dependencies in the workspace** and inherit them in the crates (`cardo-app.workspace = true`).
 - **Bump deliberately.** Change every pin in one commit, rebuild, and run your own acceptance, which includes cardo's wire suite against your kernel.
@@ -191,13 +190,13 @@ Within protocol 3, names, codes and schemas are only added. The Rust API, the su
 | lattice-v1.40 (de6ff4b) | A fenced Python write handler that queries a type refuses `stale_read` when a node of that type was created, removed or changed before its commit. Nodes the filter left out count. An untyped query covers every type. | Expect a handler that reads every node to refuse on a concurrent create. Read again and retry. |
 | lattice-v1.41 (d2bca58) | The default root is no longer a fixed path under the home directory. It resolves as §3.6 says, and `cardo_app::args::default_root()`, the CLI and the Python client follow it. | Before you install, set `CARDO_ROOT` or call `App::default_root` to keep a kernel's state where it was. |
 | lattice-v1.41 | `wire_suite.py --target` lost its host-specific target, and `just conformance-live` requires a socket. | Use `--target live --socket PATH`. |
-| after lattice-v1.41 | `ClientRole::Codex` is now `ClientRole::Agent`. `ClientRole::Codex` stays as a constant with the same value. | `ClientRole::Codex` still compiles as a value and in a pattern. `use ClientRole::Codex` doesn't: import `Agent`. |
-| after lattice-v1.41 | `.app_written()` holds on a graph of a named owner. A write, undo or redo from a socket refuses `graph_read_only`, where it used to commit. `kernel.status` and discovery mark the graph. | Write the graph from the kernel's own code, with any in-process client. Drop the flag if clients should write it. |
-| after lattice-v1.41 | A second `.main_thread(f)` refuses the start with `main_thread_conflict`. It used to replace the first. The threads that service spawns from its context are joined at a stop. | Call it once. Make each spawned thread return when `ctx.stopping()` is set, or the stop runs to the watchdog and exits 1. |
-| after lattice-v1.41 | In an operation that a program serves, reading `ctx.registry` or `graph.registry` refuses `handler_contract`. It used to answer an empty registry. | Call `ctx.app.call("registry.discover", {})`. |
-| after lattice-v1.41 (b49d57f) | `graph.open` refuses `file_exists` when a file is already at `durability.path` and `source` isn't that same file, with `initial` too. It holds for `per_commit` and `explicit_save`. Before, the graph opened without the file's content, and its first commit or plain save replaced the file. | Send `source` with the same path to load the file, or choose another path. `App` graphs and module graphs already do this. |
-| after lattice-v1.41 (bbaa3d0) | `graph.save` of a graph that isn't open refuses `graph_unknown`, with or without a fence. Without one it used to answer `save_mode`. | Match `graph_unknown` for a graph that isn't open. `save_mode` still means that the open graph isn't `explicit_save`. |
-| after lattice-v1.41 (d3f863b) | `registry.enable` and `registry.reload` refuse `activation_refused` when a provider declares an operation under a built-in's name, such as `graph.inspect`. Before, the built-in still answered, and discovery listed the name twice. | Give the operation a name of the provider's own. Sharing only the first word, as `node.health` does, is fine. |
+| lattice-v1.42 | `ClientRole::Codex` is now `ClientRole::Agent`. `ClientRole::Codex` stays as a constant with the same value. | `ClientRole::Codex` still compiles as a value and in a pattern. `use ClientRole::Codex` doesn't: import `Agent`. |
+| lattice-v1.42 | `.app_written()` holds on a graph of a named owner. A write, undo or redo from a socket refuses `graph_read_only`, where it used to commit. `kernel.status` and discovery mark the graph. | Write the graph from the kernel's own code, with any in-process client. Drop the flag if clients should write it. |
+| lattice-v1.42 | A second `.main_thread(f)` refuses the start with `main_thread_conflict`. It used to replace the first. The threads that service spawns from its context are joined at a stop. | Call it once. Make each spawned thread return when `ctx.stopping()` is set, or the stop runs to the watchdog and exits 1. |
+| lattice-v1.42 | In an operation that a program serves, reading `ctx.registry` or `graph.registry` refuses `handler_contract`. It used to answer an empty registry. | Call `ctx.app.call("registry.discover", {})`. |
+| lattice-v1.42 (b49d57f) | `graph.open` refuses `file_exists` when a file is already at `durability.path` and `source` isn't that same file, with `initial` too. It holds for `per_commit` and `explicit_save`. Before, the graph opened without the file's content, and its first commit or plain save replaced the file. | Send `source` with the same path to load the file, or choose another path. `App` graphs and module graphs already do this. |
+| lattice-v1.42 (bbaa3d0) | `graph.save` of a graph that isn't open refuses `graph_unknown`, with or without a fence. Without one it used to answer `save_mode`. | Match `graph_unknown` for a graph that isn't open. `save_mode` still means that the open graph isn't `explicit_save`. |
+| lattice-v1.42 (d3f863b) | `registry.enable` and `registry.reload` refuse `activation_refused` when a provider declares an operation under a built-in's name, such as `graph.inspect`. Before, the built-in still answered, and discovery listed the name twice. | Give the operation a name of the provider's own. Sharing only the first word, as `node.health` does, is fine. |
 
 - **Descriptions are not stable.** Operation, type, error and guide descriptions may be reworded at any tag. If you generate code from live discovery, leave descriptions out of the comparison, or regenerate on each pin move.
 - **Run cardo's suites at your pin.** Import them from Cargo's own checkout of the pinned commit, `~/.cargo/git/checkouts/cardo-*/<short rev>/conformance/`, which a build of your product creates (§3.11). A cardo checkout on `main` moves past every tag. `~/.cargo/lib/cardo/conformance/` is the installed CLI's copy, at the CLI's version.
