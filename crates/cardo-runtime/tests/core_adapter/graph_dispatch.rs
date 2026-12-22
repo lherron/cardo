@@ -447,86 +447,158 @@ fn explicit_save_under_aliased_root_saves_to_own_backing() {
     let _ = std::fs::remove_dir_all(&real);
 }
 
+/// One per-commit graph, `durable`, in a directory of its own, and
+/// `demo.touch {request_id?}`, a write keyed by `request_id` that counts its
+/// runs.
+#[cfg(unix)]
+struct Durable {
+    _owner: RuntimeOwner,
+    client: KernelClient,
+    dir: PathBuf,
+    path: PathBuf,
+    runs: Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[cfg(unix)]
+impl Durable {
+    fn new() -> Self {
+        let runs = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut adapter = CoreAdapter::<CoreRules>::new(
+            || CoreRules,
+            |_| Ok(Vec::<CoreEdit>::new()),
+            Duration::from_millis(50),
+        )
+        .with_format(Format::new("demo", 1));
+        let counted = runs.clone();
+        adapter
+            .bind(OperationBinding {
+                name: "demo.touch".into(),
+                provider: "demo".into(),
+                declaration: (),
+                handler: Box::new(move |_, _, _| {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(OperationResult::write(json!({}), vec![]))
+                }),
+            })
+            .expect("binding");
+        let owner = start_adapter(adapter, 32, 2);
+        let client = owner.client(ClientRole::Tui);
+        let mut provider = ProviderDeclarations::new("demo", "1");
+        let mut touch = command_declaration(
+            "demo.touch",
+            object(&[("request_id", Schema::String(Default::default()))]),
+            object(&[]),
+        );
+        touch.idempotency = Some(cardo_core::IdempotencyDeclaration::new("request_id"));
+        provider.operations.push(touch);
+        value(call(
+            &client,
+            "registry.enable",
+            serde_json::to_value(provider).expect("provider JSON"),
+        ));
+        let dir = std::env::temp_dir().join(format!("cardo-uncertain-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("directory");
+        let path = dir.join("graph.json");
+        value(call(
+            &client,
+            "document.open",
+            json!({"document_id": "durable", "durability": {"mode": "per_commit", "path": path}}),
+        ));
+        Self {
+            _owner: owner,
+            client,
+            dir,
+            path,
+            runs,
+        }
+    }
+
+    fn touch(&self, request_id: &str) -> CommandOutcome {
+        call(
+            &self.client,
+            "demo.touch",
+            json!({"document_id": "durable", "target": "current", "request_id": request_id}),
+        )
+    }
+
+    fn runs(&self) -> u64 {
+        self.runs.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// `touch` while the directory is writable but unreadable: the rename
+    /// works and opening the directory to sync it does not. `None` for root,
+    /// which reads it anyway.
+    fn touch_unsynced(&self, request_id: &str) -> Option<DispatchFailure> {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |mode| {
+            std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(mode))
+                .expect("mode")
+        };
+        mode(0o300);
+        let readable = std::fs::read_dir(&self.dir).is_ok();
+        let outcome = (!readable).then(|| self.touch(request_id));
+        mode(0o700);
+        match outcome {
+            None => {
+                eprintln!("skipped the directory-sync failure: this user ignores directory modes");
+                None
+            }
+            Some(CommandOutcome::Refused { failure }) => Some(failure),
+            Some(outcome) => panic!("expected a refusal: {outcome:?}"),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Durable {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// A per-commit write whose directory sync fails after the rename answers as
 /// an explicit save does: the file may already hold the refused commit.
 #[cfg(unix)]
 #[test]
 fn a_per_commit_write_that_may_have_landed_is_reported_uncertain() {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = |path: &Path, mode| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode")
+    let durable = Durable::new();
+    value(durable.touch("first"));
+    let Some(failure) = durable.touch_unsynced("second") else {
+        return;
     };
-    let mut adapter = CoreAdapter::<CoreRules>::new(
-        || CoreRules,
-        |_| Ok(Vec::<CoreEdit>::new()),
-        Duration::from_millis(50),
-    )
-    .with_format(Format::new("demo", 1));
-    adapter
-        .bind(OperationBinding {
-            name: "demo.touch".into(),
-            provider: "demo".into(),
-            declaration: (),
-            handler: Box::new(|_, _, _| Ok(OperationResult::write(json!({}), vec![]))),
-        })
-        .expect("binding");
-    let owner = start_adapter(adapter, 32, 2);
-    let client = owner.client(ClientRole::Tui);
-    let mut provider = ProviderDeclarations::new("demo", "1");
-    provider
-        .operations
-        .push(command_declaration("demo.touch", object(&[]), object(&[])));
-    value(call(
-        &client,
-        "registry.enable",
-        serde_json::to_value(provider).expect("provider JSON"),
-    ));
-    let dir = std::env::temp_dir().join(format!("cardo-uncertain-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).expect("directory");
-    let path = dir.join("graph.json");
-    value(call(
-        &client,
-        "document.open",
-        json!({"document_id": "durable", "durability": {"mode": "per_commit", "path": path}}),
-    ));
-    let touch = || {
-        call(
-            &client,
-            "demo.touch",
-            json!({"document_id": "durable", "target": "current"}),
-        )
-    };
-    value(touch());
-    // Write and search but not read: the rename works and opening the
-    // directory to sync it does not. Root reads it anyway, so root skips.
-    mode(&dir, 0o300);
-    let readable = std::fs::read_dir(&dir).is_ok();
-    let outcome = touch();
-    mode(&dir, 0o700);
-    if readable {
-        eprintln!("skipped the directory-sync failure: this user ignores directory modes");
-    } else {
-        let CommandOutcome::Refused { failure } = outcome else {
-            panic!("expected a refusal: {outcome:?}");
-        };
-        assert_eq!(failure.code, "store_write_failed");
-        assert!(
-            failure.message.starts_with("store_write_failed: "),
-            "{failure:?}"
-        );
-        assert_eq!(failure.details["effect"], "unknown", "{failure:?}");
-        assert_eq!(
-            failure.details["persistence_uncertain"], true,
-            "{failure:?}"
-        );
-        let fix = failure.details["violations"][0]["fix"].as_str();
-        assert!(
-            fix.is_some_and(|fix| fix.contains("read") && !fix.contains("before retrying")),
-            "{failure:?}"
-        );
-        let saved: Value =
-            serde_json::from_slice(&std::fs::read(&path).expect("saved")).expect("JSON");
-        assert_eq!(saved["revision"], 2, "the refused commit is on disk");
+    assert_eq!(failure.code, "store_write_failed");
+    assert!(
+        failure.message.starts_with("store_write_failed: "),
+        "{failure:?}"
+    );
+    assert_eq!(failure.details["effect"], "unknown", "{failure:?}");
+    assert_eq!(
+        failure.details["persistence_uncertain"], true,
+        "{failure:?}"
+    );
+    let fix = failure.details["violations"][0]["fix"].as_str();
+    assert!(
+        fix.is_some_and(|fix| fix.contains("read") && !fix.contains("before retrying")),
+        "{failure:?}"
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(&durable.path).expect("saved")).expect("JSON");
+    assert_eq!(saved["revision"], 2, "the refused commit is on disk");
+}
+
+/// A key whose write may be on disk is never run again: the repeat is told to
+/// reconcile, even though the store works by then.
+#[cfg(unix)]
+#[test]
+fn a_keyed_write_that_may_have_landed_does_not_run_again() {
+    let durable = Durable::new();
+    if durable.touch_unsynced("once").is_none() {
+        return;
     }
-    std::fs::remove_dir_all(&dir).expect("clean up");
+    assert_eq!(durable.runs(), 1);
+    let repeat = durable.touch("once");
+    assert_eq!(durable.runs(), 1, "the repeat ran the write again");
+    assert_eq!(refusal_code(repeat), "idempotency_uncertain");
+    value(durable.touch("another"));
+    assert_eq!(durable.runs(), 2, "another key still runs");
 }
