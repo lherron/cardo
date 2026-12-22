@@ -111,7 +111,7 @@ An action moves through these statuses. The wire spells them in snake case, as i
 
 `outcome_sequence` is the journal sequence of the recorded outcome. The answers of propose, complete, reconcile and lookup carry it once the outcome is recorded, and it is a field of the record. `action.delivered` needs it.
 
-The projection is not always the output. If the capability's provider or the caller's fence was retired while the effect ran, it is `{"status": "suppressed", "code": "retired_binding_after_effect"}`. If the output fails the capability's output schema, its status is `effect_known_output_invalid`. If the product's projector fails, it is `{"status": "delivery_failed", "code", "message"}` with the projector's error.
+The projection is not always the output. If the provider returned an error on the host route, it is `{"status": "failed", "code", "message"}` with the provider's error. If the capability's provider or the caller's fence was retired while the effect ran, it is `{"status": "suppressed", "code": "retired_binding_after_effect"}`. If the output fails the capability's output schema, its status is `effect_known_output_invalid`. If the product's projector fails, it is `{"status": "delivery_failed", "code", "message"}` with the projector's error.
 
 **`action.propose` answers one of:**
 

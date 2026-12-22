@@ -14,6 +14,18 @@ fn capture_omitted_projection() -> DeliveredProjection {
     }
 }
 
+/// The outcome value of a provider call that returned an error.
+fn provider_failure(code: &str, message: &str) -> Value {
+    json!({"status":"failed", "code":code, "message":message})
+}
+
+fn is_provider_failure(value: &Value) -> bool {
+    match (value["code"].as_str(), value["message"].as_str()) {
+        (Some(code), Some(message)) => value == &provider_failure(code, message),
+        _ => false,
+    }
+}
+
 /// The projector's result, or `delivery_failed` with its error. The effect has
 /// happened by now, so a projector that fails must not leave the action open.
 pub(crate) fn projected(
@@ -352,7 +364,7 @@ impl HostExecutor {
                 })) {
                     Ok(Ok(outcome)) => outcome,
                     Ok(Err(error)) => ProviderOutcome {
-                        value: json!({"status":"failed", "code":error.code, "message":error.message}),
+                        value: provider_failure(&error.code, &error.message),
                         receipt: None,
                         effect_observed: false,
                     },
@@ -425,6 +437,18 @@ impl HostExecutor {
             &outcome.value,
             descriptor.max_output_bytes,
         ) {
+            // A provider that refused has no output to check. The caller gets
+            // the provider's own code, not what the schema says about it.
+            if !outcome.effect_observed && is_provider_failure(&outcome.value) {
+                return (
+                    DeliveredProjection {
+                        value: outcome.value,
+                        capture_id: None,
+                        truncated: false,
+                    },
+                    false,
+                );
+            }
             let capture_omitted = serde_json::to_vec(&outcome.value)
                 .map(|bytes| bytes.len() as u64 > CAPTURE_LIMIT)
                 .unwrap_or(true);
