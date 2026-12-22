@@ -697,7 +697,7 @@ pub fn unknown_job(job_id: &str) -> ExecutionError {
     ExecutionError::with_details(
         codes::JOB_NOT_FOUND,
         format!("no evaluation job {job_id:?}"),
-        json!({ "job_id": job_id, "list_with": "evaluation.list" }),
+        json!({ "job_id": job_id, "list_with": "resync" }),
     )
 }
 

@@ -476,7 +476,7 @@ fn cancelling_an_unknown_job_reports_job_not_found() {
     assert_eq!(error.code, codes::JOB_NOT_FOUND);
     assert_eq!(
         error.to_wire()["details"],
-        json!({"job_id": "job-999", "list_with": "evaluation.list"})
+        json!({"job_id": "job-999", "list_with": "resync"})
     );
 }
 

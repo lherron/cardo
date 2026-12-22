@@ -456,7 +456,6 @@ impl WorkerRuntime {
                 json!({
                     "op": op,
                     "fenced_because": reason.to_wire(),
-                    "recover_with": "probe.replace_runtime",
                 }),
             ));
         }
