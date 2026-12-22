@@ -231,3 +231,7 @@ check-windows:
         exit 0
     fi
     RUSTFLAGS="-D warnings" cargo xwin check --locked --target x86_64-pc-windows-msvc --workspace --lib --bins
+
+# Run the bookings example end to end, with no model.
+example-bookings cardo="cardo":
+    python3 examples/bookings/check.py {{cardo}}
