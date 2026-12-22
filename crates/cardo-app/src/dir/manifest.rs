@@ -1,6 +1,6 @@
 use super::{
-    Refused, Taken, command_name_violations, feeds, interfaces, ledger, reload, sorted_files,
-    valid_graph, valid_name, violation,
+    Refused, Taken, feeds, interfaces, ledger, reload, sorted_files, valid_graph, valid_name,
+    violation,
 };
 use crate::authoring::{self, GRAPH_FIELDS, LIMIT_FIELDS, MODULE_FIELDS};
 use cardo_runtime::wire3::ModuleIdentity;
@@ -80,14 +80,13 @@ impl Checked {
     /// Adds the command-bound operations to what the handlers declared, and
     /// returns a violation for each definition nothing implements and each
     /// bound operation the app already serves.
-    pub(super) fn bind_operations(&mut self, taken: &Taken, mount: &str) -> Vec<Value> {
+    pub(super) fn bind_operations(&mut self, taken: &Taken) -> Vec<Value> {
         let mut violations = self
             .interfaces
             .unimplemented(&self.operations, self.has_programs);
         let bound = self.interfaces.bound_operations();
         violations.extend(taken.operations(&bound));
         self.operations.extend(bound);
-        violations.extend(command_name_violations(mount, &self.operations));
         violations
     }
 

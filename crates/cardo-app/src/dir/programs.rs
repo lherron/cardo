@@ -21,7 +21,7 @@ pub(super) fn contribute(
     staged: Staged,
     (provider, module_name): (String, String),
     deadlines: BTreeMap<String, Duration>,
-    module: Option<(PathBuf, String)>,
+    module: Option<PathBuf>,
 ) -> Contributions {
     let deadlines = Arc::new(deadlines);
     Arc::new(move |mut operations, caller| {
@@ -32,14 +32,6 @@ pub(super) fn contribute(
         {
             if op["fences"] == "graph" {
                 op["fences"] = json!("document");
-            }
-        }
-        if let Some((dir, mount)) = &module {
-            let violations = super::command_name_violations(mount, operations.as_array().unwrap());
-            if !violations.is_empty() {
-                return Err(ContributionError::Refused(
-                    Refused::new(dir, violations).row(),
-                ));
             }
         }
         let discovery = send(&client, "registry.discover", json!({"protocol": 3}))
@@ -72,7 +64,7 @@ pub(super) fn contribute(
                 crate::parts::Failed::Outcome(RequestOutcome::Command(CommandOutcome::Refused {
                     failure,
                 })),
-                Some((dir, _)),
+                Some(dir),
             ) if matches!(
                 failure.code.as_str(),
                 "activation_refused"
@@ -318,7 +310,7 @@ impl Dirs {
                     self.staged_programs.clone(),
                     (provider, name.clone()),
                     deadlines,
-                    Some((dir.to_path_buf(), self.mount_name().into())),
+                    Some(dir.to_path_buf()),
                 )),
                 worker: pin.worker("cardo.program", &[python_path]),
                 entry: entry.into(),

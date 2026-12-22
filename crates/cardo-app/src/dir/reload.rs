@@ -499,7 +499,7 @@ impl Dirs {
             checked.operations = loaded.operations;
             process = Some(started);
         }
-        violations.extend(checked.bind_operations(&taken, self.mount_name()));
+        violations.extend(checked.bind_operations(&taken));
         let stop = |process: &Option<Arc<HandlerProcess>>| {
             if let Some(process) = process {
                 process.stop();

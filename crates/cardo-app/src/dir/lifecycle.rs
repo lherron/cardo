@@ -261,7 +261,7 @@ impl Dirs {
             checked.operations = loaded.operations;
             process = Some(started);
         }
-        collisions.extend(checked.bind_operations(&taken, self.mount_name()));
+        collisions.extend(checked.bind_operations(&taken));
         if !collisions.is_empty() {
             if let Some(process) = &process {
                 process.stop();

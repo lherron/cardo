@@ -75,31 +75,6 @@ fn event_row(event: &cardo_execution::program::ProgramEvent) -> Value {
         "backoff_ms": event.backoff_ms, "error": event.error, "reason": event.reason})
 }
 
-fn command_name_violations(mount: &str, operations: &[Value]) -> Vec<Value> {
-    operations
-        .iter()
-        .filter_map(|operation| {
-            let name = operation["name"].as_str()?;
-            let mut words = name.split('.');
-            let first = words.next()?;
-            let leading = if first == mount {
-                words.next().unwrap_or(first)
-            } else {
-                first
-            };
-            let leading = leading.replace('_', "-");
-            crate::RESERVED_NAMES.contains(&leading.as_str()).then(|| {
-                violation(
-                    name,
-                    "name_reserved",
-                    &format!("the generated command would use the reserved word {leading:?}"),
-                    "rename the operation so its command starts with an unreserved word",
-                )
-            })
-        })
-        .collect()
-}
-
 fn violation(path: &str, rule: &str, message: &str, fix: &str) -> Value {
     json!({"path": path, "rule": rule, "message": message, "fix": fix})
 }

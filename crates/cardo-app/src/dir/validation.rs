@@ -87,12 +87,6 @@ pub(crate) fn validate(
     match python() {
         Ok(value) => {
             bad.extend(value["violations"].as_array().cloned().unwrap_or_default());
-            if let Some(operations) = value["program_operations"].as_array() {
-                bad.extend(super::command_name_violations(
-                    app.unwrap_or(&name),
-                    operations,
-                ));
-            }
             if let Some(checked) = &mut checked {
                 checked.checks = value["checks"].as_array().cloned().unwrap_or_default();
                 checked.operations = value["operations"].as_array().cloned().unwrap_or_default();
@@ -107,7 +101,7 @@ pub(crate) fn validate(
             types: Default::default(),
             graphs: Default::default(),
         };
-        bad.extend(checked.bind_operations(&empty, app.unwrap_or(&name)));
+        bad.extend(checked.bind_operations(&empty));
         if let Err(refused) = checked.check_checks(dir) {
             bad.extend(refused.violations);
         }
