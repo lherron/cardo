@@ -193,7 +193,6 @@ where
     }
 
     /// `document.batch {document_id, calls}` under the command's fence.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_batch(
         &mut self,
         command_id: CommandId,
