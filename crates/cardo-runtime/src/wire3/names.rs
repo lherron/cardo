@@ -141,11 +141,69 @@ fn invalid(code: &str, path: &str, rule: &str, message: &str, fix: &str) -> Refu
     )
 }
 
+/// `did you mean …? If not, `, with at most three of the `known` names closest
+/// to `wanted`; empty when none is close. A name is close when it has every
+/// word of `wanted` (`notes.mode` finds `notes.set_mode`) or is a few typos
+/// away.
+pub(super) fn did_you_mean<'a>(wanted: &str, known: impl Iterator<Item = &'a str>) -> String {
+    // The name comes from a request: no declared name is this long.
+    if wanted.is_empty() || wanted.len() > 128 {
+        return String::new();
+    }
+    let words = |name: &str| -> Vec<String> {
+        name.split(['.', '_', '-'])
+            .map(str::to_lowercase)
+            .filter(|word| !word.is_empty())
+            .collect()
+    };
+    let asked = words(wanted);
+    let typos = (wanted.chars().count() / 5).clamp(1, 3);
+    let mut near: Vec<(bool, usize, &str)> = known
+        .filter_map(|name| {
+            let has = words(name);
+            let every_word = !asked.is_empty() && asked.iter().all(|word| has.contains(word));
+            let distance = edits(wanted, name);
+            (every_word || distance <= typos).then_some((!every_word, distance, name))
+        })
+        .collect();
+    near.sort_unstable();
+    near.dedup();
+    let near: Vec<&str> = near.into_iter().take(3).map(|(_, _, name)| name).collect();
+    match near.split_last() {
+        None => String::new(),
+        Some((last, [])) => format!("did you mean {last}? If not, "),
+        Some((last, rest)) => format!("did you mean {} or {last}? If not, ", rest.join(", ")),
+    }
+}
+
+/// How many characters must be added, dropped or changed to turn `a` into `b`.
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let changed = diagonal + usize::from(x != *y);
+            diagonal = row[j + 1];
+            row[j + 1] = changed.min(diagonal + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
 /// Missing operation admission is distinct from missing type/guide lookup.
-pub(super) fn unknown_operation(name: &str, successor: Option<&str>) -> Refusal {
+pub(super) fn unknown_operation<'a>(
+    name: &str,
+    successor: Option<&str>,
+    known: impl Iterator<Item = &'a str>,
+) -> Refusal {
     let fix = match successor {
         Some(op) => format!("call {op} instead; it replaces {name}"),
-        None => "call an operation listed in registry.discover".into(),
+        None => format!(
+            "{}call an operation listed in registry.discover",
+            did_you_mean(name, known)
+        ),
     };
     invalid(
         "unknown_operation",

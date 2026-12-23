@@ -512,6 +512,8 @@ fn it_serves() {
 - A start that refuses answers `Err(Box<Refused>)`, with `exit` and `paths`. Its `record()` is the failed record, or `None` when the start failed before it wrote one.
 - `crates/cardo-app/tests/app.rs` shows both.
 
+**Describing operations without a running kernel.** The same start works outside a test. A program can answer a flag of its own, such as `--describe NAME`, by starting an app that has its declarations but no services, and asking `cardo_client::describe(&running.paths.root, &address, name)`. The answer is what a live kernel gives. Branch off before the program opens real state, and give the app no `--root`. Modules added to that app load as usual, with their Python and programs.
+
 `cardo <mount> conform` runs the wire suite's socket classes against cardo's own reference kernels, `cardo-proof` and `cardo-ui`. For your kernel, run the suites from your pin (§1.1, §3.11).
 
 ### Derived work
@@ -668,6 +670,8 @@ Every refusal has a code, a message and a fix, and may carry evidence in `detail
 | Unfenced and long handlers | `Failure::new(code, message, fix).with_details(json!({...}))` |
 | Graph handlers | `Refusal::invalid_fix(code, path, message, fix).with_details(json!({...}))` (§5.1) |
 | Python handlers | `Refusal(code, message, fix, path="", details=None)` |
+
+**Never answer "no" as an ordinary result.** A caller, its script and its exit code take a result for success. When the refusal must also show a receipt or a list, put the whole reply in the evidence, for example `.with_details(json!({"result": reply}))`: the CLI then prints it under `details.result` and exits 1, and Python raises `Refused` with it. A question that was answered, or a read of a stored refusal, is an ordinary result.
 
 Details must be an object without the reserved `violations` key. Anything else is a programming error and fails when it is built.
 

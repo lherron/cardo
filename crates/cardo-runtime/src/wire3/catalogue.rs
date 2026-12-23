@@ -233,7 +233,14 @@ fn unknown(argument: &str, wanted: &str, known: Vec<&str>) -> Refusal {
             } else {
                 "a"
             };
-            format!("name {article} {argument} listed by registry.discover, such as {first}")
+            match super::names::did_you_mean(wanted, known.iter().copied()) {
+                near if near.is_empty() => {
+                    format!(
+                        "name {article} {argument} listed by registry.discover, such as {first}"
+                    )
+                }
+                near => format!("{near}name {article} {argument} listed by registry.discover"),
+            }
         }
         None => format!("this owner declares no {argument}; read registry.discover"),
     };

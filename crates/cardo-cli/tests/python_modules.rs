@@ -126,6 +126,40 @@ fn a_log_outside_the_root_is_read() {
     assert_eq!(old, "{\"event\": \"old\"}\n");
 }
 
+/// A name no one declares is refused with the declared names closest to it,
+/// whether it is looked up or called (wire v3 §4).
+#[test]
+fn an_unknown_name_gets_its_neighbours() {
+    let mut scratch = Scratch::new("near");
+    scratch.write("notes/module.json", json!({"name": "notes"}));
+    scratch.write(
+        "notes/operations/modes.py",
+        r#"from cardo import operation
+
+@operation("notes.archive", graph=None)
+def archive() -> dict:
+    """Archive."""
+    return {}
+
+@operation("notes.set_mode", graph=None)
+def set_mode() -> dict:
+    """Set the mode."""
+    return {}
+"#,
+    );
+    scratch.serve("notes");
+    for (words, near) in [
+        (["notes", "describe", "notes.mode"], "notes.set_mode"),
+        (["notes", "describe", "notes.archve"], "notes.archive"),
+        (["notes", "op", "notes.mode"], "notes.set_mode"),
+    ] {
+        let answer = scratch.cardo(&words);
+        let fix = &answer["error"]["details"]["violations"][0]["fix"];
+        let asks = format!("did you mean {near}?");
+        assert!(fix.as_str().unwrap().contains(&asks), "{words:?}: {answer}");
+    }
+}
+
 /// Rules read the same registry snapshot as handlers (lattice §3.14).
 #[test]
 fn rules_see_the_live_registry() {

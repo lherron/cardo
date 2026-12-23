@@ -552,7 +552,11 @@ impl AdmissionIndex {
         {
             return program_unavailable();
         }
-        names::unknown_operation(op, self.successors.get(op).map(String::as_str))
+        names::unknown_operation(
+            op,
+            self.successors.get(op).map(String::as_str),
+            self.wire.keys().map(String::as_str),
+        )
     }
 }
 
