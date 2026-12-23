@@ -1,5 +1,6 @@
 //! The kernel log: JSON lines `{ts, level, component, event, data}` at
-//! `<root>/logs/<app>/kernel.log` (or `<instance>.log`). The runtime's own
+//! `<root>/logs/<app>/kernel.log` (or `<instance>.log`), or in the folder
+//! `--logs` names. The runtime's own
 //! lines (`rpc.request`, slow runs) are routed to the same file.
 
 use serde_json::{Value, json};

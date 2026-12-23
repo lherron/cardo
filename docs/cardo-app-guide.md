@@ -407,6 +407,7 @@ The context (`cardo_app::Context`) gives:
 | Argument | Meaning |
 |---|---|
 | `--root DIR` | The directory every path hangs from. |
+| `--logs DIR` | The folder for the log, in place of `logs/<kernel>/` under the root. |
 | `--instance NAME` | Names this instance. |
 | `--socket PATH` | Where the wire listens. |
 | `--started-by start\|foreground` | Recorded in the registry record. |
@@ -424,9 +425,10 @@ The mount is `<kernel>` for the unnamed instance and `<kernel>:<instance>` other
 | `run/cardo/kernels/<mount>.json` | the registry record (on Windows, characters such as `:` are percent-encoded) |
 | `state/<kernel>/<instance>/graphs/` | saved graphs (`default` for the unnamed instance) |
 | `state/<kernel>/<instance>.db` | the managed store |
-| `logs/<kernel>/kernel.log` (`<instance>.log`) | the kernel log, JSON lines `{ts, level, component, event, data}` |
+| `logs/<kernel>/kernel.log` (`<instance>.log`) | the kernel log, JSON lines `{ts, level, component, event, data}`, unless `--logs` |
 
 - **Long paths.** A default socket path of 104 bytes or more falls back to `/tmp/cardo-<uid>/<hash>.sock`, named from the canonical root and the mount. A ledger socket that long also falls back to a hashed name there. On Windows the limit is 108 bytes and the directory is the user's own. `App::paths()` reports the paths without creating directories. The short socket's final name is known once the root exists.
+- **Logs elsewhere.** `--logs DIR` (`Args.logs`) names the folder itself, and the file in it is still `kernel.log` or `<instance>.log`, so give each app its own folder. `Context::paths().logs` is that folder. The record names the file, and `cardo <mount> log` reads it there. A clean stop removes the record, so for a stopped kernel pass the folder again: `cardo <mount> log --logs DIR`.
 - **Graph locks** live in `~/.cache/cardo/locks` (`%LOCALAPPDATA%\cardo\locks` on Windows, and beside the graph's file on Unix with no `HOME`), where every kernel of the user and `cardo graphs move` find them. `.private_graph_locks()` puts them in `<root>/run/cardo/locks`, for an app that must create nothing outside its root. Kernels of that root still exclude each other. Kernels of another root and `cardo graphs move` don't see those locks, so use it only when nothing else opens the app's graph files. Keep such a root short enough that `<socket>.ledger` also fits, because the fallback still uses `/tmp/cardo-<uid>/`.
 - **Launching a kernel you own.** Pass `--stop-on-stdin-eof` and keep the write end of the kernel's stdin pipe open. Closing the pipe starts the ordered shutdown.
 
@@ -468,6 +470,7 @@ If the binary has already consumed arguments, such as a `serve` subcommand, call
 | `incarnation` | The owner's `host_incarnation`. Null while starting, and for a router with no default owner. |
 | `dirs` | The modules it loaded, with each manifest's `version` or null. `kernel.status` also gives them as `modules` in the record it returns. |
 | `graphs`, `graph_locations` | The open graphs, and each owner's graph directory. |
+| `log` | The kernel's log file. Null in a kernel composed from parts that doesn't set it: the log is then taken to be at its default place. |
 | `state` | `starting`, `serving` or `failed`. |
 | `failure` | `{at, code, message, fix, log}`, or null. |
 | `start` | `{by, argv, cwd}`. `by` is `foreground` or `start`. |

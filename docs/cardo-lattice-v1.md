@@ -576,16 +576,17 @@ Every kernel keeps one record at `<root>/run/cardo/kernels/<name>.json` (§9.1 g
 
 ```json
 {"name": "notes", "app": "notes", "instance": null, "socket": "/…/notes/kernel.sock", "pid": 4411,
- "protocol": {"major": 3, "minor": 12}, "cardo": "<git sha>", "build": "1.2.3+abc",
+ "protocol": {"major": 3, "minor": 13}, "cardo": "<git sha>", "build": "1.2.3+abc",
  "incarnation": 1766369000123, "started_at": "…",
  "start": {"by": "start", "argv": ["…"], "cwd": "/…"},
  "dirs": [{"name": "notes", "path": "/…/my-module", "version": "1.2.3"}],
- "graphs": ["notes"], "state": "serving", "failure": null}
+ "graphs": ["notes"], "log": "/…/logs/notes/kernel.log", "state": "serving", "failure": null}
 ```
 
 - `name` is the mount, `app` the kernel's name and `instance` the instance's, or null. A mount is unique under a root. A second kernel with a live record's name refuses to start and exits 75.
 - `dirs` lists the loaded modules, each with its manifest's `version`. The kernel rewrites the record when one is loaded or unloaded. `kernel.status` shows the record. `modules` repeats the list (since wire 3.10). `graph_locations` holds the saved file of each graph that `cardo graphs move` can reach.
 - `build` is what the kernel set with `App::build`. `build` and `version` are null when not given, and appear since wire 3.12.
+- `log` is the kernel's log file, wherever `--logs` put it, and appears since wire 3.13. A reader that finds none takes the default place under the root.
 - `incarnation` is null while the kernel starts.
 - `start` is launch metadata. `by` is `start` or `foreground`.
 - A record is live when its pid holds the lock beside its socket. A reader checks that and ignores a stale record, and the next start replaces it.
@@ -640,7 +641,7 @@ A top-level command (one with no mount) and a verb that follows a mount are both
 | `cardo <m> check-addresses [TYPE]` | Where the kernel's addresses point, by destination mount, and each that does not resolve (§7.1) |
 | `cardo <m> stop` | Ask the kernel to shut down in order (§9.1), with `kernel.stop`, and wait until its lock is released |
 | `cardo <m> help [TOPIC]` | The kernel's guides (§6.1) |
-| `cardo <m> log [--for SECONDS]`, `perf` | The kernel's log lines and `perf.snapshot` |
+| `cardo <m> log [--for SECONDS] [--logs DIR]`, `perf` | The kernel's log lines and `perf.snapshot` |
 | `cardo new DIR`, `cardo serve DIR` | Scaffold (§3.1) and serve (§3.2) |
 | `cardo serve DIR --once [--lock-wait SECONDS] -- COMMAND [ARG…]` | Serve for one command (§2.1) |
 | `cardo check DIR [--app NAME] [--var NAME=VALUE]` | Validate a module with no kernel running: its manifest, its types, and every Python file loaded in a scratch process on the module's interpreter. Prints one refusal line per violation and exits 1, `dependencies_not_installed` included. `--app NAME` checks it as an own module of kernel NAME (§3.13), and `--var` supplies a kernel variable (§3.5.1). |
@@ -787,7 +788,7 @@ The CLI prints a refusal as one line, `code: path: message -- fix: …`, with th
 The card is what an operator loads to operate a kernel. It is generated, never written by hand:
 
 ```
-owner notes · protocol 3.12 · generation 1 · graphs: notes
+owner notes · protocol 3.13 · generation 1 · graphs: notes
 module notes 0.1.0
 types      notes.note(title, age_days?, archived?) generic  A note.
 operations notes.archive(older_than_days?) write, 1 example  Archive every note older than the given number of days.
@@ -887,7 +888,7 @@ The lifecycle operations are unfenced, under the provider `kernel`: `kernel.stat
 
 ### 9.1 What `run` does, so that no kernel writes it
 
-**Arguments.** `run` takes the standard arguments `--socket`, `--root`, `--instance`, `--started-by start|foreground` and `--stop-on-stdin-eof`, and hands every other argument to the product's parser (§9.2). With `--stop-on-stdin-eof`, closing the stdin pipe that the launcher holds shuts the kernel down as a signal does. The flag appears in the record's `start.argv`.
+**Arguments.** `run` takes the standard arguments `--socket`, `--root`, `--logs`, `--instance`, `--started-by start|foreground` and `--stop-on-stdin-eof`, and hands every other argument to the product's parser (§9.2). With `--stop-on-stdin-eof`, closing the stdin pipe that the launcher holds shuts the kernel down as a signal does. The flag appears in the record's `start.argv`.
 
 **Start**, in order: parse the arguments; take the single-instance lock; open the log; write the registry record (§3.6, §4); open the store and run its migrations; enable the providers and start the owner; open the graphs; load the modules; start the services in declaration order; bind the wire; print the ready line.
 
@@ -926,7 +927,7 @@ The `cardo` CLI and the reference kernels skip the product step. An empty variab
 |---|---|
 | `run/cardo/kernels/` | registry records (§4) |
 | `run/<kernel>/` | the socket and its lock |
-| `logs/<kernel>/` | the log |
+| `logs/<kernel>/` | the log, unless `--logs DIR` names another folder |
 | `state/<kernel>/<instance>/graphs/` | saved graphs of a kernel with one owner. The unnamed instance is `default`. |
 | `state/<kernel>/<instance>/owners/<owner>/graphs/` | saved graphs of each owner of a kernel with several (`OwnerControl::graphs_directory`) |
 | `state/<kernel>/<instance>.db` | the managed store (§9.3) |
@@ -1185,7 +1186,7 @@ The module host loads modules, for an `App` and for a kernel with its own adapte
 
 Kernels are separate processes, so the wire is the contract between them, and each product moves its cardo revision when it chooses.
 
-- Discovery and the registry record carry `protocol: {major, minor}`. The current version is 3.12. Wire v3 lists what each minor added.
+- Discovery and the registry record carry `protocol: {major, minor}`. The current version is 3.13. Wire v3 lists what each minor added.
 - A minor version adds operations, optional fields and error codes. A client ignores a response member it does not know. A major version changes or removes.
 - A kernel speaks one major. Protocol 3 has no aliases for protocol 2's names, such as `document.*` operations, `document_id`, the fence kind `whole_document` or `fences_on: "document"`. Protocol 3 says `graph.*`, `graph`, `whole_graph` and `"graph"`, and refuses the old spelling (wire v3 §1).
 - The CLI refuses a kernel whose major differs, with one line that says which side is older and the command that moves it. `cardo.mount(name)` refuses it `protocol_mismatch`.

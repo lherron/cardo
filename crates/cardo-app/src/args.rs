@@ -1,6 +1,6 @@
 //! The standard arguments and the paths they give
-//! (`docs/cardo-lattice-v1.md` §9.1): `--socket`, `--root`, `--instance`, and
-//! `--started-by` and `--stop-on-stdin-eof`.
+//! (`docs/cardo-lattice-v1.md` §9.1): `--socket`, `--root`, `--logs`,
+//! `--instance`, `--started-by` and `--stop-on-stdin-eof`.
 
 use crate::Failure;
 use crate::record::{StartedBy, lock_path, record_path};
@@ -17,6 +17,9 @@ pub struct Args {
     pub socket: Option<PathBuf>,
     /// The root every path hangs from; [`default_root`] when absent.
     pub root: Option<PathBuf>,
+    /// The folder the log goes in; `<root>/logs/<app>` by default. Give each
+    /// app its own: the file is named for the instance only.
+    pub logs: Option<PathBuf>,
     /// The instance name, for an app that runs several (`<app>:<instance>`).
     pub instance: Option<String>,
     /// What `--started-by` said; `foreground` by default.
@@ -26,7 +29,7 @@ pub struct Args {
 }
 
 /// The usage line for the standard arguments.
-pub const STANDARD_USAGE: &str = "[--socket PATH] [--root DIR] [--instance NAME] [--started-by start|foreground] [--stop-on-stdin-eof]";
+pub const STANDARD_USAGE: &str = "[--socket PATH] [--root DIR] [--logs DIR] [--instance NAME] [--started-by start|foreground] [--stop-on-stdin-eof]";
 
 impl Args {
     /// Takes the standard arguments out of `argv` and answers the rest, in
@@ -45,6 +48,7 @@ impl Args {
             match word.as_str() {
                 "--socket" => args.socket = Some(PathBuf::from(value("--socket")?)),
                 "--root" => args.root = Some(PathBuf::from(value("--root")?)),
+                "--logs" => args.logs = Some(PathBuf::from(value("--logs")?)),
                 "--instance" => {
                     let name = value("--instance")?;
                     check_instance(&name)?;
@@ -150,9 +154,9 @@ pub struct Paths {
     pub database: PathBuf,
     /// `state/<app>/<instance>/graphs/`: saved graphs.
     pub graphs: PathBuf,
-    /// `logs/<app>/`.
+    /// `logs/<app>/`, or an explicit `--logs`.
     pub logs: PathBuf,
-    /// `logs/<app>/kernel.log`, or `logs/<app>/<instance>.log`.
+    /// `kernel.log` in [`logs`](Self::logs), or `<instance>.log`.
     pub log: PathBuf,
 }
 
@@ -232,7 +236,11 @@ impl Paths {
             .join("state")
             .join(app)
             .join(instance.unwrap_or("default"));
-        let logs = root.join("logs").join(app);
+        let logs = args
+            .logs
+            .as_deref()
+            .map(absolute)
+            .unwrap_or_else(|| root.join("logs").join(app));
         Paths {
             record: record_path(&root, &mount(app, instance)),
             lock: lock_path(&socket),

@@ -114,6 +114,11 @@ pub struct Record {
     /// Each started owner's directory of saved graphs, by owner name.
     #[serde(default)]
     pub graph_locations: std::collections::BTreeMap<String, PathBuf>,
+    /// The kernel's log file. `None` in a record written before this field, or
+    /// by a hand-composed kernel that does not set it: the log is then at its
+    /// default place under the root.
+    #[serde(default)]
+    pub log: Option<PathBuf>,
     /// Where the kernel is in its life.
     pub state: State,
     /// Why it failed, when `state` is `failed`.
@@ -150,6 +155,7 @@ impl Record {
             dirs,
             graphs,
             graph_locations: Default::default(),
+            log: None,
             state: State::Starting,
             failure: None,
             start,

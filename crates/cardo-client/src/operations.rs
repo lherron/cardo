@@ -453,9 +453,12 @@ fn entry_root(entry: &Entry) -> std::path::PathBuf {
 
 const POLL: Duration = Duration::from_millis(100);
 
-/// The kernel log of the instance a record (or address) names: what
-/// `cardo_app::Paths` gives under `root`.
+/// The kernel log a record names. A record with no `log` gives the default
+/// place under `root`, as `cardo_app::Paths` has it.
 pub fn log_path(root: &Path, entry: &Entry) -> PathBuf {
+    if let Some(log) = entry.raw["log"].as_str() {
+        return PathBuf::from(log);
+    }
     paths(
         root,
         entry.raw["app"].as_str().unwrap_or(&entry.mount),

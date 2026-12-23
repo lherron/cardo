@@ -234,6 +234,7 @@ where
             },
         );
         record.build = build;
+        record.log = Some(paths.log.clone());
         let record = Kept::new(
             record,
             paths.record.clone(),

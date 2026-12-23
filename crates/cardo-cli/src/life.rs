@@ -68,11 +68,13 @@ pub fn reload(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail>
     }
 }
 
-/// `cardo <m> log [--lines N] [--for SECONDS]`: the last lines of the
+/// `cardo <m> log [--lines N] [--for SECONDS] [--logs DIR]`: the last lines of the
 /// instance's kernel log, then with `--for` every line it writes until the
 /// bound (exit 3). It reads the file, so it works on a mount that is not live.
+/// A clean stop removes the record, so a stopped kernel that was started with
+/// `--logs DIR` needs the same `--logs DIR` here.
 pub fn log(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
-    let words = Words::parse("log", words, &["--lines", "--for"], &[])?;
+    let words = Words::parse("log", words, &["--lines", "--for", "--logs"], &[])?;
     words.exactly("log", &[])?;
     let lines: usize = match words.one("--lines")? {
         Some(text) => text
@@ -80,16 +82,25 @@ pub fn log(root: &Path, addr: &Address, words: &[String]) -> Result<(), Fail> {
             .map_err(|_| Fail::bad(text, format!("--lines is a number, not {text:?}")))?,
         None => 50,
     };
-    let path = match registry::read(root, &addr.mount) {
-        Some(entry) => log_path(root, &entry),
-        None => paths(root, addr.app(), addr.instance()).log,
+    let path = match (words.one("--logs")?, registry::read(root, &addr.mount)) {
+        (Some(dir), _) => {
+            let args = cardo_app::Args {
+                root: Some(root.to_path_buf()),
+                logs: Some(PathBuf::from(dir)),
+                instance: addr.instance().map(str::to_string),
+                ..cardo_app::Args::default()
+            };
+            cardo_app::Paths::new(addr.app(), &args).log
+        }
+        (None, Some(entry)) => log_path(root, &entry),
+        (None, None) => paths(root, addr.app(), addr.instance()).log,
     };
     let Ok(mut file) = File::open(&path) else {
         return Err(Fail::Refused(refusal(
             "log_missing",
             "mount",
             &format!("{} has no log at {}", addr.mount, path.display()),
-            "start the kernel once; it writes the log",
+            "start the kernel once; it writes the log. If it was started with --logs DIR, pass the same --logs DIR here",
         )));
     };
     for line in tail_lines(&path, lines) {

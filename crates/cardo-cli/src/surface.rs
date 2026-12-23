@@ -205,6 +205,11 @@ const COMMANDS: &[Command] = &[
                 "where the kernel listens (default: under the root)",
             ),
             flag(
+                "--logs",
+                true,
+                "the folder for the kernel's log (default: under the root)",
+            ),
+            flag(
                 "--instance",
                 true,
                 "name this copy, to run several of one kernel: <kernel>:<instance>",
@@ -691,7 +696,7 @@ pub const MOUNTED: &[MountVerb] = &[
     mounted("load", "kernel.load", "DIR", "load a module and remember it", Connected(dirs::load)),
     mounted("unload", "kernel.unload", "NAME", "unload a module", Connected(dirs::unload)),
     mounted("stop", "kernel.stop", "[--timeout S]", "shut the kernel down and wait until it has", Addressed(life::stop)),
-    mounted("log", "", "[--lines N] [--for SECONDS]", "the end of the kernel's log", Addressed(life::log)),
+    mounted("log", "", "[--lines N] [--for SECONDS] [--logs DIR]", "the end of the kernel's log", Addressed(life::log)),
     mounted("perf", "perf.snapshot", "", "timings and memory", Connected(read::perf)),
     mounted("conform", "", "", "run the conformance suite against a reference kernel", Addressed(life::conform)),
 ];
@@ -837,6 +842,7 @@ fn verb_details(name: &str) -> (&'static [&'static str], &'static [&'static str]
             &[
                 "--lines N: how many lines from the end (default 50)",
                 "--for SECONDS: then follow it this long, and exit 3",
+                "--logs DIR: the folder the kernel was started with, once it has stopped",
             ],
             &["cardo M log --lines 20"],
         ),

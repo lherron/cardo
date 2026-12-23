@@ -34,7 +34,7 @@ use transport::{
 };
 
 /// The protocol this module speaks, as discovery reports it.
-pub const PROTOCOL: (u64, u64) = (3, 12);
+pub const PROTOCOL: (u64, u64) = (3, 13);
 
 /// The identity a kernel gives a module process it starts.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]

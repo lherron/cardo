@@ -63,8 +63,13 @@ impl Scratch {
     }
 
     fn serve(&mut self, dir: &str) {
+        self.serve_with(&[dir]);
+    }
+
+    fn serve_with(&mut self, words: &[&str]) {
         let mut child = self
-            .command(&["serve", dir])
+            .command(&["serve"])
+            .args(words)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -86,6 +91,39 @@ impl Drop for Scratch {
         }
         let _ = std::fs::remove_dir_all(&self.base);
     }
+}
+
+/// `--logs DIR` moves the log out of the root, and `cardo <mount> log` finds
+/// it: by the record while the kernel serves, by `--logs` once it stopped
+/// (lattice §9.1).
+#[test]
+fn a_log_outside_the_root_is_read() {
+    let mut scratch = Scratch::new("logs");
+    scratch.write(
+        "notes/module.json",
+        json!({"name": "notes", "graphs": [{"graph": "notes"}]}),
+    );
+    // What an earlier start without --logs left behind.
+    scratch.write("root/logs/notes/kernel.log", "{\"event\": \"old\"}\n");
+    scratch.serve_with(&["notes", "--logs", "elsewhere"]);
+    let read = |words: &[&str]| {
+        let out = scratch.command(words).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let live = read(&["notes", "log"]);
+    assert!(live.contains("kernel.starting"), "{live}");
+    let status: Value = serde_json::from_str(&read(&["notes", "status"])).unwrap();
+    let log = scratch
+        .base
+        .canonicalize()
+        .unwrap()
+        .join("elsewhere/kernel.log");
+    assert_eq!(status["record"]["log"], json!(log), "{status}");
+    read(&["notes", "stop"]);
+    let stopped = read(&["notes", "log", "--logs", "elsewhere"]);
+    assert!(stopped.contains("kernel.starting"), "{stopped}");
+    let old = std::fs::read_to_string(scratch.base.join("root/logs/notes/kernel.log")).unwrap();
+    assert_eq!(old, "{\"event\": \"old\"}\n");
 }
 
 /// Rules read the same registry snapshot as handlers (lattice §3.14).

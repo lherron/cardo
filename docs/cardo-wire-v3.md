@@ -6,7 +6,7 @@ It fixes only what is visible on the socket. [`cardo-core-semantics-v1.md`](card
 
 The reference hosts are `cardo-proof`, a test domain, and `cardo-ui`, the UI graph (§31). Both serve protocol 3, and no other version is served.
 
-**Versions.** The current version is **3.12**. Within protocol 3, names, codes and schemas are only added.
+**Versions.** The current version is **3.13**. Within protocol 3, names, codes and schemas are only added.
 
 - A client ignores response members it does not know.
 - An older kernel may refuse a request or declaration member that is newer than it is.
@@ -28,6 +28,7 @@ Members added by each minor version:
 | 3.10 | `modules` and `modules_failed` in `kernel.status`, and `modules` in the `record` it answers. Rows have the shape of `dirs` and `dirs_failed` rows. A module whose last hot edit was refused while its earlier version still serves stays under `modules`, with its serving state and `refused_edit: {code, message, violations, at}`. `modules_failed` lists only refused modules that serve nothing. `dirs` and `dirs_failed` keep their own split. | lattice §9 |
 | 3.11 | `module: "<name>"` on a provider in discovery and on each operation a module provides: its interface operations, its command bindings, and its programs' operations, an entry program's included. It is absent for built-ins and for providers compiled into a kernel. Provider names do not change. A module's `kernel.status` row lists every operation it provides. `registry.discover` takes `module` beside `card: true`. The owner card is grouped by module, and the kernel's lifecycle operations are on the base card. | §4.1, §4.2 |
 | 3.12 | `build` in the registry record and in `kernel.status`'s `record`. `version` on `modules`, `modules_failed` and `dirs` rows, and on the registry record's `dirs` rows. Each is null when it is not known. | lattice §4, §10 |
+| 3.13 | `log` in the registry record and in `kernel.status`'s `record`: the kernel's log file. Null when the kernel does not say. | lattice §4, §9.1 |
 
 ## A worked exchange
 
@@ -265,7 +266,7 @@ The class runs on `cardo-proof serve --routed`, whose router declares `routed.in
 
 ```json
 {
-  "protocol": {"major": 3, "minor": 12},
+  "protocol": {"major": 3, "minor": 13},
   "generation": 5,
   "fence_kinds": ["whole_graph", "node_scoped"],
   "ring": {"bytes": 33554432, "class": "live", "events": 4096, "per": "graph"},
@@ -374,7 +375,7 @@ Checking whether an operation exists reads the owner's catalogue. It admits no c
 
 **Checks.** The class numbers its assertions:
 
-1. The result has the members shown above. `sources` and `subscriptions` may be absent. `protocol` is `{major: 3, minor: 12}`.
+1. The result has the members shown above. `sources` and `subscriptions` may be absent. `protocol` is `{major: 3, minor: 13}`.
 2. Operation names are non-empty and unique. Each entry has valid `fences_on` and `effect`, a `kind`, a `provider`, a string `description`, an `output`, and an `input` that is an object schema. The built-ins from `graph.*`, `ids.*`, `registry.*`, `resync`, the subscribes and `session.shutdown` are present as the table lists them.
 3. The profile's write operation is present as a `write` with an input, and its read operation (`nonvisual.inspect` on `cardo-proof`, `graph.inspect` on `cardo-ui`) as a `read`.
 4. `node_types` is non-empty and each entry is well formed. Every hierarchy that `parents` names is declared.
@@ -410,7 +411,7 @@ A card is the compact text an operator loads to use a kernel. `cardo_runtime::wi
 
 **An owner's card** (`{card: true}`):
 
-- The first line is `owner <name> · protocol 3.12 · generation <n> · graphs: <open graphs>`, with `none open` when there are none, and ` (app-written)` after a graph the application writes. The card of a kernel-wide catalogue (§2) starts with `Kernel`, and its answer has no `owner` member.
+- The first line is `owner <name> · protocol 3.13 · generation <n> · graphs: <open graphs>`, with `none open` when there are none, and ` (app-written)` after a graph the application writes. The card of a kernel-wide catalogue (§2) starts with `Kernel`, and its answer has no `owner` member.
 - Then comes one section per module, in name order, and then one per provider that is not a module. A module that has an entry program is one section under the module's name, whichever provider its operations are under.
 - A section starts with `module <name> <version> · <first line of its guide>` or `provider <name> <version>`, leaving out a part that has nothing to say. A module's version is its interface provider's. Its guide is the one named after it, or else its first.
 - Below the heading come:
@@ -1104,7 +1105,7 @@ The class runs on `cardo-proof`'s `wiresuite.terminal`, against a tmux server it
 - On a server with one owner, `WireServer::with_current` fills in `"current"` for operations the host maps, which is not part of the wire contract, and `with_ledger_sources` adds sources (§13). A routed server uses the router's `current` and `ledger_sources`.
 - The code is in `crates/cardo-runtime/src/wire3/`. `mod.rs` has the envelope and owner routing, `connection.rs` the connection loop, `catalogue.rs` and `card.rs` discovery, and `transport.rs` with `transport/` the socket, held answers and streams. `names.rs` is the one place where the wire's names meet the owner's, and it completes each violation with a fix when the raiser gave none (§15). The ledger stream is `crates/cardo-runtime/src/ledger.rs`.
 - **`cardo-proof serve --socket PATH [--root DIR] [--routed [--no-default]] [--ledger PATH [--subscriptions | --clock FILE]]`** serves the `nonvisual` domain, the worker providers `nvext` and `nvingest`, and the attachable type `wiresuite.terminal`. Its one owner is `proof`, or with `--routed`, `a` and `b`. `--routed` and `--ledger` do not combine.
-- **`cardo-ui [--socket PATH] [--root DIR] [--instance NAME]`** is a `cardo-app` kernel that serves the `ui` domain (§31) with one owner, `ui`. Its ready line is `{"graphs": ["ui"], "mount", "pid", "protocol": {"major": 3, "minor": 12}, "socket", "status": "serving"}`.
+- **`cardo-ui [--socket PATH] [--root DIR] [--instance NAME]`** is a `cardo-app` kernel that serves the `ui` domain (§31) with one owner, `ui`. Its ready line is `{"graphs": ["ui"], "mount", "pid", "protocol": {"major": 3, "minor": 13}, "socket", "status": "serving"}`.
 
 ## 31. The `ui` domain and `cardo-ui`
 
