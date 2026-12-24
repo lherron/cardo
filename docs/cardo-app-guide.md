@@ -1084,7 +1084,7 @@ The shape is `{generation, providers: {identity: {identity, version, metadata, t
 
 ### Reloading
 
-A kernel watches its modules and reloads a changed one. Filesystem notifications wake the watcher. It polls when they are unavailable, and always on Windows. A reload waits for the tree to stop changing. For interactive editing, shorten the wait with `App::module_watch_interval(Duration::from_millis(250))` or the same option on `ModulesConfig`. The default is one second. It also sets how often a waiting module is retried. An idle watch checks for lost notifications at a slower pace of its own.
+A kernel watches its modules and reloads a changed one. Filesystem notifications wake the watcher. It polls when they are unavailable. A reload waits for the tree to stop changing. For interactive editing, shorten the wait with `App::module_watch_interval(Duration::from_millis(250))` or the same option on `ModulesConfig`. The default is one second. It also sets how often a waiting module is retried. An idle watch checks for lost notifications at a slower pace of its own.
 
 `kernel.reload {name?}` reloads now, after §9.6's fixed quiet check. It reports `{changed: false}`, with the outcome `unchanged` for each module whose files didn't change.
 

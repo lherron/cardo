@@ -281,4 +281,4 @@ This is how a module declares short handlers in Python, and the process that run
 **Windows**
 - Job breakaway, and parent jobs that prohibit nesting. A failed assignment is refused `containment_unavailable`.
 - Descriptor clients. `wire.over` raises `Disconnected` with `unsupported_platform` before touching either descriptor.
-- Native file notifications for modules, and the developer CLI's `run`, `serve --once` and foreground modes.
+- The developer CLI's `run`, `serve --once` and foreground modes.
