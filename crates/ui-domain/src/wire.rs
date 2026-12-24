@@ -152,14 +152,14 @@ fn decode_edit(wire: Value, subject: &str) -> Result<UiEdit, Refusal> {
 }
 
 #[test]
-fn move_to_root_accepts_absent_or_null_parent() {
+fn move_to_root_accepts_absent_or_null_parent() -> Result<(), Refusal> {
     use serde_json::json;
     for edit in [
         json!({"kind":"ui.move","id":"w"}),
         json!({"kind":"ui.move","id":"w","parent":null}),
     ] {
         assert_eq!(
-            decode_edits(json!([edit])).unwrap(),
+            decode_edits(json!([edit]))?,
             [UiEdit::Move {
                 id: "w".into(),
                 parent: None,
@@ -167,4 +167,5 @@ fn move_to_root_accepts_absent_or_null_parent() {
             }]
         );
     }
+    Ok(())
 }
