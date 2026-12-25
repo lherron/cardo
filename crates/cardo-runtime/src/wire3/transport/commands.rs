@@ -216,7 +216,8 @@ fn fence(
     }))
 }
 
-/// Recover the current owner cursor and every graph's node readback.
+/// Recover the current owner cursor and every graph's readback, without its
+/// nodes for `{nodes: false}`.
 pub fn resync(client: &KernelClient, id: Value, arguments: &Value) -> Value {
     resync_inner(client, id, arguments, false)
 }
@@ -227,19 +228,36 @@ pub(crate) fn resync_jobs(client: &KernelClient, id: Value, arguments: &Value) -
 }
 
 fn resync_inner(client: &KernelClient, id: Value, arguments: &Value, jobs: bool) -> Value {
-    if arguments.as_object().is_none_or(|args| !args.is_empty()) {
-        return error(id, "invalid_argument", "resync takes no arguments");
-    }
-    match client.snapshot() {
+    let nodes = match arguments.as_object() {
+        Some(args) if args.keys().all(|name| name == "nodes") => args
+            .get("nodes")
+            .map_or(Some(true), |nodes| nodes.as_bool()),
+        _ => None,
+    };
+    let snapshot = match nodes {
+        Some(true) => client.snapshot(),
+        Some(false) => client.snapshot_without_nodes(),
+        None => {
+            return error(
+                id,
+                "invalid_argument",
+                "resync takes one optional argument, nodes: a boolean",
+            );
+        }
+    };
+    match snapshot {
         Ok(snapshot) => {
             let graphs: BTreeMap<_, _> = snapshot
                 .graphs
                 .iter()
                 .map(|(key, readback)| {
-                    (
-                        key.clone(),
-                        graph_result(readback, snapshot.registry_generation),
-                    )
+                    let mut graph = graph_result(readback, snapshot.registry_generation);
+                    if nodes == Some(false)
+                        && let Some(graph) = graph.as_object_mut()
+                    {
+                        graph.remove("nodes");
+                    }
+                    (key.clone(), graph)
                 })
                 .collect();
             let mut result = json!({"cursor": snapshot.cursor,

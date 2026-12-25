@@ -260,10 +260,16 @@ class Client(wire.Client):
         """Call an operation and answer its `result`."""
         return self.reply(op, args, timeout).get('result')
 
+    def _open_graphs(self):
+        """The owner's open graphs by name, without nodes where the kernel can leave them out."""
+        self._refresh()
+        fields = self.operations.get('resync', {}).get('input', {}).get('fields', {})
+        return self.call('resync', {'nodes': False} if 'nodes' in fields else None)['graphs']
+
     def _graph(self, graph=None):
         graph = graph or self.graph
         if graph is None:
-            graphs = self.call('resync')['graphs']
+            graphs = self._open_graphs()
             if len(graphs) != 1:
                 raise ValueError('select one graph with mount("name/graph") or graph=NAME')
             graph = next(iter(graphs))

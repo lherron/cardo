@@ -15,7 +15,7 @@ from attribution import identify
 ATTRIBUTION = identify("cardo-wire-suite", "cardo-wire-suite")
 
 
-PROTOCOL_MINOR = 13
+PROTOCOL_MINOR = 14
 
 class Vocab:
     """Protocol 3 spellings used by the suite and its product profiles."""

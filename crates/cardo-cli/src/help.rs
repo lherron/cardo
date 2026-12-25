@@ -262,9 +262,7 @@ fn singular(family: &str) -> String {
 
 fn refresh(db: &Connection, s: &mut Session, owner: Option<&str>, scope: &str) -> Result<(), Fail> {
     let incarnation = match owner {
-        Some(owner) => {
-            s.read("resync", json!({}), Some(owner))?.result["host_incarnation"].to_string()
-        }
+        Some(owner) => s.resync(Some(owner))?["host_incarnation"].to_string(),
         None => json!({"pid":s.entry.pid,"started_at":s.entry.raw["started_at"]}).to_string(),
     };
     let cached: Option<(String, String)> = db

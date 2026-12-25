@@ -322,6 +322,12 @@ pub trait DispatchAdapter: Send + 'static {
     }
     /// Reads the adapter's present state for a snapshot or a new subscription.
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure>;
+    /// [`snapshot`](Self::snapshot) for a caller that drops every graph's
+    /// nodes, such as `resync {nodes: false}`. The default reads them anyway;
+    /// an adapter that can leave them out saves that work.
+    fn snapshot_without_nodes(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+        self.snapshot()
+    }
     /// Releases the adapter's resources after the participant has stopped, and
     /// returns the last changes to publish.
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure>;

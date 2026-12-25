@@ -6,7 +6,7 @@ It fixes only what is visible on the socket. [`cardo-core-semantics-v1.md`](card
 
 The reference hosts are `cardo-proof`, a test domain, and `cardo-ui`, the UI graph (§31). Both serve protocol 3, and no other version is served.
 
-**Versions.** The current version is **3.13**. Within protocol 3, names, codes and schemas are only added.
+**Versions.** The current version is **3.14**. Within protocol 3, names, codes and schemas are only added.
 
 - A client ignores response members it does not know.
 - An older kernel may refuse a request or declaration member that is newer than it is.
@@ -29,6 +29,7 @@ Members added by each minor version:
 | 3.11 | `module: "<name>"` on a provider in discovery and on each operation a module provides: its interface operations, its command bindings, and its programs' operations, an entry program's included. It is absent for built-ins and for providers compiled into a kernel. Provider names do not change. A module's `kernel.status` row lists every operation it provides. `registry.discover` takes `module` beside `card: true`. The owner card is grouped by module, and the kernel's lifecycle operations are on the base card. | §4.1, §4.2 |
 | 3.12 | `build` in the registry record and in `kernel.status`'s `record`. `version` on `modules`, `modules_failed` and `dirs` rows, and on the registry record's `dirs` rows. Each is null when it is not known. | lattice §4, §10 |
 | 3.13 | `log` in the registry record and in `kernel.status`'s `record`: the kernel's log file. Null when the kernel does not say. | lattice §4, §9.1 |
+| 3.14 | `resync {nodes: false}` leaves out every graph's nodes. | §11 |
 
 ## A worked exchange
 
@@ -411,7 +412,7 @@ A card is the compact text an operator loads to use a kernel. `cardo_runtime::wi
 
 **An owner's card** (`{card: true}`):
 
-- The first line is `owner <name> · protocol 3.13 · generation <n> · graphs: <open graphs>`, with `none open` when there are none, and ` (app-written)` after a graph the application writes. The card of a kernel-wide catalogue (§2) starts with `Kernel`, and its answer has no `owner` member.
+- The first line is `owner <name> · protocol 3.14 · generation <n> · graphs: <open graphs>`, with `none open` when there are none, and ` (app-written)` after a graph the application writes. The card of a kernel-wide catalogue (§2) starts with `Kernel`, and its answer has no `owner` member.
 - Then comes one section per module, in name order, and then one per provider that is not a module. A module that has an entry program is one section under the module's name, whichever provider its operations are under.
 - A section starts with `module <name> <version> · <first line of its guide>` or `provider <name> <version>`, leaving out a part that has nothing to say. A module's version is its interface provider's. Its guide is the one named after it, or else its first.
 - Below the heading come:
@@ -798,7 +799,10 @@ The answer is `{"cursor", "host_incarnation"[, "replayed"]}`. Then the kernel se
 - The fence and value inside a settlement use the owner's own names, such as `document_id` and `whole_document`. Do not send that fence back.
 - The caller's own reply still carries the result, and the settlement is recorded before that reply. A read's result cannot be recovered from the stream, so a client that lost the reply repeats the read.
 
-**`resync`** takes no arguments (`invalid_argument`) and answers `{cursor, host_incarnation, graphs, jobs}` from one owner snapshot. `graphs` is keyed by name, and each entry is what `graph.inspect` answers. An unavailable graph has its identity, its revision and `error: {code, message, details}` in place of `nodes`. `jobs` is in [§34](#34-deferred), and is `[]` on a kernel without derived work.
+**`resync {nodes?}`** answers `{cursor, host_incarnation, graphs, jobs}` from one owner snapshot. `graphs` is keyed by name, and each entry is what `graph.inspect` answers. An unavailable graph has its identity, its revision and `error: {code, message, details}` in place of `nodes`. `jobs` is in [§34](#34-deferred), and is `[]` on a kernel without derived work.
+
+- **`nodes: false`** answers the same without the `nodes` member of any graph, so the reply stays small however large the graphs are. Use it to attach, to list the open graphs, or to read a cursor or a fence. An unavailable graph is then the one with `error`. The default is `true`.
+- `nodes` is new in 3.14. A kernel that has it lists it in the `input.fields` of `resync` in discovery. An older one refuses it `invalid_argument`, as every kernel does any other argument.
 
 **`graph.inspect {graph}`** answers `{graph, session, revision, fence, registry_generation, nodes}`, with `persistence` (§8.1.1), `history` (§6.1) and `bootstrapping` (§22) where the graph has them. It takes exactly `graph` (`invalid_input`), and refuses `graph_unknown` for a graph that is not open. An unavailable graph refuses with its own error.
 
@@ -1155,7 +1159,7 @@ An event that changes a graph carries only the nodes that changed, so a client c
 - **To keep a copy:** start from a full read. On each receipt, delete the ids in `detail.deleted`, then upsert the nodes in `changed`. `graph.closed` clears the copy, and `graph.opened` or `graph.replaced` starts it again.
 - `graph.opened` and `graph.replaced` are full. `graph.closed`, `ingest.source` and `persistence.changed` have an empty `changed`.
 - `history` is there for every open graph since 3.7 (§6.1), and not on `graph.closed`.
-- `resync` and `graph.inspect` always answer the full graph, in their own flat shape (§11).
+- `graph.inspect`, and `resync` unless it is asked to leave out nodes, answer the full graph, in their own flat shape (§11).
 - In a `query.subscribe` diff, apply `remove` and then `upsert`. The result equals running the query again.
 
 ## 33. Explicitly unsupported

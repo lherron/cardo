@@ -167,16 +167,24 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         self.prepare_snapshot()?;
         self.snapshot_prepared()
     }
+    pub(super) fn snapshot_without_nodes(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
+        self.prepare_snapshot()?;
+        let snapshot = self.adapter.snapshot_without_nodes()?;
+        Ok(self.at_cursor(snapshot))
+    }
     pub(super) fn snapshot_prepared(&mut self) -> Result<ServiceSnapshot, DispatchFailure> {
         let snapshot = self.adapter.snapshot()?;
-        Ok(ServiceSnapshot {
+        Ok(self.at_cursor(snapshot))
+    }
+    fn at_cursor(&self, snapshot: AdapterSnapshot) -> ServiceSnapshot {
+        ServiceSnapshot {
             cursor: self.seq,
             host_incarnation: self.incarnation,
             availability: self.availability,
             graphs: snapshot.graphs,
             registry_generation: snapshot.registry_generation,
             jobs: snapshot.jobs,
-        })
+        }
     }
     pub(super) fn capture_all(&mut self, changes: Vec<AdapterChange>, cause: Option<CommandId>) {
         for mut change in changes {

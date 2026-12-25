@@ -6,9 +6,9 @@ impl<D: Rules + Send + 'static> CoreAdapter<D>
 where
     D::Edit: Send,
 {
-    pub(super) fn readback(graph: &Graph<D>) -> GraphReadback {
+    pub(super) fn readback(graph: &Graph<D>, extent: ReadbackExtent) -> GraphReadback {
         crate::perf::span("owner.readback", || {
-            Self::readback_inner(graph, ReadbackExtent::Full, None)
+            Self::readback_inner(graph, extent, None)
         })
     }
     fn readback_inner(

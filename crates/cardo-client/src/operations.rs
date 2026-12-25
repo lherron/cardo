@@ -111,15 +111,15 @@ pub fn mounts(root: &Path, all: bool) -> Vec<Mount> {
 /// Each owner and the graphs it has open, and the kernel's default.
 fn owners(entry: &Entry) -> Result<(Vec<(String, Vec<String>)>, Option<String>), String> {
     let mut conn = Conn::open(&entry.socket).map_err(|e| e.to_string())?;
-    let mut ask = |op: &str, owner: Option<&str>| -> Result<Value, String> {
-        let reply = conn.call(op, json!({}), owner).map_err(|lost| match lost {
+    let mut ask = |op: &str, args: Value, owner: Option<&str>| -> Result<Value, String> {
+        let reply = conn.call(op, args, owner).map_err(|lost| match lost {
             wire::Lost::NotSent(e) | wire::Lost::Unanswered(e) => e.to_string(),
         })?;
         wire::split(reply)
             .map(|reply| reply.result)
             .map_err(|error| error["code"].as_str().unwrap_or("refused").to_string())
     };
-    let listed = ask("owner.list", None)?;
+    let listed = ask("owner.list", json!({}), None)?;
     let default = listed["default"].as_str().map(str::to_string);
     let mut owners = Vec::new();
     for name in listed["owners"]
@@ -128,7 +128,7 @@ fn owners(entry: &Entry) -> Result<(Vec<(String, Vec<String>)>, Option<String>),
         .flatten()
         .filter_map(|o| o["name"].as_str())
     {
-        let graphs = ask("resync", Some(name))
+        let graphs = ask("resync", entry.resync_args(), Some(name))
             .ok()
             .and_then(|r| r["graphs"].as_object().map(|g| g.keys().cloned().collect()))
             .unwrap_or_default();

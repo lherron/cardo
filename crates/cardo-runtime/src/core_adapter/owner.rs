@@ -554,6 +554,33 @@ where
             .map_or_else(Vec::new, |service| service.drain_changes())
     }
     fn snapshot(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+        self.read_snapshot(ReadbackExtent::Full)
+    }
+    fn snapshot_without_nodes(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
+        self.read_snapshot(ReadbackExtent::Changed)
+    }
+    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
+        if let Some(service) = &mut self.derived {
+            service.shutdown();
+        }
+        self.sources.clear();
+        for (_, worker) in std::mem::take(&mut self.workers) {
+            Self::retire_worker(worker);
+        }
+        for (_, worker) in std::mem::take(&mut self.call_workers) {
+            Self::retire_worker(worker);
+        }
+        Ok(vec![])
+    }
+}
+
+impl<D: Rules + Send + 'static> CoreAdapter<D>
+where
+    D::Edit: Send,
+{
+    /// Every open graph at `extent`: `Full` for a snapshot, or `Changed` for
+    /// one that lists no nodes.
+    fn read_snapshot(&self, extent: ReadbackExtent) -> Result<AdapterSnapshot, DispatchFailure> {
         // A snapshot's readback also names the declared node types and
         // hierarchies, which `document.query` checks `type` against and
         // reports `links` for (`docs/cardo-wire-v3.md` §10). Change readbacks omit them.
@@ -565,7 +592,7 @@ where
                 .graphs
                 .iter()
                 .map(|(id, doc)| {
-                    let mut readback = Self::readback(doc);
+                    let mut readback = Self::readback(doc, extent);
                     if let Ok(Value::Object(authored)) = &mut readback.authored {
                         authored.insert("node_types".into(), json!(node_types));
                         authored.insert("hierarchies".into(), json!(hierarchies));
@@ -585,18 +612,5 @@ where
                 .as_ref()
                 .map_or_else(Vec::new, |service| service.snapshot()),
         })
-    }
-    fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
-        if let Some(service) = &mut self.derived {
-            service.shutdown();
-        }
-        self.sources.clear();
-        for (_, worker) in std::mem::take(&mut self.workers) {
-            Self::retire_worker(worker);
-        }
-        for (_, worker) in std::mem::take(&mut self.call_workers) {
-            Self::retire_worker(worker);
-        }
-        Ok(vec![])
     }
 }

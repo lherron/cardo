@@ -788,7 +788,7 @@ The CLI prints a refusal as one line, `code: path: message -- fix: …`, with th
 The card is what an operator loads to operate a kernel. It is generated, never written by hand:
 
 ```
-owner notes · protocol 3.13 · generation 1 · graphs: notes
+owner notes · protocol 3.14 · generation 1 · graphs: notes
 module notes 0.1.0
 types      notes.note(title, age_days?, archived?) generic  A note.
 operations notes.archive(older_than_days?) write, 1 example  Archive every note older than the given number of days.
@@ -1186,7 +1186,7 @@ The module host loads modules, for an `App` and for a kernel with its own adapte
 
 Kernels are separate processes, so the wire is the contract between them, and each product moves its cardo revision when it chooses.
 
-- Discovery and the registry record carry `protocol: {major, minor}`. The current version is 3.13. Wire v3 lists what each minor added.
+- Discovery and the registry record carry `protocol: {major, minor}`. The current version is 3.14. Wire v3 lists what each minor added.
 - A minor version adds operations, optional fields and error codes. A client ignores a response member it does not know. A major version changes or removes.
 - A kernel speaks one major. Protocol 3 has no aliases for protocol 2's names, such as `document.*` operations, `document_id`, the fence kind `whole_document` or `fences_on: "document"`. Protocol 3 says `graph.*`, `graph`, `whole_graph` and `"graph"`, and refuses the old spelling (wire v3 §1).
 - The CLI refuses a kernel whose major differs, with one line that says which side is older and the command that moves it. `cardo.mount(name)` refuses it `protocol_mismatch`.

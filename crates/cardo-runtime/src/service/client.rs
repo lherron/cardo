@@ -438,25 +438,26 @@ impl KernelClient {
         &self,
         graph: Option<&str>,
     ) -> Result<ServiceSnapshot, DispatchFailure> {
-        let (response, received) = crossbeam_channel::bounded(1);
-        self.sender
-            .send(OwnerMessage::Snapshot {
-                response,
-                observation: graph.map(|graph| Some(graph.into())),
-            })
-            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
-        received
-            .recv()
-            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
+        self.read_snapshot(graph.map_or(SnapshotRead::Unprepared, |graph| {
+            SnapshotRead::Graph(graph.into())
+        }))
     }
     /// The state of every open graph and derived-work job, with the cursor it
     /// was read at. The adapter first checks that current results still hold.
     pub fn snapshot(&self) -> Result<ServiceSnapshot, DispatchFailure> {
+        self.read_snapshot(SnapshotRead::Whole)
+    }
+    /// [`snapshot`](Self::snapshot) for a caller that ignores every graph's
+    /// nodes. Whether they are left out is up to the adapter.
+    pub(crate) fn snapshot_without_nodes(&self) -> Result<ServiceSnapshot, DispatchFailure> {
+        self.read_snapshot(SnapshotRead::WithoutNodes)
+    }
+    fn read_snapshot(&self, observation: SnapshotRead) -> Result<ServiceSnapshot, DispatchFailure> {
         let (response, received) = crossbeam_channel::bounded(1);
         self.sender
             .send(OwnerMessage::Snapshot {
                 response,
-                observation: Some(None),
+                observation,
             })
             .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
         received

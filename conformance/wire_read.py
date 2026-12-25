@@ -234,6 +234,25 @@ def _resume(path, doc, after):
     return stream, stream.response["result"]
 
 
+def _resync_without_nodes(run):
+    """`resync {nodes: false}` is the whole reply less each graph's nodes."""
+    declared = run.wire.ok(run.p.discover_op, {"operation": "resync"})["result"]["operation"]["input"]["fields"]
+    check(declared.get("nodes", {}).get("kind") == "boolean", "discovery declares resync's nodes argument", declared)
+    # Another commit may land between two reads: compare a pair at one cursor.
+    for _ in range(50):
+        whole = run.wire.ok("resync", {"nodes": True})["result"]
+        heads = run.wire.ok("resync", {"nodes": False})["result"]
+        if whole["cursor"] == heads["cursor"]:
+            break
+    check(any(graph.get("nodes") for graph in whole[V.GS].values()), "the whole resync has nodes", sorted(whole[V.GS]))
+    expected = dict(whole, **{V.GS: {name: {key: value for key, value in graph.items() if key != "nodes"}
+                                     for name, graph in whole[V.GS].items()}})
+    check(heads == expected, "resync {nodes: false} is the whole reply without each graph's nodes",
+          {"heads": heads, "whole": {name: sorted(graph) for name, graph in whole[V.GS].items()}})
+    for args in ({"nodes": 1}, {"nodes": None}, {"node": False}, {"nodes": False, "graph": "g"}):
+        run.wire.refused("resync", args, "invalid_argument", f"resync {args}")
+
+
 def replay(run):
     """`docs/cardo-wire-v3.md` §11: events.subscribe {after} replays from the bounded ring."""
     path = run.socket_path
@@ -264,13 +283,15 @@ def replay(run):
     check(live[3]["cursor"] > result["cursor"], "the live receipt follows the replay", live[3])
     resumed.close()
     # A resume at newest replays nothing and still goes live.
-    newest = run.wire.ok("resync")["result"]["cursor"]
+    whole = run.wire.ok("resync")["result"]
+    newest = whole["cursor"]
     current, result = _resume(path, doc, newest)
     check(result["replayed"] == 0, "a resume at the newest cursor replays nothing", result)
     run.commit(doc, "r5")
     arrived = _receipts(current, 1, "a resume at newest still delivers the next live receipt")
     check(arrived[0]["cursor"] > newest, "the delivered receipt is new", arrived)
     current.close()
+    _resync_without_nodes(run)
     # 3. Off the ring: refused lag with details; the connection stays usable.
     wire = Wire(path)
     try:

@@ -141,6 +141,17 @@ enum SubscribeSnapshot {
     None,
     Query(String),
 }
+/// What a snapshot read covers, and so what the adapter checks before it.
+enum SnapshotRead {
+    /// Every graph, after the adapter checked that current results hold.
+    Whole,
+    /// `Whole`, for a caller that drops the graphs' nodes.
+    WithoutNodes,
+    /// Every graph, after the check for this one alone.
+    Graph(String),
+    /// Every graph, with no check.
+    Unprepared,
+}
 struct SubscriptionRegistration {
     id: Uuid,
     closed: Sender<Uuid>,
@@ -175,7 +186,7 @@ enum OwnerMessage {
         response: Sender<Result<ResumeParts, AdmissionRefusal>>,
     },
     Snapshot {
-        observation: Option<Option<String>>,
+        observation: SnapshotRead,
         response: Sender<Result<ServiceSnapshot, DispatchFailure>>,
     },
     Registry {
@@ -586,16 +597,16 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 observation,
             } => {
                 let result = match observation {
-                    Some(None) => self.snapshot(),
-                    Some(Some(graph)) => {
-                        self.adapter
-                            .before_graph_snapshot(&graph)
-                            .and_then(|changes| {
-                                self.capture_all(changes, None);
-                                self.snapshot_prepared()
-                            })
-                    }
-                    None => self.snapshot_prepared(),
+                    SnapshotRead::Whole => self.snapshot(),
+                    SnapshotRead::WithoutNodes => self.snapshot_without_nodes(),
+                    SnapshotRead::Graph(graph) => self
+                        .adapter
+                        .before_graph_snapshot(&graph)
+                        .and_then(|changes| {
+                            self.capture_all(changes, None);
+                            self.snapshot_prepared()
+                        }),
+                    SnapshotRead::Unprepared => self.snapshot_prepared(),
                 };
                 let _ = response.send(result);
             }

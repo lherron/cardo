@@ -67,7 +67,7 @@ fn location(root: &Path, addr: &Address, graph: &str) -> Result<PathBuf, Fail> {
                 )));
             }
         };
-        let state = session.read("resync", json!({}), owner.as_deref())?.result;
+        let state = session.resync(owner.as_deref())?;
         if state["graphs"].get(graph).is_some() {
             return Err(Fail::Refused(refusal(
                 "graph_open",

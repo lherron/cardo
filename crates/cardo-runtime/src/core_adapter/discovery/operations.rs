@@ -712,7 +712,16 @@ pub(super) fn built_ins() -> Vec<BuiltIn> {
             None,
             Read,
             "every open document and the event cursor they were read at",
-            object(&[], &[]),
+            object(
+                &[(
+                    "nodes",
+                    flag(
+                        "false leaves out each document's nodes: the answer is then small \
+                         however large the documents are. True by default",
+                    ),
+                )],
+                &[],
+            ),
             object(
                 &[
                     ("cursor", out_count()),

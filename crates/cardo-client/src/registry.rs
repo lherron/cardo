@@ -81,6 +81,16 @@ impl Entry {
         })
     }
 
+    /// Arguments for a `resync` whose caller reads no nodes: they are left
+    /// out of the answer since protocol 3.14, and an older kernel takes none.
+    pub(crate) fn resync_args(&self) -> Value {
+        if self.protocol >= Some((3, 14)) {
+            json!({"nodes": false})
+        } else {
+            json!({})
+        }
+    }
+
     /// Refuses a kernel whose major version differs from the CLI's, with one
     /// line that says which side is older and what moves it (§10). A newer
     /// or older minor is fine.

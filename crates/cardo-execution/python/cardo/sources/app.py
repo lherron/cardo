@@ -81,7 +81,7 @@ def read(config, cursor, limit):
         query = source['query']
         graph = query.get('graph')
         if graph is None:
-            graphs = client.call('resync')['graphs']
+            graphs = client._open_graphs()
             if len(graphs) != 1:
                 raise Refusal('graph_required', 'query source needs one graph',
                               'set source.query.graph to a graph of the source owner')

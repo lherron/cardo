@@ -93,7 +93,7 @@ impl Session {
             return Ok(graph.clone());
         }
         let owner = self.owner()?;
-        let resync = self.read("resync", json!({}), owner.as_deref())?.result;
+        let resync = self.resync(owner.as_deref())?;
         let graphs: Vec<String> = resync["graphs"]
             .as_object()
             .map(|graphs| graphs.keys().cloned().collect())
@@ -196,6 +196,13 @@ impl Session {
     /// repeat, exit 1.
     pub fn read(&mut self, op: &str, args: Value, owner: Option<&str>) -> Result<Reply, Fail> {
         self.call_target(op, args, owner, false, None)
+    }
+
+    /// `resync` for a caller that reads no nodes: a kernel older than
+    /// protocol 3.14 sends them anyway.
+    pub fn resync(&mut self, owner: Option<&str>) -> Result<Value, Fail> {
+        let args = self.entry.resync_args();
+        Ok(self.read("resync", args, owner)?.result)
     }
 
     /// A request that may change something: a lost reply is exit 7.

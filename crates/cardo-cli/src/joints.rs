@@ -173,7 +173,7 @@ pub fn check(s: &mut Session, words: &[String]) -> Result<(), Fail> {
     let graphs: Vec<String> = if let Some(g) = &s.addr.graph {
         vec![g.clone()]
     } else {
-        s.read("resync", json!({}), owner.as_deref())?.result["graphs"]
+        s.resync(owner.as_deref())?["graphs"]
             .as_object()
             .into_iter()
             .flatten()
