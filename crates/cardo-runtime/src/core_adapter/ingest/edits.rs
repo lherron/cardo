@@ -430,7 +430,7 @@ pub(super) fn isolation_units<D: Rules>(
     let mut edge = |index: usize, value: &Value| {
         let other = KeyedTarget::from_value(value)
             .as_ref()
-            .and_then(&keyed)
+            .and_then(keyed)
             .or_else(|| value.as_str().and_then(|id| by_id.get(id).copied()));
         if let Some(other) = other {
             join(&mut parents, index, other);
