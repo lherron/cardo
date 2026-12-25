@@ -69,16 +69,20 @@ impl Default for OwnerControl {
     }
 }
 
+fn owner_graphs_directory(graphs: &Path, owner: &str) -> PathBuf {
+    graphs
+        .parent()
+        .unwrap_or(graphs)
+        .join("owners")
+        .join(owner)
+        .join("graphs")
+}
+
 impl OwnerControl {
     /// The directory `owner` should save its graphs in, where
     /// `cardo graphs move` finds them while the kernel is down.
     pub fn graphs_directory(&self, owner: &str) -> PathBuf {
-        self.graphs
-            .parent()
-            .unwrap_or(&self.graphs)
-            .join("owners")
-            .join(owner)
-            .join("graphs")
+        owner_graphs_directory(&self.graphs, owner)
     }
 
     /// The idempotency keys for an owner built by hand, to pass to
