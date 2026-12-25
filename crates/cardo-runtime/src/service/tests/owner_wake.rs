@@ -1,12 +1,18 @@
 use super::*;
 
+/// How long a test waits for something that must happen. It is no
+/// measurement: a stalled machine only makes the test slower.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// An owner that never wakes by itself while a test runs: its idle tick is an
+/// hour, so whatever woke it was the wake or the deadline under test.
 fn idle_config() -> RuntimeConfig {
     RuntimeConfig {
         command_capacity: 64,
         subscription_capacity: 64,
         subscription_bytes: DEFAULT_SUBSCRIPTION_BYTES,
         terminal_tombstone_capacity: NonZeroUsize::new(64).unwrap(),
-        control_poll_millis: 1000,
+        control_poll_millis: 3_600_000,
         ring_events: DEFAULT_RING_EVENTS,
         ring_bytes: DEFAULT_RING_BYTES,
     }
@@ -54,7 +60,7 @@ fn parked_owner_wakes_for_work_and_lifecycle_completions() {
     );
     let client = owner.client(ClientRole::Owner);
     let pending = client.request(operation("pending")).unwrap();
-    let (work, sender) = work_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let (work, sender) = work_rx.recv_timeout(PATIENCE).unwrap();
     // Complete only after dispatch returned and the owner parked, so an
     // immediate completion drained at the loop head cannot hide polling.
     thread::sleep(Duration::from_millis(20));
@@ -66,11 +72,7 @@ fn parked_owner_wakes_for_work_and_lifecycle_completions() {
             result: Ok(json!("done")),
         })
         .unwrap();
-    let reply = pending
-        .reply
-        .receiver
-        .recv_timeout(Duration::from_millis(200))
-        .unwrap();
+    let reply = pending.reply.receiver.recv_timeout(PATIENCE).unwrap();
     assert!(matches!(
         reply.outcome,
         RequestOutcome::Command(CommandOutcome::Succeeded { .. })
@@ -81,7 +83,7 @@ fn parked_owner_wakes_for_work_and_lifecycle_completions() {
     );
 
     let pending = client.request(Request::ActorReset).unwrap();
-    let sender = lifecycle_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let sender = lifecycle_rx.recv_timeout(PATIENCE).unwrap();
     thread::sleep(Duration::from_millis(20));
     let sent = Instant::now();
     sender
@@ -93,11 +95,7 @@ fn parked_owner_wakes_for_work_and_lifecycle_completions() {
             uncertain: vec![],
         })))
         .unwrap();
-    let reply = pending
-        .reply
-        .receiver
-        .recv_timeout(Duration::from_millis(200))
-        .unwrap();
+    let reply = pending.reply.receiver.recv_timeout(PATIENCE).unwrap();
     assert!(matches!(
         reply.outcome,
         RequestOutcome::Lifecycle(LifecycleOutcome::Reset(_))
@@ -114,7 +112,7 @@ fn parked_owner_wakes_for_work_and_lifecycle_completions() {
         }))
         .unwrap();
     lifecycle_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(PATIENCE)
         .unwrap()
         .send(Ok(LifecycleCompletion::Stopped(ParticipantStopped {
             retired_generation: 2,
@@ -123,11 +121,7 @@ fn parked_owner_wakes_for_work_and_lifecycle_completions() {
             uncertain: vec![],
         })))
         .unwrap();
-    shutdown
-        .reply
-        .receiver
-        .recv_timeout(Duration::from_millis(200))
-        .unwrap();
+    shutdown.reply.receiver.recv_timeout(PATIENCE).unwrap();
     owner.join().unwrap();
 }
 
@@ -135,8 +129,9 @@ struct WakingAdapter {
     inner: ScriptAdapter,
     installed: Sender<OwnerWaker>,
     pending: Receiver<()>,
+    /// Set by the poll that answers the wake, so the two never share a poll.
     deadline: Option<Instant>,
-    polled: Sender<Instant>,
+    polled: Sender<(Instant, Option<Instant>)>,
 }
 impl DispatchAdapter for WakingAdapter {
     fn set_owner_waker(&mut self, waker: OwnerWaker) {
@@ -178,12 +173,11 @@ impl DispatchAdapter for WakingAdapter {
     }
     fn poll_changes(&mut self) -> Result<AdapterPollReport, DispatchFailure> {
         let now = Instant::now();
-        let due = self.deadline.is_some_and(|at| at <= now);
-        if self.pending.try_recv().is_ok() || due {
-            if due {
-                self.deadline = None;
-            }
-            self.polled.send(now).unwrap();
+        if self.pending.try_recv().is_ok() {
+            self.deadline = Some(now + Duration::from_millis(20));
+            self.polled.send((now, None)).unwrap();
+        } else if self.deadline.is_some_and(|at| at <= now) {
+            self.polled.send((now, self.deadline.take())).unwrap();
         }
         self.inner.poll_changes()
     }
@@ -201,20 +195,19 @@ fn adapter_wake_and_deadline_preempt_idle_tick_even_under_requests() {
         let (installed, wakers) = crossbeam_channel::bounded(1);
         let (pending, work) = crossbeam_channel::unbounded();
         let (polled, polls) = crossbeam_channel::unbounded();
-        let deadline = Instant::now() + Duration::from_millis(150);
         let owner = RuntimeOwner::start(
             WakingAdapter {
                 inner: ScriptAdapter,
                 installed,
                 pending: work,
-                deadline: Some(deadline),
+                deadline: None,
                 polled,
             },
             Arc::new(HoldExecutor),
             Box::new(Lifecycle(Arc::new(AtomicUsize::new(0)))),
             idle_config(),
         );
-        let waker = wakers.recv_timeout(Duration::from_secs(2)).unwrap();
+        let waker = wakers.recv_timeout(PATIENCE).unwrap();
         let client = owner.client(ClientRole::Tui);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flood = traffic.then(|| {
@@ -237,11 +230,11 @@ fn adapter_wake_and_deadline_preempt_idle_tick_even_under_requests() {
         for _ in 0..100 {
             waker.wake();
         }
-        let woke = polls.recv_timeout(Duration::from_millis(200)).unwrap();
+        let (woke, deadline) = polls.recv_timeout(PATIENCE).unwrap();
         assert!(woke >= sent);
-        let fired = polls.recv_timeout(Duration::from_millis(300)).unwrap();
-        assert!(fired >= deadline);
-        assert!(fired.duration_since(deadline) < Duration::from_millis(200));
+        assert_eq!(deadline, None, "the wake is polled first");
+        let (fired, deadline) = polls.recv_timeout(PATIENCE).unwrap();
+        assert!(fired >= deadline.expect("the deadline is polled next"));
         stop.store(true, Ordering::SeqCst);
         if let Some(flood) = flood {
             flood.join().unwrap();
@@ -256,9 +249,9 @@ fn ingest_wakers_cloned_before_owner_start_notify_after_installation() {
     let early = bindings.waker();
     let (sender, receiver) = crossbeam_channel::bounded(1);
     bindings.set_owner_waker(OwnerWaker { sender });
-    receiver.recv_timeout(Duration::from_millis(200)).unwrap();
+    receiver.recv_timeout(PATIENCE).unwrap();
     assert!(early.wake("doc", "feed"));
-    receiver.recv_timeout(Duration::from_millis(200)).unwrap();
+    receiver.recv_timeout(PATIENCE).unwrap();
     assert_eq!(bindings.posted_wakes(), vec![("doc".into(), "feed".into())]);
 }
 
@@ -331,7 +324,7 @@ fn source_spawn_failure_notifies_status_without_ingest_hint() {
             updated.send(()).unwrap();
         }),
     );
-    updates.recv_timeout(Duration::from_secs(2)).unwrap();
+    updates.recv_timeout(PATIENCE).unwrap();
     let events: Vec<_> = source.updates().collect();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].state, "restarting");
