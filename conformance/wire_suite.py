@@ -62,7 +62,7 @@ from wire_resources import attachable_types, resources
 from wire_restart import perf, restart
 from wire_routing import owners, routing
 from wire_seat_fixture import SEATS_DOC, SeatHost, _minutes, _seats
-from wire_transport import ATTRIBUTION, PROTOCOL_MINOR, Stream, V, Vocab, Wire, break_proxy
+from wire_transport import ATTRIBUTION, PROTOCOL_MINOR, Stream, V, Vocab, Wire, break_proxy, use_bin_dir
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
@@ -267,6 +267,10 @@ def main():
                              "to grade across several hosts of one build and flags, each socket in its own "
                              "directory: each host runs its share of the classes one at a time")
     parser.add_argument("--workdir", required=True)
+    parser.add_argument("--bin-dir",
+                        help="holds the hosts the suite starts itself (cardo-proof, cardo-ui and, for "
+                             "--prove-red, cardo-proof-redproof): this checkout's target/debug unless given, "
+                             "~/.cargo/bin for the installed ones")
     parser.add_argument("--artifact-dir", default=os.path.join(REPO, "var", "ingest-e2e"),
                         help="where the ingest class writes its <timestamp>.json")
     parser.add_argument("--class", dest="only", action="append", help="run only this class or cell (repeatable)")
@@ -277,6 +281,8 @@ def main():
                         help="wire protocol (3)")
     args = parser.parse_args()
     args.socket = args.sockets[0] if args.sockets else None
+    if args.bin_dir:
+        use_bin_dir(args.bin_dir)
     if len({os.path.dirname(os.path.realpath(path)) for path in args.sockets}) < len(args.sockets):
         parser.error("each --socket needs its own directory (the red leg's break proxies listen beside it)")
     os.makedirs(args.workdir, exist_ok=True)

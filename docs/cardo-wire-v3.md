@@ -987,7 +987,7 @@ The class runs on `cardo-proof`, and its checks cover the list in `cardo-ingest-
 
 A feed written in Rust (`LedgerIngest`) that resumes after a restart loses no fact, and resumes rather than resets. [`cardo-projections-v1.md`](cardo-projections-v1.md) §8 owns that claim. The class restarts `cardo-proof serve --ledger PATH`, with its binding `proofseat` (the model of §23), in the middle of a feed, and compares the projection with the ledger.
 
-**Host breaks.** `skip_sweep`, `snapshot_pages`, `more_means_caught_up` and `no_span` are breaks inside the host. The class serves `target/debug/cardo-proof-redproof`, which is `cardo-proof` built with its `redproof` feature, with `CARDO_RUNTIME_BREAK` and `CARDO_PROOF_BREAK` naming the mode. `break_proxy.py` then forwards everything unchanged. The three breaks of §28.1 use the same build and `CARDO_RUNTIME_BREAK` only.
+**Host breaks.** `skip_sweep`, `snapshot_pages`, `more_means_caught_up` and `no_span` are breaks inside the host. The class serves `cardo-proof-redproof` from `wire_suite.py --bin-dir` (`target/debug` unless given), which is `cardo-proof` built with its `redproof` feature, with `CARDO_RUNTIME_BREAK` and `CARDO_PROOF_BREAK` naming the mode. `break_proxy.py` then forwards everything unchanged. The three breaks of §28.1 use the same build and `CARDO_RUNTIME_BREAK` only.
 
 ## 21. Rebuilt projections equal the live one (class `rebuild_live`)
 

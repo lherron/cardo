@@ -92,8 +92,6 @@ class SeatHost:
             name += "-redproof"
             self.env.update(CARDO_RUNTIME_BREAK=run.break_mode, CARDO_PROOF_BREAK=run.break_mode)
         self.binary = reference_binary(name)
-        if not os.path.exists(self.binary):
-            raise RuntimeError(f"no {self.binary}: build it before this class")
         self.host = self.wire = None
 
     def seats(self, *args):

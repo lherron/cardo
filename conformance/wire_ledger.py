@@ -48,8 +48,6 @@ def durable(run):
     restart from the ledger's own {incarnation, seq} cursor; the kernel's
     ring source still refuses lag."""
     binary = reference_binary(run.p.host_binary)
-    if not os.path.exists(binary):
-        raise RuntimeError(f"no {binary}: build it before the durable class")
     # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
     work = tempfile.mkdtemp(prefix="cardo-durable.", dir="/tmp")
     host_socket = os.path.join(work, "host.sock")
@@ -202,8 +200,6 @@ def subscriptions(run):
     and how far behind, shows a stalled handler's state, last error and
     retries, and shows a dormant must-see consumer as the fence holder."""
     binary = reference_binary(run.p.host_binary)
-    if not os.path.exists(binary):
-        raise RuntimeError(f"no {binary}: build it before the subscriptions class")
     # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
     work = tempfile.mkdtemp(prefix="cardo-subs.", dir="/tmp")
     host_socket = os.path.join(work, "host.sock")
@@ -376,8 +372,6 @@ def cause(run):
     cursored handler, is carried on the receipt and on ingest.settled, and a
     ledger-form cause reads back to the ledger row it names."""
     binary = reference_binary(run.p.host_binary)
-    if not os.path.exists(binary):
-        raise RuntimeError(f"no {binary}: build it before the cause class")
     # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
     work = tempfile.mkdtemp(prefix="cardo-cause.", dir="/tmp")
     host_socket = os.path.join(work, "host.sock")

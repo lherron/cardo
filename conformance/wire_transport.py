@@ -210,5 +210,19 @@ def repo_root():
     return REPO
 
 
+# Where the hosts the suite starts for itself come from: wire_suite.py
+# --bin-dir. None is this checkout's target/debug.
+_bin_dir = None
+
+
+def use_bin_dir(path):
+    global _bin_dir
+    _bin_dir = os.path.abspath(path)
+
+
 def reference_binary(name):
-    return os.path.join(repo_root(), "target", "debug", name)
+    """The host binary `name`, which must exist. An absolute name is itself."""
+    binary = os.path.join(_bin_dir or os.path.join(repo_root(), "target", "debug"), name)
+    if not os.path.exists(binary):
+        raise RuntimeError(f"no {binary}: build it, or name the directory that holds it with --bin-dir")
+    return binary

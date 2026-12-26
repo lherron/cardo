@@ -40,8 +40,6 @@ def restart(run):
     resume naming the old one is refused lag although its cursor lies on the
     new process's ring."""
     binary = reference_binary(run.p.host_binary)
-    if not os.path.exists(binary):
-        raise RuntimeError(f"no {binary}: build it before the restart class")
     # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
     work = tempfile.mkdtemp(prefix="cardo-restart.", dir="/tmp")
     host_socket = run.p.host_socket(work)
@@ -152,8 +150,6 @@ def perf(run):
         a, b = _perf_leg(run, run.socket_path)
     else:
         binary = reference_binary(p.host_binary + "-redproof")
-        if not os.path.exists(binary):
-            raise RuntimeError(f"no {binary}: build it before proving perf red")
         # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
         work = tempfile.mkdtemp(prefix="cardo-perf.", dir="/tmp")
         host_socket = os.path.join(work, "host.sock")

@@ -91,12 +91,12 @@ class Profile:
     # flat arguments names the code its unknown keys draw instead.
     QUERY_FENCE_REFUSAL = "invalid_target"
     # The restart class (`docs/cardo-wire-v3.md` §12) starts and restarts its own host from
-    # target/debug/<host_binary>; a target the suite cannot start grades N/A.
+    # <--bin-dir>/<host_binary>; a target the suite cannot start grades N/A.
     host_binary = None
     # The durable class (`docs/cardo-wire-v3.md` §13) serves its host with `--ledger PATH`
     # and writes that ledger with `<host_binary> ledger`; False grades N/A.
     serves_ledger = False
-    # The suite holds target/debug/<host_binary>-redproof (the justfile's
+    # --bin-dir holds <host_binary>-redproof (the justfile's
     # conformance recipe builds it), so a class can serve it under a host break.
     redproof_host = False
 

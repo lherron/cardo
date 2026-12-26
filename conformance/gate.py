@@ -171,7 +171,8 @@ def main():
         short = f"3{target[-2:]}" + ("r" if red_logs else "")  # 3do, 3uir, ...
         argv = [proof, "serve", "--routed"] if target == "cardo" else [ui]
         sockets = serve(short, count, argv)
-        command = [sys.executable, os.path.join(HERE, "wire_suite.py"), "--target", target]
+        command = [sys.executable, os.path.join(HERE, "wire_suite.py"), "--target", target,
+                   "--bin-dir", args.bin_dir]
         for path in sockets:
             command += ["--socket", path]
         command += ["--workdir", os.path.join(args.work, short)]

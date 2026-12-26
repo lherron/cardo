@@ -142,7 +142,7 @@ class Host:
 
 
 # Breaks a host carries only in its redproof build (cardo-proof's `redproof`
-# feature, projections v1 §8): the class serves target/debug/<host>-redproof
+# feature, projections v1 §8): the class serves <--bin-dir>/<host>-redproof
 # with CARDO_RUNTIME_BREAK and CARDO_PROOF_BREAK naming the mode, and
 # break_proxy forwards unchanged. Every other mode is the proxy's own.
 HOST_BREAKS = {"skip_sweep", "snapshot_pages", "more_means_caught_up", "no_span"}

@@ -34,8 +34,6 @@ def ingest_ledger(run):
     restarted, it resumes from the cursor its commits wrote into the document,
     not a reset, and every row's key is present after catch-up."""
     binary = reference_binary(run.p.host_binary)
-    if not os.path.exists(binary):
-        raise RuntimeError(f"no {binary}: build it before the ingest_ledger class")
     # Under /tmp: the socket path stays inside AF_UNIX's 104 bytes.
     work = tempfile.mkdtemp(prefix="cardo-seats.", dir="/tmp")
     host_socket = os.path.join(work, "host.sock")
