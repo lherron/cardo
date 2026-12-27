@@ -37,11 +37,10 @@ import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROTOCOL_MINOR = 14
 
 sys.path.insert(0, HERE)
 import harness  # noqa: E402
-from harness import Red, check  # noqa: E402
+from harness import PROTOCOL_MINOR, Red, check  # noqa: E402
 
 
 class Wire(harness.Wire):

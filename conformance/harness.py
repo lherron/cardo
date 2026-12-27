@@ -15,6 +15,9 @@ import sys
 import threading
 import time
 
+# Keep the expected wire version independent of the host under test.
+PROTOCOL_MINOR = 14
+
 
 class Red(Exception):
     """An assertion that does not hold."""

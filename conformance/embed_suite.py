@@ -20,9 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import discovery_suite as discovery
 import reload_suite as reloads
-from harness import Wire, Red, check, listening, wait_for
-
-PROTOCOL_MINOR = 14
+from harness import PROTOCOL_MINOR, Wire, Red, check, listening, wait_for
 
 CLASSES = ('record', 'standard_ops', 'surface', 'log', 'reload')
 

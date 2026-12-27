@@ -7,15 +7,13 @@ import sys
 import threading
 import time
 
-from harness import check
+from harness import PROTOCOL_MINOR, check
 import harness
 from attribution import identify
 
 
 ATTRIBUTION = identify("cardo-wire-suite", "cardo-wire-suite")
 
-
-PROTOCOL_MINOR = 14
 
 class Vocab:
     """Protocol 3 spellings used by the suite and its product profiles."""
