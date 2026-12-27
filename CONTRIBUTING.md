@@ -20,6 +20,32 @@ Build with `cargo build --workspace --locked`. Before you send a change, run bot
 
 The recipes run their compile and test steps through a command named `rbuild` when one is on `PATH`. It is an optional remote-build accelerator. Without it they run here, through `scripts/rbuild-local.sh`, with the same result.
 
+## Reporting checks
+
+In the change description, task result and delivery reply, copy one line per
+check from `scripts/report_check.py`. Keep local results separate from CI.
+Use the full commit you intend to report, even if the branch moves.
+
+```sh
+sha=$(git rev-parse HEAD)
+logs=$(mktemp -d)
+python3 scripts/report_check.py "$sha" local "$logs/verify.log" just verify
+python3 scripts/report_check.py "$sha" local "$logs/conformance.log" just conformance
+python3 scripts/report_check.py "$sha" ci "$run_id"
+```
+
+Start local checks in a clean checkout with fresh log paths outside the tree.
+Run the check itself in the foreground. A launcher, poll or pipeline can exit
+zero while the check fails. The first line is PENDING. Use the final line
+only after the command exits and the checkout still matches. Keep the log
+with the report. For CI, use the numeric Actions run ID from the run URL and
+an authenticated GitHub CLI. Only Cardo's `ci` workflow at the requested
+commit with `completed/success` earns PASS.
+
+Only PASS exits zero. Report unfinished checks as pending and missing,
+cancelled or mismatched evidence as inconclusive. Recheck the same run
+before updating a pending result. No need to wait on unrelated runs.
+
 ## Windows
 
 On Windows, `just verify` and `just install` build natively for `x86_64-pc-windows-msvc`. You need rustup's MSVC toolchain, Visual Studio 2022 Build Tools with the C++ workload and a Windows SDK, cargo-nextest and cargo-machete.
