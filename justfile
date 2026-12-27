@@ -61,6 +61,12 @@ _lattice-describe:
 # until it is stopped (`cardo cardo-ui stop`) and started again.
 
 # Install the CLI, proof driver, and UI reference host.
+[unix]
+install: _lattice-describe && _place-cli _place-proof _place-ui
+    {{rbuild}} --mac --pull {{bin_release}}/cardo --pull {{bin_release}}/cardo-proof --pull {{bin_release}}/cardo-ui cargo build --release --locked -p cardo-cli -p cardo-proof -p cardo-ui
+
+# Install the CLI, proof driver, and UI reference host.
+[windows]
 install: install-cli install-proof install-ui
 
 # Install the cardo CLI (docs/cardo-lattice-v1.md §5): `cardo <mount> <verb> …`
@@ -69,8 +75,11 @@ install: install-cli install-proof install-ui
 
 # Install the CLI, Python interpreter environment, and wire conformance suite.
 [unix]
-install-cli prefix=cargo_prefix python=`command -v python3`: _lattice-describe
+install-cli prefix=cargo_prefix python=`command -v python3`: _lattice-describe && (_place-cli prefix python)
     {{rbuild}} --mac --pull {{bin_release}}/cardo cargo build --release --locked -p cardo-cli
+
+[unix]
+_place-cli prefix=cargo_prefix python=`command -v python3`:
     install -d {{prefix}}/bin {{prefix}}/lib/cardo/conformance
     install -m 0755 {{bin_release}}/cardo {{prefix}}/bin/cardo
     # The interpreter `cardo serve DIR` and the directories it loads start
@@ -115,8 +124,11 @@ node-update prefix=cargo_prefix:
 
 # Install the end-to-end proof driver; run it as `cardo-proof [--out DIR]`.
 [unix]
-install-proof prefix=cargo_prefix python=`command -v python3`:
+install-proof prefix=cargo_prefix python=`command -v python3`: && (_place-proof prefix python)
     {{rbuild}} --mac --pull {{bin_release}}/cardo-proof cargo build --release --locked -p cardo-proof
+
+[unix]
+_place-proof prefix=cargo_prefix python=`command -v python3`:
     install -d {{prefix}}/bin
     install -m 0755 {{bin_release}}/cardo-proof {{prefix}}/bin/cardo-proof
     {{prefix}}/bin/cardo-proof install-python {{prefix}}/lib/cardo-proof {{python}}
@@ -131,8 +143,11 @@ install-proof prefix=cargo_prefix python=`python3 -c 'import sys; print(sys.exec
 
 # Install the protocol 3 UI reference app beside cardo-proof.
 [unix]
-install-ui prefix=cargo_prefix:
+install-ui prefix=cargo_prefix: && (_place-ui prefix)
     {{rbuild}} --mac --pull {{bin_release}}/cardo-ui cargo build --release --locked -p cardo-ui
+
+[unix]
+_place-ui prefix=cargo_prefix:
     install -d {{prefix}}/bin
     install -m 0755 {{bin_release}}/cardo-ui {{prefix}}/bin/cardo-ui
 
