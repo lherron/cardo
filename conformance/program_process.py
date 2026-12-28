@@ -2,7 +2,6 @@ from pathlib import Path
 import json
 import os
 import re
-import shutil
 import signal
 import socket
 import subprocess
@@ -50,6 +49,19 @@ def kill_if_running(pid):
         pass
 
 
+def install_executable(path, source):
+    # Another process writes the file. The gates are threads of this one, and a
+    # process that another gate starts would briefly inherit our open write
+    # handle; until it lets go, Linux refuses to run the file (ETXTBSY).
+    subprocess.run(['install', '-m', '755', str(source), str(path)], check=True)
+
+
+def install_script(path, text):
+    source = path.with_name(path.name + '.source')
+    source.write_text(text)
+    install_executable(path, source)
+
+
 def appended(path):
     # The records a running program has finished appending. It may be halfway
     # through the last line, so a line counts only once it has its newline.
@@ -80,8 +92,7 @@ class Host:
         child_env = dict(env or suite.env)
         if raw:
             wrapper = self.dir / 'raw-interpreter'
-            wrapper.write_text('#!/bin/sh\nexec \"' + sys.executable + '\" -m probe_program\n')
-            wrapper.chmod(0o755)
+            install_script(wrapper, '#!/bin/sh\nexec "' + sys.executable + '" -m probe_program\n')
             child_env['CARDO_PROOF_PYTHON'] = str(wrapper)
         self.child = subprocess.Popen(args, env=child_env, stdout=self.log, stderr=subprocess.PIPE if blocked_stderr else self.log)
         assert eventually(lambda: self.listening() or self.child.poll() is not None), 'host setup timeout'
@@ -276,11 +287,10 @@ if __name__ == '__main__':
         lib = prefix / 'lib/cardo-proof'
         (prefix / 'bin').mkdir(parents=True, exist_ok=True)
         binary = prefix / 'bin/cardo-proof'
-        shutil.copy2(self.binary, binary)
+        install_executable(binary, self.binary)
         marker = prefix / 'marker'
         wrapper = prefix / 'interpreter'
-        wrapper.write_text('#!/bin/sh\necho ran >> "' + str(marker) + '"\nexec "' + sys.executable + '" "$@"\n')
-        wrapper.chmod(0o755)
+        install_script(wrapper, '#!/bin/sh\necho ran >> "' + str(marker) + '"\nexec "' + sys.executable + '" "$@"\n')
         # Installed through a symlink, as a package manager's stable path is.
         link = prefix / 'interpreter-link'
         link.unlink(missing_ok=True)
