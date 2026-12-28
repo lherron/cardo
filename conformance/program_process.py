@@ -41,6 +41,15 @@ def alive(pid):
     return True
 
 
+def kill_if_running(pid):
+    # Cleanup must not raise when the process exits first: that would hide the
+    # failed assertion and skip the cleanup after it.
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 class Host:
     # A program says it is alive at most once a second, so a 2.5 s deadline
     # leaves a loaded machine 1.5 s.
@@ -163,7 +172,7 @@ if __name__ == '__main__':
                 h.child.wait()
                 assert eventually(lambda: not alive(pid), 2), 'G1 no program process after host death'
             finally:
-                if pid and alive(pid): os.kill(pid, signal.SIGKILL)
+                if pid: kill_if_running(pid)
                 h.close()
         if not broken:
             for mode in ['stderr', 'exception']:
@@ -175,7 +184,7 @@ if __name__ == '__main__':
                 try:
                     assert eventually(lambda: not alive(pid), 2), 'G1 EOF exit survives undrained stderr and traceback'
                 finally:
-                    if alive(pid): os.kill(pid, signal.SIGKILL)
+                    kill_if_running(pid)
                     h.close()
         for raw in [False, True]:
             h = Host(self, 'wait', deadline=0, raw=raw)
@@ -221,9 +230,7 @@ if __name__ == '__main__':
                 assert eventually(lambda: not alive(pid), 2), f'G1 child {action}: child is gone'
             finally:
                 if child_file.exists():
-                    pid = json.loads(child_file.read_text())
-                    if alive(pid):
-                        os.kill(pid, signal.SIGKILL)
+                    kill_if_running(json.loads(child_file.read_text()))
                 h.close()
 
     def g2(self, broken):
