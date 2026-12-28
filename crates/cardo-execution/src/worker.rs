@@ -835,16 +835,34 @@ fn environment_caller() -> Option<String> {
         .find(|value| valid_caller(value))
 }
 
+#[cfg(not(windows))]
+fn stdin_is_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal()
+}
+
+/// Whether stdin is a console. `IsTerminal` also asks a pipe for its name, to
+/// recognise an MSYS terminal, and Windows holds that question for as long as
+/// anything is reading the same pipe, a child that inherited it included.
+/// `GetConsoleMode` answers at once.
+#[cfg(windows)]
+fn stdin_is_terminal() -> bool {
+    use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE};
+    let mut mode = 0;
+    // SAFETY: `mode` outlives the call, and a missing or closed handle is
+    // answered with failure.
+    unsafe { GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mut mode) != 0 }
+}
+
 /// Who this process calls as: its component, the caller its environment names,
 /// then `tty` or `unknown`.
 pub fn resolve_caller() -> String {
-    use std::io::IsTerminal;
     COMPONENT
         .get()
         .cloned()
         .or_else(environment_caller)
         .unwrap_or_else(|| {
-            if std::io::stdin().is_terminal() {
+            if stdin_is_terminal() {
                 "tty"
             } else {
                 "unknown"

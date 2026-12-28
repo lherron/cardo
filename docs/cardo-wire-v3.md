@@ -201,7 +201,7 @@ On a kernel with no client write operation and no generic type, `batch` runs beh
 
 **Naming the caller.**
 
-- A client library that is given no caller resolves one, in this order: the component name the process declared (Rust only, next point), `CARDO_CALLER`, `PRAESIDIUM_CALLER`, `ASP_HANDLE`, then `tty` or `unknown`. It passes over an environment value that the log would call `invalid`. This holds for the `cardo` CLI, `cardo_client` and Python's `cardo.live.Client`. Set `CARDO_CALLER` to name your own program; the other two variables are older names.
+- A client library that is given no caller resolves one, in this order: the component name the process declared (Rust only, next point), `CARDO_CALLER`, `PRAESIDIUM_CALLER`, `ASP_HANDLE`, then `tty` or `unknown`. It passes over an environment value that the log would call `invalid`. This holds for the `cardo` CLI, `cardo_client` and Python's `cardo.live.Client`. Set `CARDO_CALLER` to name your own program; the other two variables are older names. On Windows a Rust client says `tty` only for a real console, so in a Git Bash (MSYS) terminal window it says `unknown`.
 - A Rust host declares its component with `cardo_runtime::declare_component("component-name")` before it starts workers.
 - A child process that cardo starts never inherits `CARDO_CALLER`, because a program that knows only the older name could not override it. It gets the host's component in `PRAESIDIUM_CALLER`. If the host declared none and was itself started with `CARDO_CALLER`, the child gets that caller in `PRAESIDIUM_CALLER`. Otherwise it inherits the two older variables as they are. A host starts its other children with `cardo_runtime::component_command(program)` for the same effect.
 
