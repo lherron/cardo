@@ -3,7 +3,7 @@ import os
 import socket
 import threading
 
-from program_process import Host, eventually
+from program_process import Host, appended, eventually
 
 
 class Proxy:
@@ -147,9 +147,7 @@ class Raw:
 
 def records(host):
     path = host.dir / 'config.json.ndjson'
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return appended(path) if path.exists() else []
 
 
 def wire_host(suite, mode, deadline=0, proxy=None, **config):

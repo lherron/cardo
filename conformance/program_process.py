@@ -50,6 +50,12 @@ def kill_if_running(pid):
         pass
 
 
+def appended(path):
+    # The records a running program has finished appending. It may be halfway
+    # through the last line, so a line counts only once it has its newline.
+    return [json.loads(line) for line in path.read_text().split('\n')[:-1]]
+
+
 class Host:
     # A program says it is alive at most once a second, so a 2.5 s deadline
     # leaves a loaded machine 1.5 s.
@@ -206,7 +212,7 @@ if __name__ == '__main__':
             assert first and first['backoff_ms'] == 1000, 'G1 exit backoff starts at one second'
             second = eventually(lambda: s if (s := h.status())['restarts'] >= 1 and s['reason'] == 'exited' else None)
             assert second and second['backoff_ms'] >= 2000, 'G1 restart grows backoff'
-            runs = [json.loads(line) for line in (h.dir / 'config.json.runs').read_text().splitlines()]
+            runs = appended(h.dir / 'config.json.runs')
             assert runs[-1]['pid'] != runs[0]['pid'], 'G1 restart replaces pid'
             assert runs[-1]['config']['incarnation'] == 'fresh', 'G1 config factory refreshes each spawn'
         finally: h.close()
