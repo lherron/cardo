@@ -28,15 +28,17 @@ struct Signal {
     started: bool,
     done: bool,
 }
-/// Tells a [`Long`](crate::Long) handler to stop, on a cancel or a timeout.
+/// Tells a [`Long`](crate::Long) handler to stop: on a cancel, a timeout, or
+/// the disconnect of the connection that made this call. Other connections
+/// don't affect it.
 #[derive(Clone)]
 pub struct Cancel(Arc<Ticket>);
 impl Cancel {
-    /// Whether the call was cancelled or timed out.
+    /// Whether the call was cancelled, timed out or lost its caller.
     pub fn is_cancelled(&self) -> bool {
         self.0.signal.lock().expect("call signal").reason.is_some()
     }
-    /// Wait until cancelled or timed out, without polling.
+    /// Wait until cancelled, timed out or left by the caller, without polling.
     pub fn wait(&self) {
         let signal = self.0.signal.lock().expect("call signal");
         drop(

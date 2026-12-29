@@ -28,7 +28,8 @@ pub struct LongCall {
     pub snapshot: Option<Value>,
     /// The in-process client of the owner that runs this handler.
     pub app: KernelClient,
-    /// Set when the call is cancelled or passes its deadline.
+    /// Set when the call is cancelled, passes its deadline, or its caller
+    /// disconnects.
     pub cancel: Cancel,
     ticket: Arc<Ticket>,
 }

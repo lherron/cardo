@@ -740,7 +740,7 @@ Unfenced::new(declaration, |call: &cardo_app::Call| {
 - **The declaration** is an `OperationDeclaration` named `<provider>.<operation>`. Its fences are forced to `none`, and discovery lists it under that provider. Declare it on the handler only. If a provider passed to `.provider` lists it too, the start refuses `worker_configuration_missing: <provider>`, or the wire refuses `duplicate_operation`. A provider whose operations are all unfenced needs only its name and version there.
 - **It runs on the calling connection's thread, never on the owner.** It may block. Each connection runs its calls one at a time, and connections run side by side, so the owner keeps committing while handlers wait.
 - **`call.client`** is the in-process client of the owner the request names, or the default one. Use it to read (`KernelClient::snapshot`) or write.
-- **It can't be cancelled** and isn't told when the client disconnects. A handler that must be cancellable is a `Long` (§11.3).
+- **It can't be cancelled** and isn't told when the client disconnects. A handler that must stop, or release something it holds, when its caller goes away is a `Long` (§11.3).
 - **Arguments** are checked before the handler runs. A mismatch refuses `invalid_input`, with one violation and fix per field.
 - **Refuse with `Err(Failure::new(code, message, fix))`.**
 - **An idempotency key** (`idempotency: {field, horizon_s}` in the declaration) is claimed before the handler runs.
@@ -1160,11 +1160,11 @@ def fetch(ctx, request: str) -> dict:
 
 - Each call gets its own process, with the module's interpreter and loaded code. A reload changes new calls, and old ones finish on their original code.
 - The manifest's `"limits": {"long_calls": 8}` bounds how many run at once.
-- `cardo <mount> calls` lists them. `cardo <mount> cancel CALL` waits for one to stop. A timeout or cancel kills the call's process group. Unloading the module or stopping the kernel cancels its calls.
+- `cardo <mount> calls` lists them. `cardo <mount> cancel CALL` waits for one to stop. A timeout, a cancel, or the disconnect of the connection that made the call kills the call's process group. Unloading the module or stopping the kernel cancels its calls.
 - Progress goes to the kernel's event stream. Put durable output in a ledger (§11.4). Wire v3 §28.1 has the wire shapes, refusals and the `effect` field.
 - **Process groups.** Handler, long-call, program, feed and command processes each lead their own group, and a kill reaches the whole group. A child that must outlive its parent starts its own session, such as `subprocess.Popen(..., start_new_session=True)`. On Windows a kill reaches it anyway.
 
-**In Rust,** pass `Long::new(declaration, timeout, handler)` to `.handlers`, or to `Openings::handler` with the parts. The declaration is unfenced or a graph read. `LongCall` has `args`, an optional `snapshot`, `app` (the kernel's own `KernelClient`), `progress(value)` and `cancel`. The handler must watch `cancel.is_cancelled()` or `cancel.wait()` and return, because the kernel can't kill a Rust thread and waits for it before it announces the end. Call `cancel.effect(Effect::None)` when you know nothing was done. `Limits::long_calls` bounds these calls.
+**In Rust,** pass `Long::new(declaration, timeout, handler)` to `.handlers`, or to `Openings::handler` with the parts. The declaration is unfenced or a graph read. `LongCall` has `args`, an optional `snapshot`, `app` (the kernel's own `KernelClient`), `progress(value)` and `cancel`. The handler must watch `cancel.is_cancelled()` or `cancel.wait()` and return, because the kernel can't kill a Rust thread and waits for it before it announces the end. The signal is set by a cancel, the deadline, or the disconnect of the connection that made the call, a killed caller included. Other connections don't affect it. Call `cancel.effect(Effect::None)` when you know nothing was done. `Limits::long_calls` bounds these calls.
 
 ### 11.4 Module ledgers
 

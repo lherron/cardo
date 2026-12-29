@@ -5,7 +5,9 @@ use super::*;
 
 /// An unfenced Rust handler: no graph, no fence, answered on the calling
 /// connection's thread, never on the owner. It may block; each connection
-/// runs its own calls one at a time and connections run side by side.
+/// runs its own calls one at a time and connections run side by side. It
+/// can't be cancelled and isn't told when its caller disconnects: a handler
+/// that must stop or clean up then is a [`Long`](crate::Long).
 #[derive(Clone)]
 pub struct Unfenced {
     pub(crate) declaration: OperationDeclaration,
