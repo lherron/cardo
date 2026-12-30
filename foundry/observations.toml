@@ -1,0 +1,522 @@
+version = 1
+
+[[entities]]
+id = "crate:cardo-core"
+kind = "crate"
+name = "cardo-core"
+value = "Typed graphs"
+path = "crates/cardo-core/src/graph.rs"
+symbol = "Graph"
+
+[[entities]]
+id = "crate:cardo-runtime"
+kind = "crate"
+name = "cardo-runtime"
+value = "Owner thread"
+path = "crates/cardo-runtime/src/lib.rs"
+
+[[entities.edges]]
+relation = "uses"
+target_id = "crate:cardo-core"
+target_label = "cardo-core"
+
+[[entities.edges]]
+relation = "serves"
+target_id = "socket:protocol-3"
+target_label = "protocol-3"
+
+[[entities]]
+id = "socket:protocol-3"
+kind = "socket"
+name = "protocol-3"
+value = "Local socket"
+path = "crates/cardo-runtime/src/wire3/mod.rs"
+symbol = "PROTOCOL"
+
+[[entities]]
+id = "crate:cardo-app"
+kind = "crate"
+name = "cardo-app"
+value = "Kernel lifecycle"
+path = "crates/cardo-app/src/lib.rs"
+symbol = "App"
+
+[[entities.edges]]
+relation = "uses"
+target_id = "crate:cardo-runtime"
+target_label = "cardo-runtime"
+
+[[entities.edges]]
+relation = "used-by"
+target_id = "project:foundry"
+target_label = "foundry"
+
+[[entities.edges]]
+relation = "used-by"
+target_id = "project:loggia"
+target_label = "loggia"
+
+[[entities.edges]]
+relation = "used-by"
+target_id = "project:arris"
+target_label = "arris"
+
+[[entities.edges]]
+relation = "used-by"
+target_id = "project:praesidium-kernel"
+target_label = "praesidium-kernel"
+
+# --- Behaviour: document-lifecycle ---
+
+[[states]]
+machine = "document-lifecycle"
+name = "closed"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "retire_graph"
+
+[[states]]
+machine = "document-lifecycle"
+name = "explicit_save"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "Mode"
+
+[[states]]
+machine = "document-lifecycle"
+name = "per_commit"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "Mode"
+
+[[states]]
+machine = "document-lifecycle"
+name = "none"
+summary = "Rebuildable memory graph"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "Mode"
+
+[[transitions]]
+machine = "document-lifecycle"
+trigger = "document.open"
+from = "closed"
+to = "explicit_save"
+guard = "durability == explicit_save"
+effect = "track save baseline"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "open_graph"
+
+[[transitions]]
+machine = "document-lifecycle"
+trigger = "document.open"
+from = "closed"
+to = "per_commit"
+guard = "durability == per_commit"
+effect = "install file store"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "open_graph"
+
+[[transitions]]
+machine = "document-lifecycle"
+trigger = "document.open"
+from = "closed"
+to = "none"
+guard = "durability == none && rebuildable"
+effect = "skip persistence"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "open_graph"
+
+[[transitions]]
+machine = "document-lifecycle"
+trigger = "document.save"
+from = "explicit_save"
+to = "explicit_save"
+guard = "!copy"
+effect = "update save baseline"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "save_graph"
+
+[[transitions]]
+machine = "document-lifecycle"
+trigger = "document.close"
+from = "explicit_save"
+to = "closed"
+guard = "!expected || admitted"
+effect = "retire graph"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "close_graph"
+
+[[transitions]]
+machine = "document-lifecycle"
+trigger = "document.close"
+from = "per_commit"
+to = "closed"
+guard = "!expected || admitted"
+effect = "retire graph"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "close_graph"
+
+[[transitions]]
+machine = "document-lifecycle"
+trigger = "document.close"
+from = "none"
+to = "closed"
+guard = "!expected || admitted"
+effect = "retire graph"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "close_graph"
+
+[[transitions]]
+machine = "document-lifecycle"
+trigger = "document.close"
+from = "explicit_save"
+to = "explicit_save"
+guard = "expected && dirty && !discard"
+effect = "refuse dirty close"
+path = "crates/cardo-runtime/src/core_adapter/graph_files.rs"
+symbol = "admit_lifecycle"
+
+# --- Behaviour: ingest-binding ---
+
+[[states]]
+machine = "ingest-binding"
+name = "detached"
+path = "crates/cardo-runtime/src/ingest.rs"
+symbol = "detach"
+
+[[states]]
+machine = "ingest-binding"
+name = "catching_up"
+path = "crates/cardo-runtime/src/ingest.rs"
+symbol = "attach"
+
+[[states]]
+machine = "ingest-binding"
+name = "bootstrapping"
+path = "crates/cardo-runtime/src/ingest/ledger.rs"
+symbol = "paged"
+
+[[states]]
+machine = "ingest-binding"
+name = "tailing"
+summary = "Catch-up target reached"
+path = "crates/cardo-runtime/src/ingest.rs"
+symbol = "report_catch_up"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "ingest.attach"
+from = "detached"
+to = "catching_up"
+guard = "reports_catch_up"
+effect = "start new epoch"
+path = "crates/cardo-runtime/src/ingest.rs"
+symbol = "attach"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "step"
+from = "catching_up"
+to = "bootstrapping"
+guard = "!cursor || cursor.bootstrap"
+effect = "read bootstrap page"
+path = "crates/cardo-runtime/src/ingest/ledger.rs"
+symbol = "step"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "page"
+from = "bootstrapping"
+to = "bootstrapping"
+guard = "next.is_some()"
+effect = "advance page token"
+path = "crates/cardo-runtime/src/ingest/ledger.rs"
+symbol = "paged"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "page"
+from = "bootstrapping"
+to = "tailing"
+guard = "next.is_none()"
+effect = "replay from snapshot"
+path = "crates/cardo-runtime/src/ingest/ledger.rs"
+symbol = "paged"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "replay"
+from = "catching_up"
+to = "catching_up"
+guard = "!reached(cursor)"
+effect = "advance ledger cursor"
+path = "crates/cardo-runtime/src/ingest/ledger.rs"
+symbol = "replay"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "replay"
+from = "catching_up"
+to = "tailing"
+guard = "reached(cursor)"
+effect = "report caught up"
+path = "crates/cardo-runtime/src/ingest/ledger.rs"
+symbol = "replay"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "replay"
+from = "tailing"
+to = "tailing"
+guard = "Step::Rows"
+effect = "apply ledger rows"
+path = "crates/cardo-runtime/src/ingest/ledger.rs"
+symbol = "replay_step"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "reset"
+from = "catching_up"
+to = "catching_up"
+guard = "reset && !reset_again"
+effect = "bump binding epoch"
+path = "crates/cardo-runtime/src/core_adapter/ingest/commit.rs"
+symbol = "commit_run"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "reset"
+from = "tailing"
+to = "catching_up"
+guard = "reset && !reset_again"
+effect = "bump binding epoch"
+path = "crates/cardo-runtime/src/core_adapter/ingest/commit.rs"
+symbol = "commit_run"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "ingest.detach"
+from = "catching_up"
+to = "detached"
+effect = "remove binding"
+path = "crates/cardo-runtime/src/ingest.rs"
+symbol = "detach"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "ingest.detach"
+from = "bootstrapping"
+to = "detached"
+effect = "remove binding"
+path = "crates/cardo-runtime/src/ingest.rs"
+symbol = "detach"
+
+[[transitions]]
+machine = "ingest-binding"
+trigger = "ingest.detach"
+from = "tailing"
+to = "detached"
+effect = "remove binding"
+path = "crates/cardo-runtime/src/ingest.rs"
+symbol = "detach"
+
+# --- Behaviour: write-fences ---
+
+[[states]]
+machine = "write-fences"
+name = "admitted"
+path = "crates/cardo-runtime/src/service/commands.rs"
+symbol = "admit"
+
+[[states]]
+machine = "write-fences"
+name = "routing"
+path = "crates/cardo-runtime/src/service/commands.rs"
+symbol = "dispatch"
+
+[[states]]
+machine = "write-fences"
+name = "fenced"
+path = "crates/cardo-core/src/graph.rs"
+symbol = "check_target"
+
+[[states]]
+machine = "write-fences"
+name = "current"
+path = "crates/cardo-core/src/graph.rs"
+symbol = "check_target"
+
+[[states]]
+machine = "write-fences"
+name = "unfenced"
+path = "crates/cardo-runtime/src/core_adapter/sourced.rs"
+symbol = "dispatch_sourced"
+
+[[states]]
+machine = "write-fences"
+name = "dispatched"
+path = "crates/cardo-runtime/src/core_adapter/sourced.rs"
+symbol = "dispatch_sourced"
+
+[[states]]
+machine = "write-fences"
+name = "replayed"
+path = "crates/cardo-runtime/src/service/commands.rs"
+symbol = "claim"
+
+[[states]]
+machine = "write-fences"
+name = "refused"
+path = "crates/cardo-runtime/src/service/commands.rs"
+symbol = "claim"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "claim"
+from = "admitted"
+to = "replayed"
+guard = "Claim::Done"
+effect = "return cached outcome"
+path = "crates/cardo-runtime/src/service/commands.rs"
+symbol = "claim"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "claim"
+from = "admitted"
+to = "refused"
+guard = "Claim::InFlight || Claim::Uncertain"
+effect = "refuse key reuse"
+path = "crates/cardo-runtime/src/service/commands.rs"
+symbol = "claim"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "claim"
+from = "admitted"
+to = "routing"
+guard = "!key || Claim::Perform"
+effect = "continue dispatch"
+path = "crates/cardo-runtime/src/service/commands.rs"
+symbol = "claim"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "dispatch"
+from = "routing"
+to = "refused"
+guard = "host_incarnation != incarnation"
+effect = "reject stale host"
+path = "crates/cardo-runtime/src/service/commands.rs"
+symbol = "dispatch"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "dispatch_sourced"
+from = "routing"
+to = "fenced"
+guard = "Target::Fence"
+path = "crates/cardo-runtime/src/core_adapter/sourced.rs"
+symbol = "dispatch_sourced"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "dispatch_sourced"
+from = "routing"
+to = "current"
+guard = "Target::Current"
+path = "crates/cardo-runtime/src/core_adapter/sourced.rs"
+symbol = "dispatch_sourced"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "dispatch_sourced"
+from = "routing"
+to = "unfenced"
+guard = "fences == None"
+path = "crates/cardo-runtime/src/core_adapter/sourced.rs"
+symbol = "dispatch_sourced"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "check_target"
+from = "fenced"
+to = "refused"
+guard = "stale_session || stale_revision || stale_read"
+effect = "reject stale target"
+path = "crates/cardo-core/src/graph.rs"
+symbol = "check_target"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "check_target"
+from = "fenced"
+to = "dispatched"
+guard = "valid_target && writable"
+effect = "send graph snapshot"
+path = "crates/cardo-runtime/src/core_adapter/sourced.rs"
+symbol = "dispatch_sourced"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "check_target"
+from = "current"
+to = "dispatched"
+guard = "writable"
+effect = "send current snapshot"
+path = "crates/cardo-runtime/src/core_adapter/sourced.rs"
+symbol = "dispatch_sourced"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "dispatch_sourced"
+from = "unfenced"
+to = "refused"
+guard = "fence.is_some()"
+effect = "reject unexpected fence"
+path = "crates/cardo-runtime/src/core_adapter/sourced.rs"
+symbol = "dispatch_sourced"
+
+[[transitions]]
+machine = "write-fences"
+trigger = "dispatch_sourced"
+from = "unfenced"
+to = "dispatched"
+guard = "fence.is_none()"
+effect = "omit graph snapshot"
+path = "crates/cardo-runtime/src/core_adapter/sourced.rs"
+symbol = "dispatch_sourced"
+
+# --- Facts ---
+
+[[facts]]
+group = "wire"
+label = "Protocol"
+value = "Version 3.14"
+path = "crates/cardo-runtime/src/wire3/mod.rs"
+symbol = "PROTOCOL"
+
+[[facts]]
+group = "ingest"
+label = "Run limit"
+value = "1000 edits"
+path = "crates/cardo-runtime/src/ingest.rs"
+symbol = "INGEST_LIMIT"
+
+[[facts]]
+group = "ingest"
+label = "Default interval"
+value = "60 seconds"
+path = "crates/cardo-runtime/src/ingest.rs"
+symbol = "DEFAULT_INTERVAL_MS"
+
+[[facts]]
+group = "writes"
+label = "Key claim"
+value = "Before fence checks"
+path = "crates/cardo-runtime/src/service/commands.rs"
+symbol = "claim"
+
+[[facts]]
+group = "writes"
+label = "Node fence"
+value = "Session and read predicates"
+path = "crates/cardo-core/src/graph.rs"
+symbol = "check_target"
