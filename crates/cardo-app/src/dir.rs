@@ -29,6 +29,7 @@ mod credentials;
 mod environment;
 mod feeds;
 pub(crate) mod interfaces;
+#[cfg_attr(not(feature = "store"), path = "dir/no_ledger.rs")]
 pub(crate) mod ledger;
 mod lifecycle;
 mod long;

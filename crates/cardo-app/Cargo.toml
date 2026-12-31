@@ -7,11 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["store"]
+store = ["cardo-runtime/store", "cardo-store/sqlite"]
+
 [dependencies]
-cardo-store = { path = "../cardo-store" }
+cardo-store = { path = "../cardo-store", default-features = false }
 cardo-execution = { path = "../cardo-execution" }
 cardo-core = { path = "../cardo-core" }
-cardo-runtime = { path = "../cardo-runtime" }
+cardo-runtime = { path = "../cardo-runtime", default-features = false }
 crossbeam-channel.workspace = true
 libc = "0.2"
 notify = "8.2"

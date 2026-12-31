@@ -188,6 +188,7 @@ pub struct SubscriptionStatus {
     pub last_skip: Option<Skipped>,
 }
 
+#[cfg(feature = "sqlite")]
 impl SubscriptionStatus {
     pub(super) fn new(
         consumer: &str,

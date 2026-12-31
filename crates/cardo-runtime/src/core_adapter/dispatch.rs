@@ -274,7 +274,8 @@ where
                 let graph_data = self.graph(&id)?.graph_data();
                 resources::attach(graph_data, &self.context(), &self.attachers, arguments)?
             }
-            subscriptions::STATUS if self.subscriptions.is_some() => {
+            #[cfg(feature = "store")]
+            SUBSCRIPTIONS_STATUS if self.subscriptions.is_some() => {
                 if fence.is_some() {
                     return Err(failure(
                         "invalid_target",

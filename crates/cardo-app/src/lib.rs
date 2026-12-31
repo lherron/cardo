@@ -94,7 +94,9 @@ pub use cardo_core::Nodes;
 pub use cardo_runtime::core_adapter::OperationResult;
 pub use cardo_runtime::operation::{GraphHandler, GraphView};
 pub use cardo_runtime::wire3::{Caller, CallerRequest};
-pub use cardo_store::{Migrations as StoreMigrations, Store};
+#[cfg(feature = "store")]
+pub use cardo_store::Migrations as StoreMigrations;
+pub use cardo_store::Store;
 pub use kernel::{
     Call, Durability, GraphSpec, Handler, Migration, OwnerControl, Unfenced, decode_core_edits,
 };
@@ -502,6 +504,7 @@ where
 
     /// Open the instance database and apply these product migrations after
     /// cardo-store's schema. Handlers and services share its handle.
+    #[cfg(feature = "store")]
     pub fn store(mut self, migrations: cardo_store::Migrations) -> Self {
         self.openings.store(migrations);
         self

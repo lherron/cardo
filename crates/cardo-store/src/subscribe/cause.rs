@@ -23,6 +23,7 @@ pub fn current_cause() -> Option<Value> {
 
 /// Runs `perform` with `cause` as this thread's scope, restoring the
 /// previous scope after.
+#[cfg(feature = "sqlite")]
 pub(super) fn scoped<T>(cause: Value, perform: impl FnOnce() -> T) -> T {
     let previous = SCOPE.with(|scope| scope.replace(Some(cause)));
     let result = perform();

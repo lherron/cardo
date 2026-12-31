@@ -280,6 +280,7 @@ where
         if main_thread.is_some() {
             health.register(MAIN_THREAD, true, true);
         }
+        #[cfg(feature = "store")]
         if openings.store.is_none() && openings.needs_store() {
             match Store::open(&paths.database, openings.store_migrations) {
                 Ok(store) => openings.managed_store(store),

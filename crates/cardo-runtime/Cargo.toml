@@ -11,6 +11,9 @@ description = "The owner thread under a cardo kernel: admission, dispatch, order
 name = "cardo_runtime"
 
 [features]
+default = ["store"]
+store = ["cardo-store/sqlite"]
+
 # Break modes for red-proving guards (src/redproof.rs); never in a product build.
 redproof = []
 
@@ -18,7 +21,7 @@ redproof = []
 cardo-local = { path = "../cardo-local" }
 cardo-core = { path = "../cardo-core" }
 cardo-execution = { path = "../cardo-execution" }
-cardo-store = { path = "../cardo-store" }
+cardo-store = { path = "../cardo-store", default-features = false }
 crossbeam-channel.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true

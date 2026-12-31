@@ -253,6 +253,7 @@ where
     pub(crate) current: Option<Current>,
     pub(crate) stop_fix: Option<String>,
     pub(crate) store: Option<cardo_store::Store>,
+    #[cfg(feature = "store")]
     pub(crate) store_migrations: Option<cardo_store::Migrations>,
     pub(crate) python: Option<Python>,
     pub(crate) errors: Vec<Failure>,
@@ -337,6 +338,7 @@ where
             current: None,
             stop_fix: None,
             store: None,
+            #[cfg(feature = "store")]
             store_migrations: None,
             python: None,
             errors: Vec::new(),
@@ -393,6 +395,7 @@ where
             current: self.current,
             stop_fix: self.stop_fix,
             store: self.store,
+            #[cfg(feature = "store")]
             store_migrations: self.store_migrations,
             python: self.python,
             errors,
@@ -598,21 +601,25 @@ where
     }
 
     /// Product migrations for the managed database.
+    #[cfg(feature = "store")]
     pub fn store(&mut self, migrations: cardo_store::Migrations) {
         self.store_migrations = Some(migrations);
     }
 
     /// Supply an already opened managed database when composing the parts.
+    #[cfg(feature = "store")]
     pub fn managed_store(&mut self, store: cardo_store::Store) {
         self.store = Some(store);
     }
 
     pub(crate) fn needs_store(&self) -> bool {
-        self.store_migrations.is_some()
-            || self
-                .unfenced
-                .iter()
-                .any(|u| u.declaration.idempotency.is_some())
+        #[cfg(feature = "store")]
+        if self.store_migrations.is_some() {
+            return true;
+        }
+        self.unfenced
+            .iter()
+            .any(|u| u.declaration.idempotency.is_some())
             || self.providers.iter().any(|p| {
                 p["operations"]
                     .as_array()

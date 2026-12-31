@@ -9,9 +9,11 @@
 //! costs latency and never an event.
 
 pub mod conformance;
+#[cfg(feature = "sqlite")]
 mod reference;
 
 pub use crate::cursors::Cursor;
+#[cfg(feature = "sqlite")]
 pub use reference::{Ledger, LedgerHub, LedgerReader};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
@@ -99,6 +101,7 @@ pub enum SourceError {
     /// The filter isn't one this source defines.
     Filter(String),
     /// A cardo-store refusal, such as `schema_behind`.
+    #[cfg(feature = "sqlite")]
     Store(crate::Error),
 }
 
@@ -109,6 +112,7 @@ impl SourceError {
         match self {
             Self::Unavailable(_) => "source_unavailable",
             Self::Filter(_) => "invalid_filter",
+            #[cfg(feature = "sqlite")]
             Self::Store(source) => source.code(),
         }
     }
@@ -119,6 +123,7 @@ impl fmt::Display for SourceError {
         match self {
             Self::Unavailable(message) => write!(f, "ledger source unavailable: {message}"),
             Self::Filter(message) => write!(f, "invalid ledger filter: {message}"),
+            #[cfg(feature = "sqlite")]
             Self::Store(source) => write!(f, "{source}"),
         }
     }
@@ -127,18 +132,21 @@ impl fmt::Display for SourceError {
 impl std::error::Error for SourceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            #[cfg(feature = "sqlite")]
             Self::Store(source) => Some(source),
             _ => None,
         }
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl From<crate::Error> for SourceError {
     fn from(source: crate::Error) -> Self {
         Self::Store(source)
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl From<rusqlite::Error> for SourceError {
     fn from(source: rusqlite::Error) -> Self {
         Self::Store(source.into())

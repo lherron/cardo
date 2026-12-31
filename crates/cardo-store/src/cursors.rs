@@ -15,9 +15,13 @@
 //! time, so either the delete sees the new row and stops below it, or the
 //! registration sees the floor the delete moved and starts there.
 
+#[cfg(feature = "sqlite")]
 use crate::error::{Error, Result};
+#[cfg(feature = "sqlite")]
 use crate::retention::require_write;
+#[cfg(feature = "sqlite")]
 use crate::schema::{CURSORS, require};
+#[cfg(feature = "sqlite")]
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
 use std::fmt;
@@ -78,6 +82,7 @@ impl Start {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     fn parse(text: &str) -> Option<Self> {
         match text {
             "earliest" => Some(Self::Earliest),
@@ -97,6 +102,7 @@ impl OnReset {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     fn parse(text: &str) -> Option<Self> {
         match text {
             "from_floor" => Some(Self::FromFloor),
@@ -148,12 +154,15 @@ pub struct StoredCursor {
 }
 
 /// The UTC time SQLite writes into every `updated_at`, to the millisecond.
+#[cfg(feature = "sqlite")]
 pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
+#[cfg(feature = "sqlite")]
 const COLUMNS: &str =
     "consumer, source, incarnation, seq, filter, must_see, start, on_reset, updated_at";
 
 /// The consumer's cursor on `source`, or `None` when it has no row.
+#[cfg(feature = "sqlite")]
 pub fn load(conn: &Connection, consumer: &str, source: &str) -> Result<Option<StoredCursor>> {
     require(conn, CURSORS)?;
     Ok(conn
@@ -175,6 +184,7 @@ pub fn load(conn: &Connection, consumer: &str, source: &str) -> Result<Option<St
 /// floor, `Head` its head, both at its current incarnation. `tx` must already
 /// hold the write lock (`BEGIN IMMEDIATE`), so no delete can move the floor
 /// between that read and this write.
+#[cfg(feature = "sqlite")]
 pub fn register<E: From<Error>>(
     tx: &Transaction<'_>,
     registration: &Registration,
@@ -231,6 +241,7 @@ pub fn register<E: From<Error>>(
 
 /// Moves the cursor forward within its incarnation. Refuses
 /// [`Error::CursorBackwards`] for a lower seq or another incarnation.
+#[cfg(feature = "sqlite")]
 pub fn advance(tx: &Transaction<'_>, consumer: &str, source: &str, to: &Cursor) -> Result<()> {
     let stored = load(tx, consumer, source)?.ok_or_else(|| unknown(consumer, source))?;
     if stored.cursor.incarnation != to.incarnation || to.seq < stored.cursor.seq {
@@ -253,6 +264,7 @@ pub fn advance(tx: &Transaction<'_>, consumer: &str, source: &str, to: &Cursor) 
 
 /// Moves the cursor anywhere, across incarnations included, and replaces its
 /// filter. The subscription calls it only after telling its handler.
+#[cfg(feature = "sqlite")]
 pub fn reset(
     tx: &Transaction<'_>,
     consumer: &str,
@@ -277,6 +289,7 @@ pub fn reset(
 
 /// Removes the consumer's row and with it its hold on the fence; `false` when
 /// it had none.
+#[cfg(feature = "sqlite")]
 pub fn forget(tx: &Transaction<'_>, consumer: &str, source: &str) -> Result<bool> {
     require(tx, CURSORS)?;
     Ok(tx.execute(
@@ -286,6 +299,7 @@ pub fn forget(tx: &Transaction<'_>, consumer: &str, source: &str) -> Result<bool
 }
 
 /// Every cursor on `source`, by consumer.
+#[cfg(feature = "sqlite")]
 pub fn list(conn: &Connection, source: &str) -> Result<Vec<StoredCursor>> {
     require(conn, CURSORS)?;
     let mut statement = conn.prepare(&format!(
@@ -300,6 +314,7 @@ pub fn list(conn: &Connection, source: &str) -> Result<Vec<StoredCursor>> {
 /// The retention fence: the lowest seq among must-see cursors on `source` at
 /// `incarnation`. `None` means nothing fences the source. Cursors at another
 /// incarnation never fence, because the ledger they referred to is gone.
+#[cfg(feature = "sqlite")]
 pub fn min_consumer_cursor(
     conn: &Connection,
     source: &str,
@@ -314,6 +329,7 @@ pub fn min_consumer_cursor(
     )?)
 }
 
+#[cfg(feature = "sqlite")]
 fn unknown(consumer: &str, source: &str) -> Error {
     Error::UnknownCursor {
         consumer: consumer.to_owned(),
@@ -321,6 +337,7 @@ fn unknown(consumer: &str, source: &str) -> Error {
     }
 }
 
+#[cfg(feature = "sqlite")]
 fn stored_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCursor> {
     let filter: String = row.get(4)?;
     let start: String = row.get(6)?;
@@ -341,6 +358,7 @@ fn stored_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCursor> {
     })
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) fn bad_column(
     index: usize,
     error: impl Into<Box<dyn std::error::Error + Send + Sync>>,

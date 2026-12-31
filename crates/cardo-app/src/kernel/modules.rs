@@ -203,19 +203,24 @@ impl Modules {
     /// nothing.
     pub fn new(config: ModulesConfig) -> Result<Self, Failure> {
         crate::dir::validate_module_watch_interval(config.options.watch_interval)?;
-        let state = config
-            .setup
-            .graphs
-            .parent()
-            .unwrap_or(&config.setup.graphs)
-            .to_owned();
-        let db = state.with_extension("db");
-        let store = OnceLock::new();
-        let keys: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync> = Arc::new(move || {
-            store
-                .get_or_init(|| cardo_store::Store::open(&db, None).ok())
-                .clone()
-        });
+        #[cfg(feature = "store")]
+        let keys: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync> = {
+            let state = config
+                .setup
+                .graphs
+                .parent()
+                .unwrap_or(&config.setup.graphs)
+                .to_owned();
+            let db = state.with_extension("db");
+            let store = OnceLock::new();
+            Arc::new(move || {
+                store
+                    .get_or_init(|| cardo_store::Store::open(&db, None).ok())
+                    .clone()
+            })
+        };
+        #[cfg(not(feature = "store"))]
+        let keys: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync> = Arc::new(|| None);
         let mut openings = Openings::new();
         openings.limits = config.limits;
         openings.dirs = config.dirs.clone();

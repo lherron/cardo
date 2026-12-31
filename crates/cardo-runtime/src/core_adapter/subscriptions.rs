@@ -12,9 +12,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::time::SystemTime;
 
-/// The built-in a kernel gains with a subscription registry.
-pub(super) const STATUS: &str = "subscriptions.status";
-
 /// Discovery's `subscriptions`: each running cursored subscription, by source
 /// and consumer, then one summary of the kernel's own live subscribers.
 pub(super) fn discovery(registry: &SubscriptionRegistry, live: usize) -> Value {

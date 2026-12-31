@@ -3,18 +3,37 @@
 //!
 //! A runtime uses the call markers here ([`CallWrites`], [`enter_call`],
 //! [`call_wrote`]) to know whether a call that failed may have written.
+#[cfg(feature = "sqlite")]
 use crate::ledger::{Ledger, LedgerHub, LedgerReader};
+#[cfg(feature = "sqlite")]
 use crate::{Migrations, Mode, error::Result};
+#[cfg(feature = "sqlite")]
 use rusqlite::{Connection, Transaction};
 use std::{
     cell::RefCell,
-    path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
+};
+#[cfg(feature = "sqlite")]
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
+
+/// With no SQLite backend the optional handle in a call context is always None.
+#[cfg(not(feature = "sqlite"))]
+#[derive(Clone)]
+pub enum Store {}
+
+#[cfg(not(feature = "sqlite"))]
+impl Store {
+    pub fn for_call(&self) -> Self {
+        match *self {}
+    }
+}
 
 /// Whether one call attempted a managed write. Clones share the marker, so it
 /// survives a parked call and handles sent to other threads.
@@ -25,6 +44,7 @@ impl CallWrites {
     pub fn wrote(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
+    #[cfg(feature = "sqlite")]
     fn mark(&self) {
         self.0.store(true, Ordering::Release);
     }
@@ -48,14 +68,17 @@ pub fn call_wrote() -> bool {
 /// and subscription registry. Clones share all three.
 ///
 /// Most kernels get one from `cardo_app::App::store` rather than opening it.
+#[cfg(feature = "sqlite")]
 #[derive(Clone)]
 pub struct Store(Arc<Inner>, Option<CallWrites>);
+#[cfg(feature = "sqlite")]
 struct Inner {
     path: PathBuf,
     conn: Mutex<Connection>,
     hub: LedgerHub,
     subscriptions: crate::subscribe::SubscriptionRegistry,
 }
+#[cfg(feature = "sqlite")]
 impl Store {
     /// Opens or creates the database at `path`, with its parent directories.
     /// It sets WAL, full synchronous writes, foreign keys and a five-second
@@ -181,16 +204,19 @@ impl Store {
 /// SQL predicate matching the reserved persisted wire-call signature
 /// (`docs/cardo-store-v1.md` §3): all three origin columns NULL, plus JSON
 /// boolean `cardo_call: true` and JSON string `command`.
+#[cfg(feature = "sqlite")]
 pub(crate) const WIRE_ROW_SQL: &str = "source IS NULL AND incarnation IS NULL AND seq IS NULL
     AND json_type(correlation, '$.cardo_call') = 'true'
     AND json_type(correlation, '$.command') = 'text'";
 
+#[cfg(feature = "sqlite")]
 enum Slot {
     Empty,
     Wire { state: String, command: String },
     Foreign,
 }
 
+#[cfg(feature = "sqlite")]
 fn inspect_slot(tx: &Transaction<'_>, scope: &str, key: &str) -> Result<Slot> {
     use rusqlite::OptionalExtension;
     crate::schema::require(tx, crate::schema::CURSORS)?;
@@ -215,6 +241,7 @@ fn inspect_slot(tx: &Transaction<'_>, scope: &str, key: &str) -> Result<Slot> {
 }
 
 /// What [`Store::claim_call`] found.
+#[cfg(feature = "sqlite")]
 pub enum CallClaim {
     /// The key was free and is now claimed. Perform the call.
     Perform,
@@ -226,6 +253,7 @@ pub enum CallClaim {
     /// wire call. Don't perform.
     Uncertain,
 }
+#[cfg(feature = "sqlite")]
 impl Store {
     /// Claims `(scope, key)` for the wire call `command` and commits the
     /// claim. It first prunes the scope's settled calls older than `horizon`.
@@ -308,6 +336,7 @@ impl Store {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl Store {
     fn driver_connection(&self) -> Result<Connection> {
         let conn = Connection::open(self.path())?;

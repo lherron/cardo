@@ -87,6 +87,17 @@ impl Checked {
         let bound = self.interfaces.bound_operations();
         violations.extend(taken.operations(&bound));
         self.operations.extend(bound);
+        #[cfg(not(feature = "store"))]
+        for op in &self.operations {
+            if !op["idempotency"].is_null() {
+                violations.push(violation(
+                    op["name"].as_str().unwrap_or("operations"),
+                    "store_unavailable",
+                    "declared idempotency requires a durable store",
+                    "enable the cardo-app store feature",
+                ));
+            }
+        }
         violations
     }
 

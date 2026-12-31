@@ -107,7 +107,7 @@ mod modules;
 mod openings;
 mod routing;
 pub use composition::OwnerInstance;
-use composition::{AppShared, normalize_long};
+use composition::{AppShared, prepare_openings};
 pub use modules::{Candidate, Gate, Modules, ModulesConfig};
 pub use openings::{
     Call, Durability, GraphSpec, Handler, Migration, Openings, Unfenced, decode_core_edits,
@@ -149,40 +149,49 @@ impl Kernel {
             return Err(failure);
         }
         crate::dir::validate_module_watch_interval(openings.module_watch_interval)?;
-        normalize_long(&mut openings)?;
+        prepare_openings(&mut openings)?;
         let calls = crate::calls::Calls::default();
         let (stop_tx, stop_requests) = crossbeam_channel::unbounded();
         check_described(&openings.providers, &openings.unfenced)?;
         check_unfenced(&openings.unfenced)?;
-        let mut database = setup
-            .graphs
-            .parent()
-            .unwrap_or(&setup.graphs)
-            .as_os_str()
-            .to_os_string();
-        database.push(".db");
-        let database = PathBuf::from(database);
-        if openings.store.is_none() && openings.needs_store() {
-            openings.store = Some(cardo_store::Store::open(&database, openings.store_migrations).map_err(|error| Failure::new(
-                "store_start_failed", error.to_string(), "use a binary matching the database schema or repair the named migration"))?);
-        }
-        let store = openings.store.clone();
-        let shared = Arc::new(OnceLock::new());
-        if let Some(store) = &store {
-            let _ = shared.set(store.clone());
-        }
-        let open_lock = Mutex::new(());
-        let open: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync> = Arc::new(move || {
-            // A single shared opener prevents one table user treating another
-            // user's live claims as interrupted calls during lazy activation.
-            let _guard = open_lock.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(store) = shared.get() {
-                return Some(store.clone());
+        #[cfg(feature = "store")]
+        let open: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync> = {
+            let mut database = setup
+                .graphs
+                .parent()
+                .unwrap_or(&setup.graphs)
+                .as_os_str()
+                .to_os_string();
+            database.push(".db");
+            let database = PathBuf::from(database);
+            if openings.store.is_none() && openings.needs_store() {
+                openings.store = Some(cardo_store::Store::open(&database, openings.store_migrations).map_err(|error| Failure::new(
+                    "store_start_failed",
+                    error.to_string(),
+                    "use a binary matching the database schema or repair the named migration",
+                ))?);
             }
-            let store = cardo_store::Store::open(&database, None).ok()?;
-            let _ = shared.set(store.clone());
-            Some(store)
-        });
+
+            let shared = Arc::new(OnceLock::new());
+            if let Some(store) = &openings.store {
+                let _ = shared.set(store.clone());
+            }
+            let open_lock = Mutex::new(());
+            Arc::new(move || {
+                // A single shared opener prevents one table user treating another
+                // user's live claims as interrupted calls during lazy activation.
+                let _guard = open_lock.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(store) = shared.get() {
+                    return Some(store.clone());
+                }
+                let store = cardo_store::Store::open(&database, None).ok()?;
+                let _ = shared.set(store.clone());
+                Some(store)
+            })
+        };
+        #[cfg(not(feature = "store"))]
+        let open: Arc<dyn Fn() -> Option<cardo_store::Store> + Send + Sync> = Arc::new(|| None);
+        let store = openings.store.clone();
         let keys = || Keys::lazy(open.clone());
         let control = OwnerControl {
             handle: Arc::default(),

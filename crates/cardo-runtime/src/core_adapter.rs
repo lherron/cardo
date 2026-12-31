@@ -15,6 +15,8 @@ mod owner;
 mod refusals;
 pub mod resources;
 mod sourced;
+const SUBSCRIPTIONS_STATUS: &str = "subscriptions.status";
+#[cfg(feature = "store")]
 mod subscriptions;
 mod work;
 
@@ -278,6 +280,7 @@ where
     attachers: BTreeMap<String, resources::Attacher>,
     /// The cursored subscriptions discovery lists and
     /// `subscriptions.status` reports (subscriptions spec §7).
+    #[cfg(feature = "store")]
     subscriptions: Option<cardo_store::subscribe::SubscriptionRegistry>,
     /// The owner's live-class subscriber count.
     live_subscribers: usize,
@@ -482,6 +485,7 @@ where
             },
             attachers: BTreeMap::new(),
             ledger_sources: Default::default(),
+            #[cfg(feature = "store")]
             subscriptions: None,
             live_subscribers: 0,
             clock: crate::clock::system(),
@@ -745,6 +749,7 @@ where
     /// Lists `registry`'s cursored subscriptions in discovery and answers
     /// `subscriptions.status` from it (subscriptions spec §7). The product
     /// passes the same registry to `subscribe_*` and `watch_cursors`.
+    #[cfg(feature = "store")]
     pub fn subscriptions(&mut self, registry: cardo_store::subscribe::SubscriptionRegistry) {
         self.subscriptions = Some(registry);
     }
@@ -754,9 +759,13 @@ where
         let mut discovery = discovery::project_with(
             &self.registry.snapshot(),
             self.ring,
+            #[cfg(feature = "store")]
             self.subscriptions.is_some(),
+            #[cfg(not(feature = "store"))]
+            false,
         );
         discovery["sources"] = self.ledger_sources.discovery(&discovery["ring"]);
+        #[cfg(feature = "store")]
         if let Some(registry) = &self.subscriptions {
             discovery["subscriptions"] = subscriptions::discovery(registry, self.live_subscribers);
         }

@@ -223,6 +223,17 @@ Within protocol 3, names, codes and schemas are only added. The Rust API, the su
 
 For a kernel of any size, put the declarations, rules and handlers in a library crate and compose them in a small binary, as `crates/nonvisual-domain` does. The library is then testable without a socket.
 
+**Building without SQLite.** For protocol 3 IPC, graph files and live events without a managed database, disable defaults on every app and client dependency at the same revision.
+
+```toml
+cardo-app = { git = "https://github.com/lherron/cardo", rev = "<revision>", default-features = false }
+cardo-client = { git = "https://github.com/lherron/cardo", rev = "<revision>", default-features = false }
+```
+
+Cargo combines features across packages built together. A default dependency on either crate or `cardo-runtime` enables `store`, which enables `cardo-store/sqlite`. Disable defaults on direct runtime and store dependencies too. Check the selected packages together with `cargo tree -e normal`. The shared cursor, ledger source and call tracking types still come from `cardo-store`.
+
+This build refuses app declarations that require idempotency (including unfenced operations), and modules with managed ledgers. It cannot provide managed migrations or cursored SQLite subscriptions. Keep defaults for those capabilities. A client can still call a separate kernel that provides them.
+
 ### 2.1 Live-kernel operations in a product CLI
 
 Your product owns its command line. For the common live-kernel operations, pin `cardo-client` at the same revision as the other cardo crates. It depends on `cardo-app`, so it suits a product that already embeds a kernel. Its functions print nothing. You choose the command names and how to show results.

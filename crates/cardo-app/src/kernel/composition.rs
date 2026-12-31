@@ -19,7 +19,7 @@ where
     } else {
         shared.setup.graphs.clone()
     };
-    normalize_long(&mut openings)?;
+    prepare_openings(&mut openings)?;
     shared.check_openings(&openings, &bundle)?;
     for handler in &shared.long {
         if openings
@@ -118,6 +118,7 @@ where
         );
     }
     adapter.ledger_sources(openings.ledger_sources.clone());
+    #[cfg(feature = "store")]
     if let Some(store) = &shared.store {
         adapter.subscriptions(store.subscriptions().clone());
     }
@@ -308,7 +309,7 @@ where
     Ok(())
 }
 
-pub(super) fn normalize_long<R: Rules + Send + 'static>(
+pub(super) fn prepare_openings<R: Rules + Send + 'static>(
     openings: &mut Openings<R>,
 ) -> Result<(), Failure>
 where
@@ -361,6 +362,14 @@ where
                 json!({"provider":provider,"version":"1.0.0","operations":[long.declaration]}),
             );
         }
+    }
+    #[cfg(not(feature = "store"))]
+    if openings.needs_store() {
+        return Err(Failure::new(
+            "store_start_failed",
+            "declared idempotency requires a durable store",
+            "enable the cardo-app store feature",
+        ));
     }
     Ok(())
 }

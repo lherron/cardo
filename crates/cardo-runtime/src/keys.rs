@@ -76,6 +76,7 @@ impl Keys {
         }
     }
     /// Keys kept in `store`, so finished calls replay after a restart.
+    #[cfg(feature = "store")]
     pub fn durable(store: cardo_store::Store) -> Self {
         Self {
             store: Some(store),
@@ -85,6 +86,12 @@ impl Keys {
 
     /// Claims `key` for `command`, or says why the command must not run.
     pub fn claim(&mut self, key: &IdempotencyKey, command: CommandId, now: Instant) -> Claim {
+        // A lazy opener promises durable replay. Never fall back to rows,
+        // even when another dependency enables SQLite on cardo-store alone.
+        #[cfg(not(feature = "store"))]
+        if self.lazy.is_some() {
+            return Claim::Uncertain;
+        }
         if self.store.is_none()
             && let Some(open) = &self.lazy
         {
@@ -93,6 +100,7 @@ impl Keys {
                 return Claim::Uncertain;
             }
         }
+        #[cfg(feature = "store")]
         if let Some(store) = &self.store {
             return durable_claim(store, key, command).unwrap_or(Claim::Uncertain);
         }
@@ -136,6 +144,7 @@ impl Keys {
         } else {
             outcome
         };
+        #[cfg(feature = "store")]
         if let Some(store) = &self.store {
             durable_settle(store, key, command, outcome).expect("persist idempotency outcome");
             return;
@@ -164,6 +173,7 @@ impl Keys {
     }
 }
 
+#[cfg(feature = "store")]
 fn durable_claim(
     store: &cardo_store::Store,
     key: &IdempotencyKey,
@@ -180,6 +190,7 @@ fn durable_claim(
         },
     )
 }
+#[cfg(feature = "store")]
 fn durable_settle(
     store: &cardo_store::Store,
     key: &IdempotencyKey,

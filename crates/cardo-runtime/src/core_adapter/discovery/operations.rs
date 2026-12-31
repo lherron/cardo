@@ -815,7 +815,7 @@ pub(super) fn built_ins() -> Vec<BuiltIn> {
             ),
         ),
         op(
-            crate::core_adapter::subscriptions::STATUS,
+            crate::core_adapter::SUBSCRIPTIONS_STATUS,
             None,
             Read,
             "every cursored subscription, running or dormant, or one consumer's: its cursor, \

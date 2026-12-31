@@ -11,16 +11,19 @@ description = "Durable SQLite primitives: ledgers, cursors, idempotency keys, ti
 name = "cardo_store"
 
 [features]
+default = ["sqlite"]
+sqlite = ["dep:rusqlite"]
+
 # Break modes for red-proving guards (docs/cardo-subscriptions-v1.md §10).
 # Never enabled in a shipped build; see src/redproof.rs.
-redproof = []
+redproof = ["sqlite"]
 
 [dependencies]
 crossbeam-channel.workspace = true
 # modern_sqlite exposes transaction_state, which fenced_bound and register use
 # to refuse a transaction that does not hold the write lock. hooks exposes the
 # progress handler that bounds a foreign read (src/foreign.rs).
-rusqlite = { workspace = true, features = ["hooks", "modern_sqlite"] }
+rusqlite = { optional = true, workspace = true, features = ["hooks", "modern_sqlite"] }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

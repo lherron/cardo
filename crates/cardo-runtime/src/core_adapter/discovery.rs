@@ -131,7 +131,7 @@ pub(super) fn project_with(
     let mut operations: Vec<Value> = built_ins()
         .into_iter()
         .filter(|built_in| attaches || built_in.name != RESOURCE_ATTACH)
-        .filter(|built_in| subscriptions || built_in.name != super::subscriptions::STATUS)
+        .filter(|built_in| subscriptions || built_in.name != super::SUBSCRIPTIONS_STATUS)
         .map(|built_in| {
             json!({
                 "name": built_in.name, "provider": "cardo", "kind": "command",
