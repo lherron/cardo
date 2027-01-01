@@ -9,6 +9,7 @@
 //! breaks ties by id ascending, so a page sequence is total.
 
 use crate::service::GraphReadback;
+use cardo_core::graph_data::Node;
 use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -220,9 +221,17 @@ fn walk<'a>(mut value: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 fn lookup<'a>(node: &'a Value, path: &str) -> Option<&'a Value> {
+    find(node.get("payload"), node.get("domain_attributes"), path)
+}
+
+fn find<'a>(
+    payload: Option<&'a Value>,
+    domain: Option<&'a Value>,
+    path: &str,
+) -> Option<&'a Value> {
     match path.strip_prefix("domain.") {
-        Some(rest) => walk(node.get("domain_attributes")?, rest),
-        None => walk(node.get("payload")?, path),
+        Some(rest) => walk(domain?, rest),
+        None => walk(payload?, path),
     }
 }
 
@@ -287,13 +296,35 @@ fn compare_nodes(a: &Value, b: &Value, order: &[(String, bool)]) -> Ordering {
 
 impl Filter {
     pub(crate) fn matches(&self, node: &Value) -> bool {
+        self.admits(
+            node.get("type").and_then(Value::as_str),
+            node.get("payload"),
+            node.get("domain_attributes"),
+        )
+    }
+
+    /// [`matches`](Self::matches) for a node that isn't serialised.
+    pub(crate) fn matches_node(&self, node: &Node) -> bool {
+        self.admits(
+            Some(&node.type_name),
+            Some(&node.payload),
+            Some(&node.domain_attributes),
+        )
+    }
+
+    fn admits(
+        &self,
+        type_name: Option<&str>,
+        payload: Option<&Value>,
+        domain: Option<&Value>,
+    ) -> bool {
         self.type_name
             .as_ref()
-            .is_none_or(|name| node.get("type").and_then(Value::as_str) == Some(name))
+            .is_none_or(|name| type_name == Some(name))
             && self
                 .conditions
                 .iter()
-                .all(|(path, value)| lookup(node, path) == Some(value))
+                .all(|(path, value)| find(payload, domain, path) == Some(value))
     }
 
     fn project(&self, payload: &Value) -> Value {

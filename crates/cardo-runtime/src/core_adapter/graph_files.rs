@@ -403,6 +403,7 @@ where
         self.ingest_only.remove(id);
         self.flags.remove(id);
         self.ingest.detach_graph(id);
+        self.ingest_indexes.remove(id);
         self.stop_graph_sources(id);
         Some(graph)
     }

@@ -2,7 +2,7 @@
 
 use super::edits::{
     Key, Quarantined, decode_ingest_edits, edit_key, expire, isolation_units, order_remove_runs,
-    quarantine, stamped, stamped_node,
+    quarantine,
 };
 use super::*;
 
@@ -110,6 +110,7 @@ where
     pub(super) fn commit_run(
         &mut self,
         run: RunResult,
+        index: &Index,
         changes: &mut Vec<AdapterChange>,
     ) -> Settled {
         let error = |code: &str, message: &str| Settled::Error {
@@ -183,24 +184,9 @@ where
         // bindings can project one natural key (one source holds a stale copy
         // of a record another source owns); either's remove, explicit or
         // expired, would delete the other's live node and refuse on its children.
-        let foreign: BTreeSet<Key> = self
-            .graphs
-            .get(&run.key.0)
-            .expect("checked document")
-            .graph_data()
-            .nodes()
-            .values()
-            .filter(|node| {
-                node.domain_attributes
-                    .get("source")
-                    .and_then(Value::as_str)
-                    .is_some_and(|source| source != run.key.1)
-            })
-            .filter_map(|node| stamped_node(node, &context).map(|stamped| stamped.key))
-            .collect();
         edits.retain(|edit| {
             !matches!(edit, CoreEdit::RemoveByKey { .. })
-                || edit_key(edit, &context).is_none_or(|key| !foreign.contains(&key))
+                || edit_key(edit, &context).is_none_or(|key| !index.foreign(&run.key.1, &key))
         });
         let touched: BTreeSet<Key> = edits
             .iter()
@@ -212,25 +198,25 @@ where
             .filter_map(|edit| edit_key(edit, &context))
             .collect();
         let graph = self.graphs.get(&run.key.0).expect("checked document");
-        let stamped = stamped(graph, &run.key.1, &context);
         let previous_quarantine = quarantine(graph, &run.key.1, &context);
         let mut next_quarantine = previous_quarantine.clone();
-        let held: BTreeSet<&Key> = stamped.iter().map(|node| &node.key).collect();
-        let added = upserted.iter().filter(|key| !held.contains(key)).count() as u64;
+        let held = |key: &Key| index.holds(&run.key.1, key);
+        let added = upserted.iter().filter(|key| !held(key)).count() as u64;
         let mut removes = Vec::new();
-        for node in &stamped {
-            if touched.contains(&node.key) {
-                continue;
-            }
-            if sweep && node.live_until.is_some_and(|at| at <= now) {
-                removes.push(node.remove());
-            }
+        if sweep {
+            removes.extend(
+                index
+                    .expired(&run.key.1, now, &context)
+                    .iter()
+                    .filter(|node| !touched.contains(&node.key))
+                    .map(|node| node.remove()),
+            );
         }
         // The last page: every stamped node the pass never saw is gone.
         let last_page = page && answer.next.is_none();
         let mut unrecorded = BTreeSet::new();
         if last_page && let Some(pass) = self.ingest.pass(&run.key) {
-            for node in &stamped {
+            for node in index.stamped(&run.key.1, &context) {
                 let expired = sweep && node.live_until.is_some_and(|at| at <= now);
                 if !touched.contains(&node.key)
                     && !expired
@@ -246,7 +232,7 @@ where
             !page && run.read.as_ref().map(|(cursor, _)| cursor) != Some(&answer.cursor);
         let mut count = edits.len() + removes.len();
         edits.extend(removes);
-        order_remove_runs(&mut edits, graph, &context);
+        order_remove_runs(&mut edits, graph, index, &context);
         // Clear only nodes whose own edits commit. A pass can also retire
         // an absent key it never re-emitted, including on a metadata-only Page.
         if !next_quarantine.is_empty() {
@@ -254,20 +240,10 @@ where
                 .iter()
                 .filter_map(|edit| edit_key(edit, &context))
                 .collect();
-            let existing: BTreeSet<Key> = if last_page {
-                graph
-                    .graph_data()
-                    .nodes()
-                    .values()
-                    .filter_map(|node| stamped_node(node, &context).map(|node| node.key))
-                    .collect()
-            } else {
-                BTreeSet::new()
-            };
             next_quarantine.retain(|key, _| {
                 !edited.contains(key)
                     && !(last_page
-                        && !existing.contains(key)
+                        && !index.contains(key)
                         && self
                             .ingest
                             .pass(&run.key)
@@ -402,7 +378,7 @@ where
                             CoreEdit::Upsert { .. } => edit_key(&edits[*index], &context),
                             _ => None,
                         })
-                        .filter(|key| !held.contains(key))
+                        .filter(|key| !held(key))
                         .collect::<BTreeSet<_>>()
                         .len() as u64;
                     let mut batch: Vec<CoreEdit> = edits

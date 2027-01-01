@@ -18,6 +18,7 @@ pub use change::*;
 pub(crate) use client::LiveSubscription;
 pub use client::{KernelClient, ReplyWaiter, RuntimeOwner, Subscription};
 pub use config::*;
+use observations::QueryNodes;
 pub(crate) use observations::authored_nodes;
 pub use participant::*;
 pub use readback::*;
@@ -130,12 +131,18 @@ impl Drop for Permit {
 }
 /// A new subscription as the owner hands it to its client.
 type SubscribeParts = (
-    Option<ServiceSnapshot>,
+    Initial,
     ServiceSeq,
     Receiver<QueuedObservation>,
     EndSlot,
     SubscriptionRegistration,
 );
+/// What a new subscription starts from.
+enum Initial {
+    None,
+    Whole(ServiceSnapshot),
+    Graph(GraphSnapshot),
+}
 enum SubscribeSnapshot {
     Full,
     None,
@@ -147,8 +154,6 @@ enum SnapshotRead {
     Whole,
     /// `Whole`, for a caller that drops the graphs' nodes.
     WithoutNodes,
-    /// Every graph, after the check for this one alone.
-    Graph(String),
     /// Every graph, with no check.
     Unprepared,
 }
@@ -188,6 +193,12 @@ enum OwnerMessage {
     Snapshot {
         observation: SnapshotRead,
         response: Sender<Result<ServiceSnapshot, DispatchFailure>>,
+    },
+    /// One graph, after the adapter's check for it when `check` is set.
+    GraphSnapshot {
+        graph: String,
+        check: bool,
+        response: Sender<Result<(GraphSnapshot, ServiceSeq), DispatchFailure>>,
     },
     Registry {
         response: Sender<Result<Option<Arc<cardo_core::RegistrySnapshot>>, DispatchFailure>>,
@@ -295,7 +306,7 @@ struct OwnerLoop<A: DispatchAdapter> {
     tombstones: VecDeque<Tombstone>,
     subscribers: HashMap<Uuid, Subscriber>,
     subscriber_closed: (Sender<Uuid>, Receiver<Uuid>),
-    query_nodes: HashMap<String, BTreeMap<String, Value>>,
+    query_nodes: HashMap<String, QueryNodes>,
     seq: ServiceSeq,
     /// The ring (`docs/cardo-wire-v3.md` §11): lines with no open graph's lane.
     kernel_lane: Lane,
@@ -401,6 +412,12 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                     )));
                 }
                 OwnerMessage::Discovery { response } => {
+                    let _ = response.send(Err(dispatch_failure(
+                        "owner_unavailable",
+                        "runtime owner stopped",
+                    )));
+                }
+                OwnerMessage::GraphSnapshot { response, .. } => {
                     let _ = response.send(Err(dispatch_failure(
                         "owner_unavailable",
                         "runtime owner stopped",
@@ -599,16 +616,16 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
                 let result = match observation {
                     SnapshotRead::Whole => self.snapshot(),
                     SnapshotRead::WithoutNodes => self.snapshot_without_nodes(),
-                    SnapshotRead::Graph(graph) => self
-                        .adapter
-                        .before_graph_snapshot(&graph)
-                        .and_then(|changes| {
-                            self.capture_all(changes, None);
-                            self.snapshot_prepared()
-                        }),
                     SnapshotRead::Unprepared => self.snapshot_prepared(),
                 };
                 let _ = response.send(result);
+            }
+            OwnerMessage::GraphSnapshot {
+                graph,
+                check,
+                response,
+            } => {
+                let _ = response.send(self.graph_snapshot(&graph, check));
             }
             #[cfg(test)]
             OwnerMessage::TestSubscriberCount { response } => {

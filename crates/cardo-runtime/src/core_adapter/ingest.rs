@@ -5,8 +5,9 @@
 mod bindings;
 mod commit;
 mod edits;
+mod index;
 
-use edits::stamped;
+pub(super) use index::Index;
 
 use super::{CoreAdapter, LaneWork, SourceBinding, failure, input_refused, refused};
 use crate::ingest::{
@@ -307,7 +308,9 @@ where
         }
         let worker_cpu = run.cost.cpu;
         let timer = crate::perf::Timer::start();
-        let settled = self.commit_run(run, changes);
+        let index = self.take_index(&key.0);
+        let settled = self.commit_run(run, &index, changes);
+        self.ingest_indexes.insert(key.0.clone(), index);
         let cost = timer.elapsed();
         crate::perf::record_measurement(&format!("ingest.{}.commit", key.1), cost);
         self.ingest.run_cpu(
@@ -322,18 +325,24 @@ where
     /// The earliest pending `live_until` among a binding's nodes, which the
     /// poll tick wakes it at (projections v1 §4).
     pub(super) fn refresh_sweep(&mut self, key: &BindingKey) {
-        let context = self.context();
-        let at = self
-            .graphs
-            .get(&key.0)
-            .filter(|_| !broken("skip_sweep"))
-            .and_then(|graph| {
-                stamped(graph, &key.1, &context)
-                    .iter()
-                    .filter_map(|node| node.live_until)
-                    .min()
-            });
+        let index = self.take_index(&key.0);
+        let at = index
+            .next_deadline(&key.1)
+            .filter(|_| !broken("skip_sweep"));
+        self.ingest_indexes.insert(key.0.clone(), index);
         self.ingest.sweep_at(key, at);
+    }
+
+    /// The graph's index as the graph is now; empty when it isn't open. The
+    /// caller puts it back.
+    fn take_index(&mut self, graph_id: &str) -> Index {
+        let mut index = self.ingest_indexes.remove(graph_id).unwrap_or_default();
+        let context = self.context();
+        match self.graphs.get(graph_id) {
+            Some(graph) => index.refresh(graph.graph_data().nodes(), &context),
+            None => index = Index::default(),
+        }
+        index
     }
 
     /// A rebuildable graph's `bootstrapping` flag (projections v1 §5):

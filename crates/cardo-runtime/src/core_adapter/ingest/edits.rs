@@ -176,6 +176,7 @@ pub(super) fn expire(
 pub(super) fn order_remove_runs<D: Rules>(
     edits: &mut Vec<CoreEdit>,
     graph: &Graph<D>,
+    index: &Index,
     context: &Context,
 ) {
     fn depth<D: Rules>(
@@ -211,12 +212,6 @@ pub(super) fn order_remove_runs<D: Rules>(
     {
         return;
     }
-    let nodes: BTreeMap<Key, &Node> = graph
-        .graph_data()
-        .nodes()
-        .values()
-        .filter_map(|node| stamped_node(node, context).map(|stamped| (stamped.key, node.as_ref())))
-        .collect();
     let mut uses: BTreeMap<Key, usize> = BTreeMap::new();
     for key in edits.iter().filter_map(|edit| edit_key(edit, context)) {
         *uses.entry(key).or_default() += 1;
@@ -227,7 +222,7 @@ pub(super) fn order_remove_runs<D: Rules>(
         .map(|edit| match edit {
             CoreEdit::RemoveByKey { .. } => edit_key(edit, context).and_then(|key| {
                 let free = uses.get(&key) == Some(&1);
-                nodes.get(&key).map(|node| (*node, free))
+                index.node(&key).map(|node| (node.as_ref(), free))
             }),
             _ => None,
         })
@@ -272,7 +267,7 @@ pub(super) fn order_remove_runs<D: Rules>(
         run.sort_by_cached_key(|edit| {
             std::cmp::Reverse(
                 edit_key(edit, context)
-                    .and_then(|key| nodes.get(&key))
+                    .and_then(|key| index.node(&key))
                     .map_or(0, |node| depth(&node.id, graph, &mut depths, &mut visiting)),
             )
         });
@@ -296,25 +291,8 @@ impl Stamped {
     }
 }
 
-/// Every keyed node stamped with `binding` as its `source`. A
-/// `live_until` that isn't a time is treated as live: the commit that
-/// wrote it already checked it.
-pub(super) fn stamped<D: Rules>(
-    graph: &Graph<D>,
-    binding: &str,
-    context: &Context,
-) -> Vec<Stamped> {
-    graph
-        .graph_data()
-        .nodes()
-        .values()
-        .filter(|node| {
-            node.domain_attributes.get("source").and_then(Value::as_str) == Some(binding)
-        })
-        .filter_map(|node| stamped_node(node, context))
-        .collect()
-}
-
+/// A keyed node's stamp. A `live_until` that isn't a time is treated as live:
+/// the commit that wrote it already checked it.
 pub(super) fn stamped_node(node: &Node, context: &Context) -> Option<Stamped> {
     let entry = context.registry().node_types().get(&node.type_name)?;
     let declaration = &entry.declaration;

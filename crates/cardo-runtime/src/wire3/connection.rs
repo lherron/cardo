@@ -493,7 +493,7 @@ fn with_generation(mut reply: Value, client: &KernelClient) -> Value {
         Ok(Some(registry)) => Some(registry.generation()),
         // Adapters without registry inspection can still report it in their snapshot.
         _ => client
-            .snapshot_for_graph(None)
+            .snapshot_unprepared()
             .ok()
             .map(|snapshot| snapshot.registry_generation),
     };

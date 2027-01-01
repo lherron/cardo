@@ -192,7 +192,7 @@ pub(crate) fn query_subscribe_request(
     let (snapshot, subscription) = client
         .subscribe_query(filter.graph_id.clone())
         .map_err(|failure| error(id.clone(), &failure.code, &failure.message))?;
-    let Some(readback) = snapshot.graphs.get(&filter.graph_id) else {
+    let Some(readback) = &snapshot.read(|node| filter.matches_node(node)) else {
         return Err(error(id, "document_unknown", &filter.graph_id));
     };
     filter.check(readback).map_err(refuse)?;

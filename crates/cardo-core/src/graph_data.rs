@@ -99,6 +99,36 @@ pub struct Node {
     derived_cache: OnceLock<ViewCache>,
 }
 
+/// Nodes are equal when what they hold is; the caches don't count.
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            id,
+            type_name,
+            schema_version,
+            provider,
+            created_revision,
+            updated_revision,
+            hierarchies,
+            domain_attributes,
+            payload,
+            domain_cache: _,
+            payload_cache: _,
+            derived_cache: _,
+        } = self;
+        *id == other.id
+            && *type_name == other.type_name
+            && *schema_version == other.schema_version
+            && *provider == other.provider
+            && *created_revision == other.created_revision
+            && *updated_revision == other.updated_revision
+            && *hierarchies == other.hierarchies
+            && *domain_attributes == other.domain_attributes
+            && *payload == other.payload
+    }
+}
+impl Eq for Node {}
+
 impl Clone for Node {
     fn clone(&self) -> Self {
         Self {

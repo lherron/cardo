@@ -28,6 +28,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// A whole graph's nodes by id, as [`Rules::validate`] reads them. Iteration is
 /// in id order.
 pub type Nodes = OrdMap<String, Arc<Node>>;
+/// One difference between two [`Nodes`], as [`Nodes::diff`](OrdMap::diff) lists them.
+pub use im::ordmap::DiffItem as OrdMapDiff;
 
 /// A named value check that Rust rules ask for on a stage, never on a load.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

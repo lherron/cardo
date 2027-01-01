@@ -4,7 +4,8 @@
 
 use super::{
     AdapterChange, AdapterSnapshot, CommandId, CommandOutcome, DispatchFailure, ExecutionCancel,
-    KernelCommand, OwnerWaker, RuntimeConfig, ShutdownPolicy, TargetFence, dispatch_failure,
+    GraphSnapshot, KernelCommand, OwnerWaker, RuntimeConfig, ShutdownPolicy, TargetFence,
+    dispatch_failure,
 };
 use crate::keys::IdempotencyKey;
 use crossbeam_channel::Sender;
@@ -327,6 +328,18 @@ pub trait DispatchAdapter: Send + 'static {
     /// an adapter that can leave them out saves that work.
     fn snapshot_without_nodes(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         self.snapshot()
+    }
+    /// One graph for a reader that wants some of its nodes, such as
+    /// `graph.query`. The default takes it from [`snapshot`](Self::snapshot),
+    /// which serialises every node of every graph on the owner. An adapter that
+    /// wraps another and changes its snapshot makes the same change here.
+    fn graph_snapshot(&mut self, graph: &str) -> Result<GraphSnapshot, DispatchFailure> {
+        let mut snapshot = self.snapshot()?;
+        Ok(GraphSnapshot {
+            readback: snapshot.graphs.remove(graph),
+            nodes: None,
+            registry_generation: snapshot.registry_generation,
+        })
     }
     /// Releases the adapter's resources after the participant has stopped, and
     /// returns the last changes to publish.

@@ -559,6 +559,22 @@ where
     fn snapshot_without_nodes(&mut self) -> Result<AdapterSnapshot, DispatchFailure> {
         self.read_snapshot(ReadbackExtent::Changed)
     }
+    fn graph_snapshot(&mut self, graph: &str) -> Result<GraphSnapshot, DispatchFailure> {
+        let graph = self.graphs.get_key_value(graph);
+        let readback = graph.map(|(id, doc)| {
+            let mut readback = self.snapshot_readback(id, doc, ReadbackExtent::Changed);
+            readback.extent = ReadbackExtent::Full;
+            if let Ok(Value::Object(authored)) = &mut readback.authored {
+                authored.remove("changed");
+            }
+            readback
+        });
+        Ok(GraphSnapshot {
+            readback,
+            nodes: graph.map(|(_, doc)| doc.graph_data().nodes().clone()),
+            registry_generation: self.registry.generation(),
+        })
+    }
     fn shutdown(&mut self) -> Result<Vec<AdapterChange>, DispatchFailure> {
         if let Some(service) = &mut self.derived {
             service.shutdown();
@@ -578,33 +594,33 @@ impl<D: Rules + Send + 'static> CoreAdapter<D>
 where
     D::Edit: Send,
 {
+    /// A snapshot's readback also names the declared node types and
+    /// hierarchies, which `document.query` checks `type` against and reports
+    /// `links` for (`docs/cardo-wire-v3.md` §10). Change readbacks omit them.
+    fn snapshot_readback(&self, id: &str, doc: &Graph<D>, extent: ReadbackExtent) -> GraphReadback {
+        let mut readback = Self::readback(doc, extent);
+        if let Ok(Value::Object(authored)) = &mut readback.authored {
+            let registry = self.registry.snapshot();
+            let node_types: Vec<_> = registry.node_types().keys().collect();
+            let hierarchies: Vec<_> = registry.hierarchies().keys().collect();
+            authored.insert("node_types".into(), json!(node_types));
+            authored.insert("hierarchies".into(), json!(hierarchies));
+            // `resync` and `document.query` carry it (projections v1 §5).
+            if let Some(flag) = self.bootstrapping(id) {
+                authored.insert("bootstrapping".into(), json!(flag));
+            }
+        }
+        readback.persistence = self.persistence(id);
+        readback
+    }
     /// Every open graph at `extent`: `Full` for a snapshot, or `Changed` for
     /// one that lists no nodes.
     fn read_snapshot(&self, extent: ReadbackExtent) -> Result<AdapterSnapshot, DispatchFailure> {
-        // A snapshot's readback also names the declared node types and
-        // hierarchies, which `document.query` checks `type` against and
-        // reports `links` for (`docs/cardo-wire-v3.md` §10). Change readbacks omit them.
-        let registry = self.registry.snapshot();
-        let node_types: Vec<_> = registry.node_types().keys().collect();
-        let hierarchies: Vec<_> = registry.hierarchies().keys().collect();
         Ok(AdapterSnapshot {
             graphs: self
                 .graphs
                 .iter()
-                .map(|(id, doc)| {
-                    let mut readback = Self::readback(doc, extent);
-                    if let Ok(Value::Object(authored)) = &mut readback.authored {
-                        authored.insert("node_types".into(), json!(node_types));
-                        authored.insert("hierarchies".into(), json!(hierarchies));
-                        // `resync` and `document.query` carry it (projections
-                        // v1 §5).
-                        if let Some(flag) = self.bootstrapping(id) {
-                            authored.insert("bootstrapping".into(), json!(flag));
-                        }
-                    }
-                    readback.persistence = self.persistence(id);
-                    (id.clone(), readback)
-                })
+                .map(|(id, doc)| (id.clone(), self.snapshot_readback(id, doc, extent)))
                 .collect(),
             registry_generation: self.registry.generation(),
             jobs: self

@@ -23,25 +23,22 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         if self.availability == Availability::Unavailable {
             return Err(refusal("unavailable", "runtime owner unavailable"));
         }
-        let snapshot = match &mode {
-            SubscribeSnapshot::None => None,
-            _ => Some(
-                self.snapshot_prepared()
-                    .map_err(|error| refusal(&error.code, &error.message))?,
-            ),
-        };
+        let unread = |error: DispatchFailure| refusal(&error.code, &error.message);
         let native = matches!(mode, SubscribeSnapshot::Full);
-        let query_graph = match mode {
+        let (initial, query_graph) = match mode {
+            SubscribeSnapshot::None => (Initial::None, None),
+            SubscribeSnapshot::Full => (
+                Initial::Whole(self.snapshot_prepared().map_err(unread)?),
+                None,
+            ),
             SubscribeSnapshot::Query(graph) => {
-                if !self.query_nodes.contains_key(&graph)
-                    && let Some(readback) = snapshot.as_ref().and_then(|s| s.graphs.get(&graph))
-                {
+                let snapshot = self.adapter.graph_snapshot(&graph).map_err(unread)?;
+                if !self.query_nodes.contains_key(&graph) && snapshot.readback.is_some() {
                     self.query_nodes
-                        .insert(graph.clone(), index_nodes(readback));
+                        .insert(graph.clone(), QueryNodes::new(&snapshot));
                 }
-                Some(graph)
+                (Initial::Graph(snapshot), Some(graph))
             }
-            _ => None,
         };
         // Wire queues allocate blocks as entries arrive. Native callers can
         // inspect the channel capacity through Subscription::receiver.
@@ -66,7 +63,7 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
             id,
             closed: self.subscriber_closed.0.clone(),
         };
-        Ok((snapshot, self.seq, receiver, end, registration))
+        Ok((initial, self.seq, receiver, end, registration))
     }
     /// The ring read and the subscription happen in this one owner turn,
     /// so the first live change is the first seq after the newest. It
@@ -176,6 +173,17 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         let snapshot = self.adapter.snapshot()?;
         Ok(self.at_cursor(snapshot))
     }
+    pub(super) fn graph_snapshot(
+        &mut self,
+        graph: &str,
+        check: bool,
+    ) -> Result<(GraphSnapshot, ServiceSeq), DispatchFailure> {
+        if check {
+            let changes = self.adapter.before_graph_snapshot(graph)?;
+            self.capture_all(changes, None);
+        }
+        Ok((self.adapter.graph_snapshot(graph)?, self.seq))
+    }
     fn at_cursor(&self, snapshot: AdapterSnapshot) -> ServiceSnapshot {
         ServiceSnapshot {
             cursor: self.seq,
@@ -260,20 +268,22 @@ impl<A: DispatchAdapter> OwnerLoop<A> {
         match change.kind {
             ChangeKind::Receipt => {
                 for id in deleted_nodes(change) {
-                    if let Some(node) = nodes.remove(id) {
+                    if let Some(node) = nodes.replace(id, None) {
                         previous.insert(id.to_owned(), node);
                     }
                 }
                 for node in authored_nodes(readback, "changed") {
                     if let Some(id) = node.get("id").and_then(Value::as_str)
-                        && let Some(old) = nodes.insert(id.to_owned(), node.clone())
+                        && let Some(old) = nodes.replace(id, Some(node.clone()))
                     {
                         previous.insert(id.to_owned(), old);
                     }
                 }
             }
-            ChangeKind::GraphOpened | ChangeKind::GraphReplaced => *nodes = index_nodes(readback),
-            ChangeKind::GraphClosed => *nodes = BTreeMap::new(),
+            ChangeKind::GraphOpened | ChangeKind::GraphReplaced => {
+                *nodes = QueryNodes::listed(readback);
+            }
+            ChangeKind::GraphClosed => *nodes = QueryNodes::default(),
             _ => {}
         }
         previous
@@ -380,9 +390,40 @@ pub(crate) fn authored_nodes<'a>(readback: &'a GraphReadback, member: &str) -> &
         .map_or(&[], Vec::as_slice)
 }
 
-fn index_nodes(readback: &GraphReadback) -> BTreeMap<String, Value> {
-    authored_nodes(readback, "nodes")
-        .iter()
-        .filter_map(|node| Some((node.get("id")?.as_str()?.to_owned(), node.clone())))
-        .collect()
+/// The current nodes of a graph with query subscribers, by id: as the owner
+/// shared them at the first subscription, until a receipt changes them.
+#[derive(Default)]
+pub(super) struct QueryNodes {
+    shared: cardo_core::graph::Nodes,
+    changed: BTreeMap<String, Value>,
+}
+impl QueryNodes {
+    fn new(snapshot: &GraphSnapshot) -> Self {
+        match (&snapshot.nodes, &snapshot.readback) {
+            (Some(nodes), _) => Self {
+                shared: nodes.clone(),
+                changed: BTreeMap::new(),
+            },
+            (None, Some(readback)) => Self::listed(readback),
+            (None, None) => Self::default(),
+        }
+    }
+    fn listed(readback: &GraphReadback) -> Self {
+        Self {
+            shared: Default::default(),
+            changed: authored_nodes(readback, "nodes")
+                .iter()
+                .filter_map(|node| Some((node.get("id")?.as_str()?.to_owned(), node.clone())))
+                .collect(),
+        }
+    }
+    /// Puts `node` at `id`, or nothing, and returns what was there.
+    fn replace(&mut self, id: &str, node: Option<Value>) -> Option<Value> {
+        let shared = self.shared.remove(id);
+        match node {
+            Some(node) => self.changed.insert(id.to_owned(), node),
+            None => self.changed.remove(id),
+        }
+        .or_else(|| shared.map(|node| json!(node.as_ref())))
+    }
 }

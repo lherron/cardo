@@ -313,14 +313,14 @@ pub fn graph_query(client: &KernelClient, id: Value, arguments: &Value) -> Value
         Ok(parsed) => parsed,
         Err(failure) => return refuse(failure),
     };
-    let snapshot = match client.snapshot_for_graph(None) {
-        Ok(snapshot) => snapshot,
+    let (snapshot, cursor) = match client.graph_snapshot(&filter.graph_id, false) {
+        Ok(read) => read,
         Err(failure) => return error(id, &failure.code, &failure.message),
     };
-    let Some(readback) = snapshot.graphs.get(&filter.graph_id) else {
+    let Some(readback) = snapshot.read(|node| filter.matches_node(node)) else {
         return error(id, "document_unknown", &filter.graph_id);
     };
-    match query::query(&filter, &page, readback, snapshot.cursor) {
+    match query::query(&filter, &page, &readback, cursor) {
         Ok(result) => json!({"id": id, "ok": true, "result": result}),
         Err(failure) => refuse(failure),
     }
@@ -340,16 +340,17 @@ fn inspect(client: &KernelClient, id: Value, arguments: &Value) -> Value {
             "document.inspect takes exactly document_id",
         );
     };
-    let snapshot = match client.snapshot_for_graph(Some(graph_id)) {
-        Ok(snapshot) => snapshot,
+    let (snapshot, _) = match client.graph_snapshot(graph_id, true) {
+        Ok(read) => read,
         Err(failure) => return error(id, &failure.code, &failure.message),
     };
-    let Some(readback) = snapshot.graphs.get(graph_id) else {
+    let registry_generation = snapshot.registry_generation;
+    let Some(readback) = &snapshot.read(|_| true) else {
         return error(id, "document_unknown", graph_id);
     };
     match &readback.authored {
         Ok(_) => {
-            json!({"id": id, "ok": true, "result": graph_result(readback, snapshot.registry_generation)})
+            json!({"id": id, "ok": true, "result": graph_result(readback, registry_generation)})
         }
         Err(failure) => json!({"id": id, "ok": false, "error": {
             "code": failure.code, "message": failure.message, "details": failure.details}}),

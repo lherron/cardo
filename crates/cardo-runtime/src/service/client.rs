@@ -254,9 +254,12 @@ impl KernelClient {
     pub(crate) fn subscribe_query(
         &self,
         graph: String,
-    ) -> Result<(ServiceSnapshot, LiveSubscription), AdmissionRefusal> {
+    ) -> Result<(GraphSnapshot, LiveSubscription), AdmissionRefusal> {
         let parts = self.subscribe_parts(SubscribeSnapshot::Query(graph))?;
-        self.subscription_with_snapshot(parts)
+        match self.live_subscription(parts) {
+            (Initial::Graph(snapshot), live) => Ok((snapshot, live)),
+            _ => Err(snapshot_omitted()),
+        }
     }
     fn subscribe_parts(
         &self,
@@ -332,26 +335,15 @@ impl KernelClient {
             .map_err(|_| refusal("owner_unavailable", "runtime owner stopped"))?
     }
     fn native_subscription(&self, parts: SubscribeParts) -> Result<Subscription, AdmissionRefusal> {
-        let (initial, live) = self.subscription_with_snapshot(parts)?;
-        Ok(Subscription { initial, live })
-    }
-    fn subscription_with_snapshot(
-        &self,
-        parts: SubscribeParts,
-    ) -> Result<(ServiceSnapshot, LiveSubscription), AdmissionRefusal> {
-        let (initial, live) = self.live_subscription(parts);
-        let initial = initial.ok_or_else(|| {
-            refusal(
-                "internal_error",
-                "runtime owner omitted subscription snapshot",
-            )
-        })?;
-        Ok((initial, live))
+        match self.live_subscription(parts) {
+            (Initial::Whole(initial), live) => Ok(Subscription { initial, live }),
+            _ => Err(snapshot_omitted()),
+        }
     }
     fn live_subscription(
         &self,
         (initial, cursor, receiver, end, registration): SubscribeParts,
-    ) -> (Option<ServiceSnapshot>, LiveSubscription) {
+    ) -> (Initial, LiveSubscription) {
         (
             initial,
             LiveSubscription {
@@ -434,13 +426,28 @@ impl KernelClient {
             .recv()
             .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
     }
-    pub(crate) fn snapshot_for_graph(
+    /// Every graph, with no check that current results still hold.
+    pub(crate) fn snapshot_unprepared(&self) -> Result<ServiceSnapshot, DispatchFailure> {
+        self.read_snapshot(SnapshotRead::Unprepared)
+    }
+    /// One graph and the cursor it was read at. With `check`, the adapter
+    /// first checks that the graph's current results still hold.
+    pub(crate) fn graph_snapshot(
         &self,
-        graph: Option<&str>,
-    ) -> Result<ServiceSnapshot, DispatchFailure> {
-        self.read_snapshot(graph.map_or(SnapshotRead::Unprepared, |graph| {
-            SnapshotRead::Graph(graph.into())
-        }))
+        graph: &str,
+        check: bool,
+    ) -> Result<(GraphSnapshot, ServiceSeq), DispatchFailure> {
+        let (response, received) = crossbeam_channel::bounded(1);
+        self.sender
+            .send(OwnerMessage::GraphSnapshot {
+                graph: graph.into(),
+                check,
+                response,
+            })
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?;
+        received
+            .recv()
+            .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
     }
     /// The state of every open graph and derived-work job, with the cursor it
     /// was read at. The adapter first checks that current results still hold.
@@ -464,6 +471,13 @@ impl KernelClient {
             .recv()
             .map_err(|_| dispatch_failure("owner_unavailable", "runtime owner stopped"))?
     }
+}
+
+fn snapshot_omitted() -> AdmissionRefusal {
+    refusal(
+        "internal_error",
+        "runtime owner omitted subscription snapshot",
+    )
 }
 
 /// A `host_incarnation` that differs from every earlier process of the

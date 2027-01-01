@@ -266,6 +266,8 @@ where
     lanes: WriteLanes<LaneWork>,
     completion: Option<Sender<WorkCompletion>>,
     ingest: Bindings,
+    /// What each graph's ingested nodes are stamped with, by graph.
+    ingest_indexes: BTreeMap<String, ingest::Index>,
     ingest_runs: (Sender<ingest::RunResult>, Receiver<ingest::RunResult>),
     /// Parked ingest commits, by their lane work id.
     ingest_turns: BTreeSet<WorkId>,
@@ -478,6 +480,7 @@ where
             ingest: Bindings::default(),
             ingest_runs: crossbeam_channel::unbounded(),
             ingest_turns: BTreeSet::new(),
+            ingest_indexes: BTreeMap::new(),
             ingest_holding: Vec::new(),
             ring: discovery::RingBound {
                 events: 0,

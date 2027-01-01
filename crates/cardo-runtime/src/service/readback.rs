@@ -2,8 +2,10 @@
 //! snapshots that hold them.
 
 use super::{DispatchFailure, ServiceSeq};
+use cardo_core::graph::Nodes;
+use cardo_core::graph_data::Node;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// The number of a registry snapshot. It increases when a provider is enabled,
@@ -134,6 +136,38 @@ pub struct AdapterSnapshot {
     pub registry_generation: RegistryGeneration,
     /// Every derived-work job in the table.
     pub jobs: Vec<JobReadback>,
+}
+/// One graph for a reader that wants some of its nodes, as
+/// [`DispatchAdapter::graph_snapshot`](super::DispatchAdapter::graph_snapshot)
+/// reads it. The owner hands out the node map, which costs the same for any
+/// size of graph, and the reader's thread serialises the nodes it needs.
+#[derive(Debug, Clone)]
+pub struct GraphSnapshot {
+    /// The graph; `None` when no graph has that name. Its `authored` has no
+    /// `nodes` member when the field [`nodes`](Self::nodes) has them.
+    pub readback: Option<GraphReadback>,
+    /// The graph's nodes by id. An adapter that shows a node differently from
+    /// how the graph holds it replaces it here, without changing its id or
+    /// type. `None` when `readback` has the nodes.
+    pub nodes: Option<Nodes>,
+    /// The current registry generation.
+    pub registry_generation: RegistryGeneration,
+}
+impl GraphSnapshot {
+    /// The readback with the nodes that `wanted` accepts, in id order. One that
+    /// already had its nodes keeps them all.
+    pub(crate) fn read(self, wanted: impl Fn(&Node) -> bool) -> Option<GraphReadback> {
+        let mut readback = self.readback?;
+        if let (Some(nodes), Ok(Value::Object(authored))) = (self.nodes, &mut readback.authored) {
+            let nodes: Vec<_> = nodes
+                .values()
+                .map(AsRef::as_ref)
+                .filter(|node| wanted(node))
+                .collect();
+            authored.insert("nodes".into(), json!(nodes));
+        }
+        Some(readback)
+    }
 }
 /// The owner's state at one point in its sequence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
